@@ -8,11 +8,14 @@
 
 启动：  .venv\\Scripts\\python.exe -m uvicorn main:app --port 8000
 """
-import sys, os, math, pathlib, subprocess, tempfile, shutil, time, threading, traceback
+import sys, os, math, pathlib, subprocess, tempfile, shutil, time, threading, traceback, importlib.util
+import contextlib, ipaddress, socket, re
+from urllib.parse import urlparse
 
 from fastapi import FastAPI, UploadFile, File, HTTPException
 from fastapi.responses import RedirectResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
 BASE_DIR = pathlib.Path(__file__).resolve().parent
@@ -30,7 +33,83 @@ SEG_HOP = CFG["seg_hop"]                # 每段前进步长，8→12 可省 1/3
 SEP_MODEL = CFG["sep_model"]            # 人声/伴奏分离，2-stem，CPU 可跑
 DEMUCS_MODEL = CFG["demucs_model"]      # 6-stem，能单独把钢琴轨拿出来的就是它
 
-app = FastAPI(title="拾谱 API", version="0.3.0")
+app = FastAPI(title="拾谱 API", version="0.4.0")
+
+# 网页版（豆包托管 / 本地 html）要能跨域调本机后端；后端只监听 127.0.0.1，不对外
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"] if str(CFG.get("cors_origins", "*")) == "*" else str(CFG.get("cors_origins")).split(","),
+    allow_credentials=False,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+_JOB_SEM = threading.Semaphore(1)          # 本机 8 GB 内存，两个重任务并行就换页了
+_LOG = CFGMOD.setup_logging().getChild("api")
+
+
+@contextlib.contextmanager
+def guard_job(name="任务"):
+    """同一时刻只跑一个重任务；已在跑就直接告诉用户，而不是把内存打满。"""
+    if CFG.get("single_job", True):
+        if not _JOB_SEM.acquire(blocking=False):
+            raise HTTPException(status_code=409, detail="后端正在处理上一个任务，等它结束再来（本机内存有限，不支持并行）")
+        try:
+            yield
+        finally:
+            _JOB_SEM.release()
+    else:
+        yield
+
+
+def _safe_suffix(name, default=".bin"):
+    """只保留字母数字后缀，最长 8 位，防奇怪文件名带进路径。"""
+    suf = pathlib.Path(name or "").suffix.lower()
+    if re.fullmatch(r"\.[a-z0-9]{1,8}", suf or ""):
+        return suf
+    return default
+
+
+def _host_allowed(host):
+    """链接下载前的地址检查：默认不许指向内网/本机，防 SSRF。"""
+    if CFG.get("allow_private_hosts", False):
+        return True
+    if not host:
+        return False
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except Exception:
+        return False
+    for info in infos:
+        ip = ipaddress.ip_address(info[4][0])
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
+            return False
+    return True
+
+
+def _cleanup_old_tmp(days=None):
+    """启动时清掉 tmp 里过期的残留目录，长期用不会越积越大。"""
+    days = CFG.get("tmp_keep_days", 2) if days is None else days
+    if not days or days <= 0:
+        return 0
+    cut = time.time() - days * 86400
+    n = 0
+    for d in TMP.iterdir() if TMP.exists() else []:
+        try:
+            if d.is_dir() and d.stat().st_mtime < cut:
+                shutil.rmtree(d, ignore_errors=True)
+                n += 1
+        except Exception:
+            pass
+    if n:
+        _LOG.info("清理 tmp 残留目录 %d 个（早于 %d 天）", n, days)
+    return n
+
+
+@app.on_event("startup")
+def _on_start():
+    _LOG.info("拾谱后端 0.4.0 启动，tmp=%s", TMP)
+    _cleanup_old_tmp()
 
 
 # ============================================================
@@ -589,9 +668,10 @@ def quantize(raw, bpm):
     return dedup
 
 
-def build_musicxml(notes, bpm, path_stem: pathlib.Path, pedals=None, two_staff=True, fifths=0):
+def build_musicxml(notes, bpm, path_stem: pathlib.Path, pedals=None, two_staff=True, fifths=0,
+                   time_sig=(4, 4)):
     """用「已量化」的音符写 MIDI 再转 MusicXML，保证和 ABC 一致。
-    再后处理成钢琴大谱表：<staves>2</staves> + 每个音标 <staff>1|2</staff> + 两个谱号 + 踏板记号。"""
+    再后处理成钢琴大谱表：<staves>2</staves> + 每个音标 <staff>1|2</staff> + 两个谱号 + 踏板 + 力度。"""
     import pretty_midi
     from music21 import converter
 
@@ -617,7 +697,8 @@ def build_musicxml(notes, bpm, path_stem: pathlib.Path, pedals=None, two_staff=T
 
     if two_staff:
         try:
-            text = to_grand_staff(text, notes, pedals or [], bpm, fifths=fifths)
+            upb = max(1, int(round(int(time_sig[0]) * 16.0 / max(1, int(time_sig[1])))))
+            text = to_grand_staff(text, notes, pedals or [], bpm, fifths=fifths, upb=upb)
         except Exception:
             traceback.print_exc()
     return text
@@ -632,7 +713,7 @@ def hand_of(midi, prev=None):
     return prev or (1 if midi >= 58 else 2)
 
 
-def to_grand_staff(xml_text, notes, pedals, bpm, split=58, fifths=None):
+def to_grand_staff(xml_text, notes, pedals, bpm, split=58, fifths=None, upb=16):
     """把单谱表 MusicXML 改成钢琴大谱表，并写入踏板记号。
 
     MusicXML 允许一个 part 有两行谱：<staves>2</staves> 加每个 note 的 <staff>。
@@ -701,7 +782,12 @@ def to_grand_staff(xml_text, notes, pedals, bpm, split=58, fifths=None):
 
     # 4) 踏板：按时间找到所在小节，在该小节开头插入 direction（精度到小节，够看）
     if pedals:
-        out = insert_pedals(out, pedals, bpm)
+        out = insert_pedals(out, pedals, bpm, upb=upb)
+    # 5) 力度：按小节平均力度插 p/mp/mf/f，和简谱同一套阈值
+    try:
+        out = insert_dynamics(out, notes, bpm, upb=upb)
+    except Exception:
+        traceback.print_exc()
     return dedupe_tempo(out)
 
 
@@ -719,41 +805,87 @@ def dedupe_tempo(xml_text):
     return pat.sub(repl, xml_text)
 
 
-def insert_pedals(xml_text, pedals, bpm):
-    """把踏板区间换算成小节号，在对应小节起始插入 <direction><pedal>。
-    只做「按下 / 松开」两种记号，按小节对齐（谱面够用，也免得把 XML 切碎）。"""
+def _insert_in_measure(xml_text, bar_marks):
+    """bar_marks: {小节号: xml片段}。插在 <attributes> 之后（没 attributes 就插在小节开头），
+    这样 MusicXML 的元素顺序仍然合法。"""
     import re
 
+    parts = re.split(r"(<measure\b[^>]*>)", xml_text)
+    rebuilt = []
+    bar = -1
+    for i, chunk in enumerate(parts):
+        if chunk.startswith("<measure"):
+            bar += 1
+            marks = bar_marks.get(bar, "")
+            if marks:
+                nxt = parts[i + 1] if i + 1 < len(parts) else ""
+                k = nxt.find("</attributes>")
+                if k >= 0:
+                    k += len("</attributes>")
+                    parts[i + 1] = nxt[:k] + marks + nxt[k:]
+                else:
+                    chunk = chunk + marks
+        rebuilt.append(chunk)
+    return "".join(rebuilt)
+
+
+def insert_pedals(xml_text, pedals, bpm, upb=16):
+    """把踏板区间换算成小节号，在对应小节起始插入 <direction><pedal>。
+    只做「按下 / 松开」两种记号，按小节对齐（谱面够用，也免得把 XML 切碎）。
+    upb = 每小节十六分单位数（4/4 是 16，3/4 是 12）。"""
     unit = 60.0 / bpm / 4.0
     n_bars = max(1, xml_text.count("<measure"))
-    downs = {min(n_bars - 1, max(0, int(round(p["s"] / unit / 16.0)))) for p in pedals}
-    ups = {min(n_bars - 1, max(0, int(round(p["e"] / unit / 16.0)))) for p in pedals}
+    downs = {min(n_bars - 1, max(0, int(round(p["s"] / unit / upb)))) for p in pedals}
+    ups = {min(n_bars - 1, max(0, int(round(p["e"] / unit / upb)))) for p in pedals}
 
     def ped_dir(kind):
         return ('<direction placement="below"><direction-type>'
                 '<pedal type="%s"/></direction-type><staff>2</staff>'
                 '</direction>' % kind)
 
-    parts = re.split(r"(<measure\b[^>]*>)", xml_text)
-    bar = -1
+    marks = {}
     down_now = False
-    rebuilt = []
-    for chunk in parts:
-        rebuilt.append(chunk)
-        if chunk.startswith("<measure"):
-            bar += 1
-            marks = ""
-            if bar in downs and not down_now:
-                marks += ped_dir("start")
-                down_now = True
-            elif bar in ups and down_now:
-                marks += ped_dir("stop")
-                down_now = False
-            if marks:
-                rebuilt.append(marks)
+    for bar in range(n_bars):
+        s = ""
+        if bar in downs and not down_now:
+            s += ped_dir("start")
+            down_now = True
+        elif bar in ups and down_now:
+            s += ped_dir("stop")
+            down_now = False
+        if s:
+            marks[bar] = marks.get(bar, "") + s
+    out = _insert_in_measure(xml_text, marks)
     if down_now:                      # 结尾还踩着，补一个松开
-        rebuilt.append(ped_dir("stop"))
-    return "".join(rebuilt)
+        out = out.replace("</part>", ped_dir("stop") + "</part>", 1)
+    return out
+
+
+def insert_dynamics(xml_text, notes, bpm, upb=16, two_staff=True):
+    """按小节平均力度插 p/mp/mf/f，力度变化处才标 —— 和简谱用的是同一套阈值。"""
+    unit = 60.0 / bpm / 4.0
+    n_bars = max(1, xml_text.count("<measure"))
+    acc = {}
+    for n in notes:
+        bar = int(n["start"] // upb)
+        if 0 <= bar < n_bars:
+            acc.setdefault(bar, []).append(n.get("vel", 80))
+
+    def lvl(v):
+        return "f" if v >= 100 else "mf" if v >= 80 else "mp" if v >= 62 else "p"
+
+    marks, state = {}, ""
+    for bar in range(n_bars):
+        vs = acc.get(bar)
+        if not vs:
+            continue
+        cur = lvl(sum(vs) / len(vs))
+        if cur != state:
+            marks[bar] = ('<direction placement="below"><direction-type><dynamics>'
+                          '<%s/></dynamics></direction-type><staff>%d</staff></direction>'
+                          % (cur, 1 if two_staff else 1))
+            state = cur
+    return _insert_in_measure(xml_text, marks) if marks else xml_text
 
 
 def refine_onsets(raw, wav_path: pathlib.Path, win=0.06, hop=128):
@@ -958,7 +1090,24 @@ def transcribe(wav_path: pathlib.Path, title='未命名', engine='auto', separat
     if not raw:
         raise RuntimeError("没识别出音符")
 
-    notes, tempo_map, bpm = quantize_sections(raw, default_bpm=110.0)
+    notes, tempo_map, bpm = [], [], 110.0
+    time_sig = None
+    quantizer = "ioi"
+    if CFG.get("use_beat_tracker", True):
+        try:
+            import beats as BEAT
+            info = BEAT.track(src)
+            if info:
+                notes, bpm, time_sig = BEAT.quantize(raw, info)
+                quantizer = "beat"
+                LOG.info("节拍网格量化：%d 拍 / %d 强拍 / %.1f BPM",
+                         len(info["beats"]), len(info["downbeats"]), bpm)
+        except Exception:
+            traceback.print_exc()
+            notes = []
+
+    if not notes:                                   # 节拍跟踪不可用 → 旧的起音间隔估速
+        notes, tempo_map, bpm = quantize_sections(raw, default_bpm=110.0)
     bpm = float(bpm)
     bpm = max(40.0, min(220.0, bpm))
 
@@ -980,12 +1129,13 @@ def transcribe(wav_path: pathlib.Path, title='未命名', engine='auto', separat
     abc = build_abc(notes, title=title, key_name=key_name, key_sig=key_sig, bpm=bpm)
     total = max(n["start"] + n["dur"] for n in notes)
 
-    # 拍号：从重音周期推，推不出来就按 4/4
-    try:
-        time_sig = detect_meter(raw, bpm)
-    except Exception:
-        traceback.print_exc()
-        time_sig = (4, 4)
+    # 拍号：优先用节拍跟踪数出来的（强拍间隔），推不出来再按重音周期
+    if time_sig is None:
+        try:
+            time_sig = detect_meter(raw, bpm)
+        except Exception:
+            traceback.print_exc()
+            time_sig = (4, 4)
 
     # 简谱（专业版）：SVG 直接给前端，也能单独导出去打印
     jianpu_svg = None
@@ -1000,7 +1150,7 @@ def transcribe(wav_path: pathlib.Path, title='未命名', engine='auto', separat
     musicxml = None
     try:
         musicxml = build_musicxml(notes, bpm, wav_path.with_suffix(""), pedals=pedals,
-                                  fifths=len(sig_list))
+                                  fifths=len(sig_list), time_sig=time_sig)
     except Exception:
         traceback.print_exc()
         musicxml = None
@@ -1021,6 +1171,7 @@ def transcribe(wav_path: pathlib.Path, title='未命名', engine='auto', separat
         "pedalCount": len(pedals),
         "engine": used,
         "engineLabel": label,
+        "quantizer": quantizer,
         "sections": len(tempo_map),
         "tempoMap": tempo_map[:40],
         "audioSec": round(dur, 1),
@@ -1030,16 +1181,27 @@ def transcribe(wav_path: pathlib.Path, title='未命名', engine='auto', separat
 
 
 def download_audio(url: str, outdir: pathlib.Path) -> pathlib.Path:
+    u = (url or "").strip()
+    p = urlparse(u)
+    if p.scheme not in ("http", "https"):
+        raise RuntimeError("只支持 http/https 链接")
+    if not _host_allowed(p.hostname):
+        raise RuntimeError("这个地址指向内网/本机，已拦截")
+    cap = int(CFG.get("max_url_download_mb", 200)) * 1024 * 1024
     tmpl = str(outdir / "src.%(ext)s")
     cmd = [sys.executable, "-m", "yt_dlp",
-           "--no-playlist", "--no-warnings",
-           "-f", "bestaudio/best", "-o", tmpl, url]
-    p = subprocess.run(cmd, capture_output=True, text=True, timeout=240)
-    if p.returncode != 0:
-        raise RuntimeError("下载失败：" + (p.stderr or "")[-600:])
+           "--no-playlist", "--no-warnings", "--no-exec", "--restrict-filenames",
+           "--socket-timeout", "20", "--retries", "2",
+           "--max-filesize", str(cap),
+           "-f", "bestaudio/best", "-o", tmpl, u]
+    p2 = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+    if p2.returncode != 0:
+        raise RuntimeError("下载失败：" + (p2.stderr or "")[-600:])
     files = [f for f in outdir.glob("src.*") if f.suffix.lower() not in (".part", ".ytdl")]
     if not files:
         raise RuntimeError("下载完成但找不到文件")
+    if files[0].stat().st_size > cap:
+        raise RuntimeError("音频超过 %.0f MB 上限" % (cap / 1048576))
     return files[0]
 
 
@@ -1050,13 +1212,15 @@ def download_audio(url: str, outdir: pathlib.Path) -> pathlib.Path:
 def health():
     import importlib.util as _iu
     return {
-        "ok": True, "name": "pickscore", "version": "0.3.0",
+        "ok": True, "name": "pickscore", "version": "0.4.0",
         "engines": ["auto", "piano", "basic"],
         "separators": {
             "vocals": _iu.find_spec("audio_separator") is not None,
             "piano": _iu.find_spec("demucs") is not None,
         },
         "pianoReady": _PIANO["model"] is not None,
+        "beatTracker": (importlib.util.find_spec("beat_this") is not None),
+        "quantizer": "beat" if CFG.get("use_beat_tracker", True) else "ioi",
         "maxSeconds": MAX_SECONDS,
         "settings": {k: CFG[k] for k in ("max_seconds", "separator", "time_signature",
                                           "jianpu_width", "demucs_model")},
@@ -1067,14 +1231,29 @@ def health():
 async def api_transcribe(file: UploadFile = File(...), engine: str = "auto", separate: str = "0"):
     work = pathlib.Path(tempfile.mkdtemp(dir=TMP))
     try:
-        src = work / ("orig" + (pathlib.Path(file.filename or "").suffix or ".bin"))
-        with open(src, "wb") as f:
-            shutil.copyfileobj(file.file, f)
-        wav = to_wav(src, work / "in.wav")
-        title = pathlib.Path(file.filename or "未命名").stem
-        result = transcribe(wav, title=title, engine=engine, separate=separate)
-        result["ok"] = True
-        return JSONResponse(result)
+        with guard_job("transcribe"):
+            src = work / ("orig" + _safe_suffix(file.filename))
+            cap = int(CFG.get("max_upload_mb", 300)) * 1024 * 1024
+            got = 0
+            with open(src, "wb") as f:
+                while True:
+                    chunk = await file.read(1 << 20)
+                    if not chunk:
+                        break
+                    got += len(chunk)
+                    if got > cap:
+                        raise HTTPException(status_code=413,
+                                            detail="文件超过 %.0f MB 上限" % (cap / 1048576))
+                    f.write(chunk)
+            if got == 0:
+                raise HTTPException(status_code=400, detail="文件是空的")
+            wav = to_wav(src, work / "in.wav")
+            title = pathlib.Path(file.filename or "未命名").stem[:80]
+            result = transcribe(wav, title=title, engine=engine, separate=separate)
+            result["ok"] = True
+            return JSONResponse(result)
+    except HTTPException:
+        raise
     except Exception as e:
         traceback.print_exc()
         LOG.exception("转录失败")
@@ -1094,12 +1273,17 @@ class UrlIn(BaseModel):
 async def api_from_url(body: UrlIn):
     work = pathlib.Path(tempfile.mkdtemp(dir=TMP))
     try:
-        media = download_audio(body.url.strip(), work)
-        wav = to_wav(media, work / "in.wav")
-        result = transcribe(wav, title="来自链接", engine=body.engine or "auto",
-                            separate=body.separate)
-        result["ok"] = True
-        return JSONResponse(result)
+        with guard_job("from-url"):
+            if len(body.url or "") > 2000:
+                raise HTTPException(status_code=400, detail="链接太长")
+            media = download_audio(body.url.strip(), work)
+            wav = to_wav(media, work / "in.wav")
+            result = transcribe(wav, title="来自链接", engine=body.engine or "auto",
+                                separate=body.separate)
+            result["ok"] = True
+            return JSONResponse(result)
+    except HTTPException:
+        raise
     except Exception as e:
         traceback.print_exc()
         LOG.exception("链接转录失败")
@@ -1123,3 +1307,5 @@ app.mount("/", StaticFiles(directory=str(PROJECT_DIR)), name="static")
 if __name__ == "__main__":
     import uvicorn
     uvicorn.run(app, host="127.0.0.1", port=8000)
+
+

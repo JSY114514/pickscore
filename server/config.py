@@ -28,6 +28,7 @@ DEFAULTS = {
     "engine": "auto",          # auto | piano | basic
     "quantize_block": 8.0,     # 量化分块（秒），块内一个局部速度，块间重锚
     "min_density_piano": 0.25, # 音符密度低于这个就判为"不像钢琴"，回退通用引擎
+    "use_beat_tracker": True,  # 用 beat_this 的拍点/强拍做量化与小节线；关掉就退回起音间隔估速
 
     # 分离
     "separator": "auto",       # auto | piano | vocals | none
@@ -44,6 +45,14 @@ DEFAULTS = {
     "threads": 0,              # 0 = 自动（cpu//2，2~6）
     "log_level": "INFO",
     "keep_tmp": False,         # True 保留临时文件，排错时用
+
+    # 接口与安全
+    "max_upload_mb": 300,      # 单次上传上限；手机录音十分钟 wav 约 50 MB，够用
+    "max_url_download_mb": 200,# 链接下载上限，防一个链接把硬盘灌满
+    "allow_private_hosts": False,  # 允许解析到内网/本机地址（默认关，防 SSRF）
+    "single_job": True,        # 同一时刻只跑一个重任务（本机 8G 内存，并行会换页）
+    "cors_origins": "*",       # 允许网页跨域调用本地后端；只在本机 127.0.0.1 监听
+    "tmp_keep_days": 2,        # 启动时清理 tmp 里超过 N 天的残留目录
 }
 
 SETTINGS_PATH = BASE_DIR / "settings.json"

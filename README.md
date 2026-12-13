@@ -9,20 +9,25 @@
 | 部分 | 位置 | 技术 |
 |---|---|---|
 | 前端 | `pickscore.html` | 单文件，深色玻璃风；自写 SMF 解析、自相关基频识别、Krumhansl 调性判定、abcjs 渲染、OSMD 大谱表预览 |
-| 后端 | `server/` | FastAPI + Transkun v2（钢琴转录）+ basic-pitch（兜底）+ music21（记谱） |
+| 后端 | `server/` | FastAPI + Transkun v2（钢琴转录）+ beat_this（拍点/拍号）+ basic-pitch（兜底）+ music21（记谱） |
 | 简谱 | `server/jianpu.py` | 纯 Python 生成 SVG，零第三方依赖 |
 | 分离 | `server/main.py` | demucs 6-stem 抽钢琴轨，audio-separator 去人声 |
+| 评测 | `server/bench_fast.py` | 真值比对：声学 F1 + 格位命中率，改代码先跑它 |
 
 ## 准确度
 
-以 `piano-midi.de` 的月光三 MIDI 为真值（6538 音）比对，±80 ms 容差下：
+以 `piano-midi.de` 的月光三 MIDI 为真值（6538 音）比对，整曲 415 秒全量：
 
 | 指标 | 值 |
 |---|---|
-| Precision | 0.990 |
-| Recall | 0.985 |
-| F1 | 0.988 |
-| 节奏形态余弦相似度 | 1.000 |
+| 起音 F1（±80 ms，音高+起音） | **0.9875** |
+| Precision | 0.9903 |
+| Recall | 0.9847 |
+| 量化后格位中位误差 | **8.1 ms** |
+| 格位命中（±1 个十六分） | 100% |
+| 拍号/速度自动判定 | 4/4 / 166.7 BPM |
+
+v0.4 起用 `beat_this` 跟踪拍点与强拍，量化改成吸附到真实拍网格（含逐拍局部相位校正），不再靠 8 秒块估速。
 
 ## 快速开始
 

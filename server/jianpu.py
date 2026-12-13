@@ -1,15 +1,17 @@
 # -*- coding: utf-8 -*-
 """简谱渲染器：把量化后的音符排成一张能看的简谱（SVG）。
 
-不是"数字加横线"那种草稿，是按简谱的记谱规则来的：
+按简谱的记谱规则来，不是"数字加横线"的草稿：
   · 调号 1=X、拍号、速度在左上角
   · 八度点（上加点 / 下加点）
   · 减时线（1 条 = 八分，2 条 = 十六分），同一拍内的音连成一条，不逐音画断线
   · 附点、增时线（—）
-  · 小节线、自动按宽度换行、行首括号
+  · 休止符 0（含整小节休止），按空隙自动补
+  · 小节线、跨小节延音（拆成两段 + 延音弧）、行首小节号、曲末终止线
   · 和弦/同时按下的音纵向叠写，共用时值标记
   · 钢琴谱左右手各一行（像正式的双行简谱）
-  · 同音相连画延音弧
+  · 力度记号 p / mp / mf / f，力度变化处才标
+  · 版式：小节宽度按内容密度分配，行内按时间比例排字，左右对齐
 
 坐标单位 px，输出一段 <svg>...</svg> 字符串。
 """
@@ -23,12 +25,13 @@ KEY_TONIC = {"C": 0, "C#": 1, "Db": 1, "D": 2, "D#": 3, "Eb": 3, "E": 4, "F": 5,
              "F#": 6, "Gb": 6, "G": 7, "G#": 8, "Ab": 8, "A": 9, "A#": 10,
              "Bb": 10, "B": 11}
 
-DIGIT_W = 20.0
-DASH_W = 22.0
-DOT_W = 9.0
-GAP = 8.0
-CHORD_GAP = 25.0
-ROW_GAP = 66.0
+DIGIT_W = 18.0
+DASH_W = 21.0
+DOT_W = 8.0
+GAP = 7.0
+CHORD_GAP = 26.0
+ROW_GAP = 64.0
+PAD = 9.0
 
 
 def _tonic(key_name: str) -> int:
@@ -69,7 +72,8 @@ def _dur_symbol(beats: float):
 
 class _Item:
     __slots__ = ("digits", "accs", "octs", "midi", "under", "dot", "dashes",
-                 "x", "w", "start", "end", "beat")
+                 "x", "w", "start", "end", "beat", "rest", "tie_from", "tie_to",
+                 "vel")
 
     def __init__(self):
         self.digits = []
@@ -84,67 +88,140 @@ class _Item:
         self.start = 0
         self.end = 0
         self.beat = 0
+        self.rest = False
+        self.tie_from = set()
+        self.tie_to = set()
+        self.vel = 80
 
 
-def _layout(notes, units_per_bar, tonic):
-    """一只手 → 每小节一个 item 列表。同时按下的音合成一个和弦。"""
+def _item_w(it):
+    return DIGIT_W + (DOT_W if it.dot else 0) + it.dashes * DASH_W
+
+
+def _rest_item(start, end):
+    it = _Item()
+    it.rest = True
+    it.start = start
+    it.end = end
+    it.beat = int(start // 4)
+    it.digits = ["0"]
+    it.accs = [""]
+    it.octs = [0]
+    it.under, it.dot, it.dashes = _dur_symbol((end - start) / 4.0)
+    it.w = _item_w(it)
+    return it
+
+
+def _layout(notes, units_per_bar, tonic, rest=True):
+    """一只手 → 每小节一个 item 列表。同时按下的音合成一个和弦。
+
+    跨小节的延音按简谱规矩拆开（两段之间画延音弧），空出来的时间补 0（休止）。
+    """
     if not notes:
         return []
-    bars = int(math.ceil(max(n["start"] + n["dur"] for n in notes) / units_per_bar)) or 1
-    measures = [[] for _ in range(bars)]
+    total = max(n["start"] + n["dur"] for n in notes)
+    bars = max(1, int(math.ceil(total / units_per_bar)))
+
+    slots = {}
+    head = {}
+    tail = {}
     for n in notes:
-        measures[min(bars - 1, int(n["start"] // units_per_bar))].append(n)
+        st, en = n["start"], min(n["start"] + n["dur"], bars * units_per_bar)
+        first = True
+        while st < en:
+            bar = int(st // units_per_bar)
+            seg_end = min(en, (bar + 1) * units_per_bar)
+            key = (bar, st)
+            slots.setdefault(key, []).append((n["midi"], seg_end, n.get("vel", 80)))
+            if not first:
+                head.setdefault(key, set()).add(n["midi"])
+            if seg_end < n["start"] + n["dur"]:
+                tail.setdefault(key, set()).add(n["midi"])
+            first = False
+            st = seg_end
 
     out = []
-    for ns in measures:
-        by_start = {}
-        for n in ns:
-            by_start.setdefault(n["start"], []).append(n)
+    for bar in range(bars):
+        keys = sorted(k[1] for k in slots if k[0] == bar)
+        bar_start = bar * units_per_bar
+        cursor = bar_start
         items = []
-        for st in sorted(by_start):
-            grp = by_start[st]
+        for st in keys:
+            grp = slots[(bar, st)]
+            if rest and st - cursor >= 1:
+                items.append(_rest_item(cursor, st))
             it = _Item()
             it.start = st
             it.beat = int(st // 4)
-            it.end = st + max(g["dur"] for g in grp)
-            for g in sorted(grp, key=lambda z: -z["midi"]):
-                d, acc, octv = _deg(g["midi"], tonic)
+            it.end = max(e for _, e, _v in grp)
+            for m, _e, _v in sorted(grp, key=lambda z: -z[0]):
+                d, acc, octv = _deg(m, tonic)
                 it.digits.append(d)
                 it.accs.append(acc)
                 it.octs.append(octv)
-                it.midi.append(g["midi"])
+                it.midi.append(m)
             it.under, it.dot, it.dashes = _dur_symbol((it.end - it.start) / 4.0)
-            w = DIGIT_W + (DOT_W if it.dot else 0) + it.dashes * DASH_W
-            it.w = w + GAP
+            it.w = _item_w(it)
+            it.tie_from = head.get((bar, st), set())
+            it.tie_to = tail.get((bar, st), set())
+            it.vel = int(sum(v for _m, _e, v in grp) / max(1, len(grp)))
             items.append(it)
+            cursor = max(cursor, it.end)
+        if rest and bar_start + units_per_bar - cursor >= 1:
+            items.append(_rest_item(cursor, bar_start + units_per_bar))
         out.append(items)
     return out
 
 
-def _measure_w(ms):
-    return sum(it.w for it in ms) + 16.0
+def _bar_min_w(items):
+    if not items:
+        return DIGIT_W + 2 * PAD
+    w = 2 * PAD
+    for it in items:
+        w += it.w
+    return w + GAP * max(0, len(items) - 1)
 
 
-def _wrap(mR, mL, width):
-    n = max(len(mR), len(mL))
+def _pack_lines(min_ws, avail, max_bars=6):
+    """按最小宽度贪心装行，保证每行至少一小节。"""
     lines, cur, cur_w = [], 0, 0.0
-    for i in range(n):
-        w = max(_measure_w(mR[i]) if i < len(mR) else 0.0,
-                _measure_w(mL[i]) if i < len(mL) else 0.0)
-        if cur < i and cur_w + w > width:
+    for i, w in enumerate(min_ws):
+        if i > cur and (cur_w + w > avail or i - cur >= max_bars):
             lines.append((cur, i))
             cur, cur_w = i, 0.0
         cur_w += w
-    if cur < n:
-        lines.append((cur, n))
+    if cur < len(min_ws):
+        lines.append((cur, len(min_ws)))
     return lines
 
 
+def _place_bar(items, bar_x, bar_w, bar_start, upb):
+    """小节内按时间比例落字，再从左到右压住最小间距。"""
+    inner = max(1.0, bar_w - 2 * PAD)
+    for it in items:
+        off = max(0.0, min(upb, it.start - bar_start))
+        it.x = bar_x + PAD + inner * off / upb
+    prev = None
+    for it in items:
+        if prev is not None:
+            need = prev.x + prev.w + GAP * 0.5
+            if it.x < need:
+                it.x = need
+        prev = it
+    # 万一压到了右边的小节线，整小节整体左移
+    last = items[-1]
+    over = (last.x + last.w) - (bar_x + bar_w - PAD)
+    if over > 0:
+        for it in items:
+            it.x -= over
+    return items
+
+
 def _beam_groups(items):
-    """同一拍内、连续的短音连成一组减时线（按简谱的规矩，不是每个音画一小段）。"""
+    """同一拍内、连续的短音连成一组减时线。"""
     groups, cur = [], []
     for it in items:
-        if it.under >= 1:
+        if it.under >= 1 and not it.rest:
             if cur and it.beat == cur[-1].beat:
                 cur.append(it)
             else:
@@ -160,8 +237,33 @@ def _beam_groups(items):
     return groups
 
 
+def _dyn_of(items):
+    vels = [it.vel for it in items if not it.rest][:4]
+    if not vels:
+        return ""
+    v = sum(vels) / len(vels)
+    return "f" if v >= 100 else "mf" if v >= 80 else "mp" if v >= 62 else "p"
+
+
 def _esc(s):
     return str(s).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def _dyn_y(it0, yy):
+    """力度记号默认在首音正上方；若首音和弦里有变音记号/高八度点占位，就往上错一格。
+    以前固定 yy-32，遇到二音和弦的降号会正好压在 mf 上（差 2 px）。"""
+    busy = []
+    for i, _d in enumerate(it0.digits):
+        cy = yy - i * CHORD_GAP
+        if it0.accs[i]:
+            busy.append(cy - 6)
+        if it0.octs[i] > 0:
+            busy.append(cy - 17)
+    for dy in (-32.0, -46.0, -60.0, -74.0):
+        y = yy + dy
+        if all(abs(y - b) > 14 for b in busy):
+            return y
+    return yy - 74.0
 
 
 def _draw_item(it, y, ink, draw_under=True):
@@ -170,35 +272,35 @@ def _draw_item(it, y, ink, draw_under=True):
     for i, d in enumerate(it.digits):
         cy = y - i * CHORD_GAP
         if it.accs[i]:
-            p.append(f'<text x="{x-3:.1f}" y="{cy-6:.1f}" font-size="11" fill="{ink}" '
+            p.append(f'<text x="{x-2:.1f}" y="{cy-6:.1f}" font-size="10.5" fill="{ink}" '
                      f'text-anchor="end">{it.accs[i]}</text>')
-        p.append(f'<text x="{x+DIGIT_W/2:.1f}" y="{cy:.1f}" font-size="21" fill="{ink}" '
+        p.append(f'<text x="{x+DIGIT_W/2:.1f}" y="{cy:.1f}" font-size="20" fill="{ink}" '
                  f'text-anchor="middle">{d}</text>')
         octv = it.octs[i]
         if octv > 0:
             for k in range(min(octv, 3)):
-                p.append(f'<circle cx="{x+DIGIT_W/2:.1f}" cy="{cy-15-k*7:.1f}" r="1.8" fill="{ink}"/>')
+                p.append(f'<circle cx="{x+DIGIT_W/2:.1f}" cy="{cy-17-k*7:.1f}" r="1.7" fill="{ink}"/>')
         elif octv < 0:
-            base = cy + 17 + (it.under * 5 if draw_under else 10)
+            base = cy + 22 + (it.under * 4.5 if draw_under else 9)
             for k in range(min(-octv, 3)):
-                p.append(f'<circle cx="{x+DIGIT_W/2:.1f}" cy="{base+k*7:.1f}" r="1.8" fill="{ink}"/>')
+                p.append(f'<circle cx="{x+DIGIT_W/2:.1f}" cy="{base+k*6.5:.1f}" r="1.7" fill="{ink}"/>')
     if draw_under:
         for l in range(it.under):
-            yy = y + 9 + l * 5
+            yy = y + 8 + l * 4.6
             p.append(f'<line x1="{x:.1f}" y1="{yy:.1f}" x2="{x+DIGIT_W:.1f}" y2="{yy:.1f}" '
-                     f'stroke="{ink}" stroke-width="1.5"/>')
+                     f'stroke="{ink}" stroke-width="1.4"/>')
     if it.dot:
-        p.append(f'<circle cx="{x+DIGIT_W+5:.1f}" cy="{y-6:.1f}" r="2.1" fill="{ink}"/>')
+        p.append(f'<circle cx="{x+DIGIT_W+4:.1f}" cy="{y-6:.1f}" r="2.0" fill="{ink}"/>')
     for k in range(it.dashes):
         xx = x + DIGIT_W + (DOT_W if it.dot else 0) + k * DASH_W
-        p.append(f'<line x1="{xx+3:.1f}" y1="{y-6:.1f}" x2="{xx+DASH_W-7:.1f}" y2="{y-6:.1f}" '
-                 f'stroke="{ink}" stroke-width="2"/>')
+        p.append(f'<line x1="{xx+2:.1f}" y1="{y-6:.1f}" x2="{xx+DASH_W-7:.1f}" y2="{y-6:.1f}" '
+                 f'stroke="{ink}" stroke-width="1.9"/>')
     return p
 
 
 def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
                   title="", two_staff=True, split=58, theme=None):
-    """notes: [{'start':16分单位,'dur':16分单位,'midi':int}] → SVG 字符串。"""
+    """notes: [{'start':16分单位,'dur':16分单位,'midi':int,'vel':int}] → SVG 字符串。"""
     theme = theme or {}
     ink = theme.get("ink", "#1A1D23")
     faint = theme.get("faint", "#A5A9B3")
@@ -207,7 +309,7 @@ def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
 
     tonic = _tonic(key_name)
     if (key_name or "").strip().endswith("m") or "min" in (key_name or ""):
-        tonic = (tonic + 3) % 12          # 小调按关系大调记 1=X，这是简谱的写法
+        tonic = (tonic + 3) % 12          # 小调按关系大调记 1=X
     beats, unit = time_sig
     upb = max(1, int(round(beats * 16 / unit)))
 
@@ -224,34 +326,58 @@ def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
 
     mR = _layout(right, upb, tonic)
     mL = _layout(left, upb, tonic) if two_staff else []
-    lines = _wrap(mR, mL, width - 96)
+    nb = max(len(mR), len(mL))
+    if nb == 0:
+        nb = 1
+        mR = [[]]
+        mL = [[]] if two_staff else []
 
-    def stack(ms, a, b):
-        return max([len(it.digits) for m in ms[a:b] for it in m] or [1])
+    ml, mr = 58, 46
+    avail = width - ml - mr
+    min_ws = []
+    for i in range(nb):
+        min_ws.append(max(_bar_min_w(mR[i]) if i < len(mR) else 0.0,
+                          _bar_min_w(mL[i]) if i < len(mL) else 0.0))
+    lines = _pack_lines(min_ws, avail)
 
-    # 每行的纵向空间：上面要给和弦叠写留地方，两只手之间也要留
+    # 每行的横向放大：内容少就摊开，内容多就贴着最小宽度走
+    bar_geo = {}      # bar -> (x, w)
+    for a, b in lines:
+        total = sum(min_ws[a:b]) or 1.0
+        scale = min(1.65, max(1.0, avail / total))
+        widths = [w * scale for w in min_ws[a:b]]
+        extra = avail - sum(widths)
+        if extra > 0:
+            widths = [w + extra / len(widths) for w in widths]
+        x = ml
+        for k, mi in enumerate(range(a, b)):
+            bar_geo[mi] = (x, max(min_ws[mi], widths[k]))
+            x += bar_geo[mi][1]
+
+    def stack(items):
+        return max([len(it.digits) for it in items] or [1])
+
     geo = []
     for a, b in lines:
-        hR = stack(mR, a, b)
-        hL = stack(mL, a, b) if two_staff else 1
-        top = (hR - 1) * CHORD_GAP + 30
-        gap = max(38, ROW_GAP - 26 + (hL - 1) * CHORD_GAP) if two_staff else 0
+        hR = max([stack(mR[i]) if i < len(mR) else 1 for i in range(a, b)] or [1])
+        hL = max([stack(mL[i]) if i < len(mL) else 1 for i in range(a, b)] or [1])
+        top = (hR - 1) * CHORD_GAP + 34
+        gap = max(40, ROW_GAP - 24 + (hL - 1) * CHORD_GAP) if two_staff else 0
         geo.append((top, gap, (hL - 1) * CHORD_GAP))
 
-    header_h = 92 if title else 64
-    line_h = [t + g + bot + 34 for (t, g, bot) in geo]
-    total_h = header_h + sum(line_h) + 40
-    ml = 62
+    header_h = 96 if title else 68
+    line_h = [t + g + bot + 40 for (t, g, bot) in geo]
+    total_h = header_h + sum(line_h) + 36
 
     out = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{total_h:.0f}" '
            f'viewBox="0 0 {width} {total_h:.0f}" font-family="Georgia,\'Times New Roman\',serif">',
            f'<rect width="{width}" height="{total_h:.0f}" fill="{paper}"/>']
     if title:
-        out.append(f'<text x="{ml}" y="36" font-size="20" font-weight="600" fill="{ink}">{_esc(title)}</text>')
+        out.append(f'<text x="{ml}" y="38" font-size="20" font-weight="600" fill="{ink}">{_esc(title)}</text>')
 
-    letters = "C C# D D# E F F# G G# A A# B".split()
+    letters = "C C# D D# E E F F# G G# A A# B".split()
     sig = f'1={letters[tonic % 12]}　{beats}/{unit}　速度 {int(round(bpm))}'
-    out.append(f'<text x="{ml}" y="{header_h-20}" font-size="14" fill="{faint}">{_esc(sig)}</text>')
+    out.append(f'<text x="{ml}" y="{header_h-22}" font-size="13.5" fill="{faint}">{_esc(sig)}</text>')
 
     y = header_h
     for li, (a, b) in enumerate(lines):
@@ -263,22 +389,47 @@ def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
             mid = (y0 + y1) / 2
             k = min(26, (y1 - y0) / 4)
             out.append(
-                f'<path d="M{ml-10} {y0} C{ml-22} {y0+k*0.6}, {ml-24} {mid-k*0.5}, {ml-13} {mid} '
-                f'C{ml-24} {mid+k*0.5}, {ml-22} {y1-k*0.6}, {ml-10} {y1}" '
+                f'<path d="M{ml-9} {y0} C{ml-21} {y0+k*0.6}, {ml-23} {mid-k*0.5}, {ml-12} {mid} '
+                f'C{ml-23} {mid+k*0.5}, {ml-21} {y1-k*0.6}, {ml-9} {y1}" '
                 f'fill="none" stroke="{ink}" stroke-width="1.6"/>')
+
+        out.append(f'<text x="{ml-26}" y="{yr-40}" font-size="10.5" fill="{faint}" text-anchor="end">{a+1}</text>')
 
         for ms, yy in ((mR, yr), (mL, yl)):
             if not two_staff and ms is mL:
                 continue
-            x = ml
+            carry = {}
+            dyn_state = ""
             for mi in range(a, min(b, len(ms))):
                 items = ms[mi]
+                if not items:
+                    continue
+                bar_x, bar_w = bar_geo[mi]
+                bar_start = mi * upb
+                _place_bar(items, bar_x, bar_w, bar_start, upb)
                 last_bar = mi == len(ms) - 1
-                if mi == a:
-                    out.append(f'<text x="{ml+2}" y="{yy-32}" font-size="10.5" fill="{faint}">{mi+1}</text>')
-                for it in items:
-                    it.x = x
-                    x += it.w
+
+                d_now = _dyn_of(items)
+                if d_now and d_now != dyn_state:
+                    it0 = next((z for z in items if not z.rest), None)
+                    if it0 is not None:
+                        out.append(f'<text x="{it0.x:.1f}" y="{_dyn_y(it0, yy):.1f}" font-size="14.5" '
+                                   f'font-style="italic" font-weight="600" fill="{accent}" '
+                                   f'opacity=".92">{d_now}</text>')
+                    dyn_state = d_now
+
+                # 跨小节延音：上一小节末尾 → 本小节首音
+                first = items[0]
+                for m in first.tie_from:
+                    if m in carry and m in first.midi:
+                        x1, y1 = carry[m]
+                        a2 = first.midi.index(m)
+                        x2 = first.x + DIGIT_W / 2
+                        y2 = yy - a2 * CHORD_GAP - 22
+                        out.append(f'<path d="M{x1:.1f} {y1:.1f} C{x1+10:.1f} {y1-9:.1f}, '
+                                   f'{x2-10:.1f} {y2-9:.1f}, {x2:.1f} {y2:.1f}" fill="none" '
+                                   f'stroke="{accent}" stroke-width="1.2" opacity=".85"/>')
+
                 beams = {id(g[0]): g for g in _beam_groups(items)}
                 inbeam = {id(it) for g in beams.values() for it in g}
                 for it in items:
@@ -287,25 +438,14 @@ def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
                     x1, x2 = g[0].x, g[-1].x + DIGIT_W
                     level = min(it.under for it in g)
                     for l in range(level):
-                        yy2 = yy + 9 + l * 5
+                        yy2 = yy + 8 + l * 4.6
                         out.append(f'<line x1="{x1:.1f}" y1="{yy2:.1f}" x2="{x2:.1f}" y2="{yy2:.1f}" '
-                                   f'stroke="{ink}" stroke-width="1.5"/>')
-                # 小节线
-                h0, h1 = yy - 28, yy + 20
-                if last_bar:
-                    out.append(f'<line x1="{x+4:.1f}" y1="{h0:.1f}" x2="{x+4:.1f}" y2="{h1:.1f}" '
-                               f'stroke="{ink}" stroke-width="1.1"/>')
-                    out.append(f'<line x1="{x+9:.1f}" y1="{h0:.1f}" x2="{x+9:.1f}" y2="{h1:.1f}" '
-                               f'stroke="{ink}" stroke-width="3.4"/>')
-                else:
-                    out.append(f'<line x1="{x:.1f}" y1="{h0:.1f}" x2="{x:.1f}" y2="{h1:.1f}" '
-                               f'stroke="{ink}" stroke-width="1.1" opacity=".85"/>')
-                x += 16
+                                   f'stroke="{ink}" stroke-width="1.4"/>')
 
-                # 同音、首尾相接 → 延音弧（画在本小节内相邻两个音之间）
+                # 小节内相邻同音的延音弧
                 for i1 in range(1, len(items)):
                     pv, cu = items[i1 - 1], items[i1]
-                    if pv.end != cu.start:
+                    if pv.rest or cu.rest or pv.end != cu.start:
                         continue
                     for m in set(pv.midi) & set(cu.midi):
                         a1 = pv.midi.index(m)
@@ -317,6 +457,26 @@ def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
                         out.append(f'<path d="M{x1:.1f} {y1:.1f} C{x1+7:.1f} {y1-8:.1f}, '
                                    f'{x2-7:.1f} {y2-8:.1f}, {x2:.1f} {y2:.1f}" fill="none" '
                                    f'stroke="{accent}" stroke-width="1.1" opacity=".8"/>')
+
+                carry = {}
+                last = items[-1]
+                if not last.rest:
+                    for m in last.tie_to:
+                        if m in last.midi:
+                            a1 = last.midi.index(m)
+                            carry[m] = (last.x + DIGIT_W - 2, yy - a1 * CHORD_GAP - 22)
+
+                # 小节线
+                bx = bar_x + bar_w
+                h0, h1 = yy - 30, yy + 20
+                if last_bar:
+                    out.append(f'<line x1="{bx-6:.1f}" y1="{h0:.1f}" x2="{bx-6:.1f}" y2="{h1:.1f}" '
+                               f'stroke="{ink}" stroke-width="1.1"/>')
+                    out.append(f'<line x1="{bx-1:.1f}" y1="{h0:.1f}" x2="{bx-1:.1f}" y2="{h1:.1f}" '
+                               f'stroke="{ink}" stroke-width="3.2"/>')
+                else:
+                    out.append(f'<line x1="{bx:.1f}" y1="{h0:.1f}" x2="{bx:.1f}" y2="{h1:.1f}" '
+                               f'stroke="{ink}" stroke-width="1.1" opacity=".85"/>')
         y += line_h[li]
 
     out.append('</svg>')

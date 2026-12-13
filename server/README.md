@@ -1,130 +1,191 @@
-# 拾谱 PICKSCORE 后端 v0.3.0
+# 拾谱 PICKSCORE 后端 v0.4.0
 
 声音 → 五线谱（MusicXML / ABC / MIDI）+ 专业简谱（SVG）。本地跑，不上传云端。
 
+v0.4 的主线只有一件事：**提精度**。引入 `beat_this` 做拍点/强拍跟踪，量化从"按 8 秒块估速"改成"吸附到真实拍网格"，同时补了评测台、简谱重排、接口加固。
+
 ## 一、启动与停止
 
-双击 `D:\拾谱\server\启动.bat`（桌面快捷方式「拾谱（本地）」已指向它）：
+双击 `D:\拾谱\server\启动.bat`（桌面快捷方式「拾谱（本地）」）：
 
 1. 起本地服务 `http://127.0.0.1:8000`
 2. 4 秒后自动打开 `http://127.0.0.1:8000/pickscore.html`
 3. 关掉黑窗口 = 停止服务
 
-健康检查：<http://127.0.0.1:8000/api/health>，会回显版本、可用引擎、分离能力、当前参数。
+健康检查：<http://127.0.0.1:8000/api/health>，回显版本、引擎、分离能力、`beatTracker`、`quantizer`、当前参数。
 
-## 二、能力边界（别抱错期待）
+## 二、实测精度（可复现，别信嘴）
+
+真值：`tmp/moonlight3_ref.mid`（piano-midi.de 的月光三，6538 音）+ 与之同源的 `tmp/moonlight3.wav`（413.9 s）。
+**只有这两个文件是同源**，`moonlight3_orig.wav` 是另一个演奏版本，拿它当真值会得到 F1≈0.15 的假象。
+
+| 项目 | 结果 |
+|---|---|
+| 整曲声学 F1（±80 ms，音高+起音） | **0.9875**（P 0.9903 / R 0.9847） |
+| 整曲音符数 | 6501 / 真值 6538（99.4%） |
+| 量化后格位中位误差 | **8.1 ms** |
+| 格位命中（±1 个十六分） | 100%，99 分位 0.48 格 |
+| 拍号 / 速度自动判定 | 4/4 / 166.7 BPM（真值 4/4） |
+| 调性 | C# 小调（简谱写 `1=E`） |
+| 60 秒片段 clean / phone | F1 0.9843 / 0.9833（合成劣化几乎不掉点） |
+| 整曲端到端耗时（i5-10210U） | 303 s，其中转录 217 s、节拍 29 s |
+
+评测台：
+
+```
+cd /d D:\拾谱\server
+.venv\Scripts\python.exe bench_fast.py clean       :: 60 秒片段，最准
+.venv\Scripts\python.exe bench_fast.py phone       :: 手机录音劣化
+.venv\Scripts\python.exe bench_fast.py reverb 60 60
+.venv\Scripts\python.exe bench_fast.py lofi  60 60
+```
+
+结果写 `tmp/bf/last.json`（P/R/F1/F1_quant/格位误差）。改任何量化或后处理代码，先跑它。
+
+## 三、能力边界（别抱错期待）
 
 | 想要 | 现状 | 说明 |
 |---|---|---|
-| 独奏钢琴 → 双谱表 + 踏板 | **可用，准确度高** | 真值比对 ±80 ms 下 P 0.990 / R 0.985 / F1 0.988 |
-| 任意歌曲 → 完整曲谱 | **需先分离钢琴轨** | 鼓、贝斯、弦乐、人声会被记成错音；分离后钢琴轨准确度接近独奏 |
+| 独奏钢琴 → 双谱表 + 踏板 + 力度 | **可用，准确度高** | 见上表 |
+| 任意歌曲 → 完整曲谱 | **需先分离钢琴轨** | 鼓、贝斯、人声会被记成错音 |
 | 任意歌曲 → 自动分离钢琴 | **可用但慢** | demucs 6-stem，本机约 8× 时长（4 分钟歌约 32 分钟） |
 | 去人声（伴奏） | 可用，约 4.4× 时长 | audio-separator + UVR-MDX-NET-Inst_HQ_3 |
-| 简谱 | 可用，SVG 单文件 | 见第四节 |
-| 时长上限 | **已取消** | `max_seconds = 0` 即不截断 |
+| 简谱 | 可用，SVG 单文件 | 见第六节 |
+| 时长上限 | **已取消** | `max_seconds = 0` |
 
-引擎选择（前端「引擎」下拉 / API `engine`）：
+引擎（前端「引擎」/ API `engine`）：`piano`（Transkun v2，复调最强）、`basic`（basic-pitch 兜底）、`auto`（密度 < 0.25 音/秒判为"不像钢琴"自动退 basic）。
 
-- `piano`：Transkun v2，MAESTRO v3 上 onset+offset F1 0.983。钢琴专用，复调最强。
-- `basic`：basic-pitch，单声部/任意乐器兜底，速度约为钢琴引擎的 2 倍。
-- `auto`（默认）：先钢琴；音符密度 < 0.25 音/秒时判为"不像钢琴"，自动退 basic-pitch，实际用的引擎写在返回里。
+分离（前端「人声分离」/ API `separate`）：`none` 直转、`vocals` 去人声、`piano` 6-stem 抽钢琴轨、`auto`（≤90 s 用 piano）。
 
-分离选择（前端「人声分离」下拉 / API `separate`）：
+## 四、v0.4 的量化链路（`beats.py`）
 
-- `none`：直接转录（纯钢琴、钢琴独奏录音选这个）
-- `vocals`：去人声留伴奏
-- `piano`：6-stem 分离出钢琴轨再转录（流行歌、带伴奏的钢琴选这个）
-- `auto`：≤ 90 秒自动用 piano；更长的按 none 处理（避免误等半小时）
+1. `track()`：`beat_this` 出拍点与强拍 → BPM、拍号（强拍间拍数的众数，只接受 2/3/4/6）。
+2. `quantize(raw, info, subdiv=4)`：每个起音吸附到 `j*4 + round(f*4 − φ)`，**φ 是逐拍局部相位**（±2 拍池化取中位）。
+3. 首个强拍对齐到小节线；时值按局部拍长换算，并截断到下一个起音之前。
+4. 权重只读本地 `models/torch/beat_this-final0.ckpt`，缺文件**不联网**（否则 `File2Beats` 会卡几分钟）。
 
-## 三、参数：`config.py`
+**关键经验**：beat_this 的拍点比真实起音早约 40 ms（≈0.6 个十六分），不做相位校正整首会偏半格。这条是量到 8.1 ms 误差的前提。
 
-所有旋钮集中在 `server/config.py` 的 `DEFAULTS`。三种改法，优先级从低到高：
+拍号推不出来时退回 `quantize_sections()`（起音间隔估速 + 8 秒分块重锚）。
 
-1. 改 `config.py` 里的默认值
-2. 写 `server/settings.json`（只写要覆盖的键，例如 `{"separator": "vocals"}`）
-3. 环境变量 `PICKSCOPE_MAX_SECONDS=300`、`PICKSCOPE_JIANPU_WIDTH=1400` …
+## 五、参数：`config.py`
+
+优先级：`DEFAULTS` < `server/settings.json` < 环境变量 `PICKSCOPE_*`。
 
 | 键 | 默认 | 说明 |
 |---|---|---|
-| `max_seconds` | 0 | 0 = 不限时长；设 300 = 只转前 5 分钟 |
-| `seg_size` / `seg_hop` | 16 / 12 | Transkun 分段窗口/步长（秒），内存吃紧时调小 |
-| `quantize_block` | 8.0 | 量化分块秒数；块内统一速度、块间重锚，防止长曲越走越歪 |
-| `separator` | auto | 分离策略，见上 |
-| `sep_model` | UVR-MDX-NET-Inst_HQ_3.onnx | 去人声模型 |
-| `demucs_model` | htdemucs_6s | 钢琴分离模型（6 轨：鼓/贝斯/其他/人声/吉他/钢琴） |
-| `time_signature` | auto | auto = 按力度重音在 4/4、3/4、2/4、6/8 里挑 |
-| `jianpu_width` | 1120 | 简谱画布宽（px），越大一行塞越多小节 |
-| `threads` | 0 | 0 = 让 torch 自己定 |
-| `keep_tmp` | false | true = 保留 `tmp/` 中间文件，排查问题时开 |
+| `max_seconds` | 0 | 0 = 不限时长 |
+| `seg_size` / `seg_hop` | 16 / 12 | Transkun 分段窗口/步长（秒）；hop 改小更准更慢 |
+| `use_beat_tracker` | true | 拍网格量化；关掉退回起音间隔估速 |
+| `separator` | auto | 分离策略 |
+| `demucs_model` | htdemucs_6s | 钢琴分离（6 轨） |
+| `demucs_shifts` | 1 | 2 更稳，慢一倍 |
+| `jianpu_width` | 1120 | 简谱画布宽（px） |
+| `max_upload_mb` | 300 | 单次上传上限 |
+| `max_url_download_mb` | 200 | 链接下载上限 |
+| `allow_private_hosts` | false | 允许链接指向内网/本机（防 SSRF，默认拦） |
+| `single_job` | true | 同时只跑一个重任务（8 GB 内存，并行会换页） |
+| `cors_origins` | `*` | 允许网页跨域调本机后端 |
+| `tmp_keep_days` | 2 | 启动时清理 tmp 里超期残留 |
+| `keep_tmp` | false | true = 保留中间文件排错 |
 
-日志：`server/logs/pickscore.log`，单文件 2 MB × 3 份轮转。每个任务记一行（时长、引擎、耗时、音符数、拍号、调性）。
+日志：`server/logs/pickscore.log`，2 MB × 3 轮转，每个任务一行（时长/引擎/音符数/拍号/调性/耗时）。
 
-## 四、简谱渲染器 `jianpu.py`
+## 六、简谱渲染器 `jianpu.py`
 
-纯 Python 生成 SVG，无第三方依赖，前端直接内联显示，也能另存成图片/打印。
+纯 Python 生成 SVG，无三方依赖，前端内联显示，也能另存打印。
 
-- **调号**：大调写 `1=音名`；小调按关系大调记（C# 小调 → `1=E`，主音落在 6 上）——简谱通行写法，避免满屏升降号。
-- **音级表**：半音 → 数字 + 变音记号，0..11 依次 `1 #1 2 b3 3 4 #4 5 b6 6 b7 7`。
-- **时值**：减时线（16 分两条、8 分一条）、附点、增时线（全音符补横线），同拍短音自动连成一条减时线。
-- **版式**：按小节对齐换行；行高按该行和弦最大层数动态分配（顶部留白给和弦叠写、双手之间留间距）；行首花括号 + 小节号；每小节末画小节线，全曲末画终止双线。
-- **八度点**：高八度点在上、低八度点在下；同音相接自动画延音弧。
-- **速度**：写「速度 162」而不用 `♩=`，因为多数系统字体缺 `♩` 字形会显示成 `J`。
+- **调号**：小调按关系大调记（C# 小调 → `1=E`），避免满屏升降号。
+- **音级表**：`1 #1 2 b3 3 4 #4 5 b6 6 b7 7`。
+- **时值**：减时线、附点、增时线；同拍短音连成一条减时线。
+- **休止符**：`0`，含整小节休止与行尾补空。
+- **延音**：跨小节自动切断 + 段间延音弧 + 行内接力。
+- **力度**：p / mp / mf / f，只在变化处标；记号位置会自动避让首音和弦的变音记号与高八度点。
+- **版式**：按小节内容密度算最小宽 → 贪心装行 → 缩放 1.0–1.65 → 行内按时间比例落字 → 最小间距压制 → 越界整体左移。小节号在左边距，八度点在 `cy-17`。
+- **速度**：写「速度 162」不用 `♩=`（多数系统字体缺字形）。
 
-已知取舍：只渲染音高与时值，不含歌词、力度、反复/跳房子等记号；需要这些走五线谱（MusicXML）那条路。
+整曲实测：1120 × 28858 画布、9553 个文本元素、**越界 0**、同行间距过窄 1 处（两个休止符 8.1 px，可接受）。
 
-## 五、目录
+已知取舍：不含歌词、反复/跳房子、圆滑线；需要这些走 MusicXML 那条路。
+
+## 七、五线谱（MusicXML）
+
+`pretty_midi → music21 → 后处理`：大谱表 `<staves>2</staves>` + 双层谱号 + 逐音 `<staff>`（≥62 右手 / ≤54 左手 / 55–61 跟随）+ 调号 `<fifths>` + 踏板方向（按小节对齐，`upb` 随拍号变）+ 力度（小节均值的 p/mp/mf/f，只在变化处插）+ 速度去重。
+
+整曲实测：271 小节、232 个 tie、76 个力度记号，music21 回读正常。
+
+## 八、接口
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/health` | 版本、引擎、分离、`beatTracker`、`quantizer`、`maxSeconds` |
+| POST | `/api/transcribe` | multipart：`file`、`engine`、`separate`；超上限 413，忙 409 |
+| POST | `/api/from-url` | JSON：`url`、`engine`、`separate`；只收 http/https，内网地址拦 |
+| GET | `/` | 跳到 `pickscore.html`（同端口静态托管） |
+
+安全相关（v0.4 加固）：上传按 1 MB 分块计数、超 `max_upload_mb` 直接 413；文件名只取字母数字后缀；链接下载限 scheme、限大小、`--no-exec --restrict-filenames --socket-timeout`；解析到内网/回环地址直接拒；同一时刻只跑一个重任务；启动清理超期 tmp。
+
+## 九、目录
 
 ```
 D:\拾谱\
 ├─ pickscore.html        前端（单文件，深色玻璃风）
 ├─ 曲谱\                 导出产物
+├─ 推送到GitHub.ps1      一键提交推送
 └─ server\
    ├─ 启动.bat
-   ├─ main.py            FastAPI：/api/transcribe、/api/health
-   ├─ config.py          参数 + 日志
+   ├─ main.py            FastAPI + 转录链路
+   ├─ beats.py           拍点跟踪 + 拍网格量化
    ├─ jianpu.py          简谱 SVG
-   ├─ tmp\               中间文件（wav / 分离轨 / json / musicxml）
+   ├─ config.py          参数 + 日志
+   ├─ bench_fast.py      快速评测台
+   ├─ bench.py           全量评测
+   ├─ models\            UVR 权重、beat_this 权重
+   ├─ tmp\               中间文件
    ├─ logs\              日志
-   ├─ models\            UVR 权重、模型索引 json
-   ├─ bin\               ffmpeg 硬链接（audio-separator 只认这个名字）
-   ├─ _debug\            历史调试脚本，平时不用碰
-   └─ .venv\             Python 3.11.9 虚拟环境
+   ├─ bin\               ffmpeg 硬链接
+   ├─ _debug\            历史调试脚本
+   └─ .venv\             Python 3.11.9
 ```
 
-## 六、日常维护
+## 十、日常维护
 
-**每次开机**：双击快捷方式即可。模型常驻内存只在服务活着时有效，重启服务首次转录多花约 17 秒加载。
+**开机**：双击快捷方式。模型常驻内存只在服务活着时有效，重启后首次转录多约 17 秒加载。
 
-**空间**：`tmp\` 会堆 wav 与分离轨，一次整首歌约 200–400 MB。服务不在转录时整个删掉即可；或保持 `keep_tmp=false`（默认，任务结束自动清）。
+**空间**：`tmp\` 一次整首歌约 200–400 MB，默认任务结束自动删；服务不转录时整目录删掉也无所谓。
 
-**升级依赖**：`audio-separator`、`demucs`、`basic-pitch` 都是 `--no-deps` 装的，别随手 `pip install -U`，容易弄坏 `onnx` / `protobuf` / `torchvision` 的版本关系。动过环境就跑一遍自检：
+**升级依赖**：`audio-separator`、`demucs`、`basic-pitch`、`beat_this` 都是 `--no-deps` 装的，别随手 `pip install -U`，容易弄坏 `onnx` / `protobuf` / `torchvision` 的版本关系。动过环境先跑：
 
 ```
 cd /d D:\拾谱\server
 .venv\Scripts\python.exe _smoke.py
+.venv\Scripts\python.exe bench_fast.py clean
 ```
 
-**换模型**：权重放 `models\`，改 `config.py` 的 `sep_model` / `demucs_model`。下载走 `gh-proxy.com` 或 `cdn.jsdelivr.net`（`raw.githubusercontent.com` 本机不通）。
+**换模型**：权重放 `models\`，改 `config.py` 的 `sep_model` / `demucs_model`。`beat_this` 权重位置见 `beats.py`，缺了会直接报错而不是偷偷联网。
 
-**改前端**：直接编辑 `D:\拾谱\pickscore.html`，刷新浏览器即可，同端口由后端提供，不用重启服务。
+**改前端**：编辑 `D:\拾谱\pickscore.html`，刷新浏览器即可（同端口由后端托管）。线上版要重新 deploy 才同步。
 
-**线上版**（`app_17kwcgcz7wf`）：前端改动要重新 deploy 才同步；本地版始终最新。
+## 十一、踩过的坑（改代码前先看）
 
-## 七、踩过的坑（改代码前先看）
+- 真值评测必须用与 MIDI 同源的 wav，否则 F1 会假到 0.15。
+- beat_this 拍点早约 40 ms，必须做局部相位校正。
+- `beats.py` 不检查本地权重就会联网下载并卡几分钟。
+- `<attributes>` 顺序必须 `divisions → key → time → staves → clef`；`<staff>` 排在 `beam/notations/lyric/play` 之前。
+- `<direction>` 要插在 `</attributes>` 之后，直接插在 `<measure>` 后面 MuseScore 可能报错。
+- 每小节十六分单位数随拍号变（4/4=16、3/4=12、6/8=12），踏板/力度对齐不能写死 16。
+- music21 会把同一速度写进两条谱表 → `dedupe_tempo()`。
+- 开头静音要先裁（`trim_lead_silence`），否则整体后移。
+- audio-separator 返回相对文件名要拼 `outdir`；它直接调 `ffmpeg`，`bin\` 里要有同名硬链接。
+- `onnx` 必须停 1.16.2（`protobuf` 锁 4.25.9）。
+- reverb 合成用 `scipy.signal.fftconvolve`，`np.convolve` 会卡死。
+- 后台跑长任务要 `Start-Process` + 轮询，工具级命令上限 5 分钟；脚本 print 记得 `flush=True`。
+- Edge 无头截图要独立 `--user-data-dir`，且用户已开 Edge 时容易失败（这条目前只能靠 `tmp/svg_audit.py` 做版面审计）。
 
-- `<attributes>` 内部顺序必须 `divisions → key → time → staves → clef`，`<staff>` 要排在 `beam/notations/lyric/play` 之前。
-- music21 会把同一速度记号写进两条谱表 → 需要 `dedupe_tempo()`。
-- 踏板事件要状态机配对，否则出现 109 start / 110 stop 这种不闭合。
-- 量化必须分块跟速（`quantize_block`），单一速度会把 415 秒的曲子量化成 1400 小节。
-- 开头静音要先裁掉（`trim_lead_silence`），否则整体后移，跟真值比对会误判成"错音"。
-- audio-separator 返回相对文件名，必须 `outdir / name` 拼接；它直接调 `ffmpeg`，所以 `bin\` 里要有同名硬链接。
-- `onnx 1.23` 要 `protobuf ≥ 5`，本机锁 4.25.9，所以 `onnx` 必须停在 1.16.2。
-- 简谱调号别直接写小调主音（`1=C#`），会满屏升降号；取关系大调。
-- 字体缺 `♩`，写文字「速度 xxx」。
+## 十二、版本记录
 
-## 八、版本记录
-
-- **v0.3.0**：取消时长上限；`config.py` 参数集中 + 日志轮转；新增 `jianpu.py` 专业简谱（前端直接渲染）；demucs 6-stem 钢琴分离；拍号自动推导；health 上报参数与分离能力；前端新增「拍号」与三档分离选择。
-- **v0.2.3**：双手大谱表（`<staves>2` + 双谱表 clef）+ 踏板 58 对完整配对；人声分离跑通（UVR-MDX-NET）。
-- **v0.2.2**：修 `clean_raw` 误杀真音、8 秒分块量化、开头静音偏移；真值 F1 0.988。
+- **v0.4.0**：`beat_this` 拍点跟踪 + 拍网格量化（局部相位）；评测台 `bench_fast.py`；简谱整文件重写（休止符/跨小节延音/力度/密度-比例排版/记号避让）；MusicXML 加力度与拍号自适应踏板；接口加固（上传限额、SSRF 拦截、单任务锁、tmp 清理、CORS）；整曲 F1 0.9875、格位误差 8.1 ms。
+- **v0.3.0**：取消时长上限；`config.py` 参数集中 + 日志轮转；专业简谱；demucs 6-stem 分离；拍号自动推导。
+- **v0.2.3**：双手大谱表 + 踏板配对；人声分离跑通。
+- **v0.2.2**：修 `clean_raw` 误杀真音、8 秒分块量化、开头静音偏移；F1 0.988。
 - **v0.2.1**：Transkun v2 接入，真值定标。
