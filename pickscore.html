@@ -1,0 +1,1491 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>拾谱 · 把声音变成谱子</title>
+<link rel="stylesheet" href="https://miaoda.feishu.cn/fonts/css2?family=Noto+Serif+SC:wght@500;700;900&family=Noto+Sans+SC:wght@300;400;500;700&display=swap">
+<style>
+/* ===================== 基础 ===================== */
+*,*::before,*::after{box-sizing:border-box}
+:root{
+  --bg:#070A12;
+  --ink:#E9EEF9;
+  --muted:#8B98B2;
+  --faint:#5D6A84;
+  --line:rgba(255,255,255,.085);
+  --glass:rgba(255,255,255,.045);
+  --glass-hi:rgba(255,255,255,.075);
+  --mint:#6FE3C4;
+  --blue:#8CB4FF;
+  --amber:#F5C87A;
+  --rose:#FF9AA8;
+  --paper:#FBF8F1;
+  --paper-ink:#1B1E26;
+  --radius:20px;
+}
+html,body{margin:0;padding:0}
+body{
+  background:var(--bg);
+  color:var(--ink);
+  font-family:"Noto Sans SC","PingFang SC","Microsoft YaHei",system-ui,-apple-system,sans-serif;
+  font-weight:300;
+  line-height:1.7;
+  -webkit-font-smoothing:antialiased;
+  overflow-x:hidden;
+}
+body::before{
+  content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;
+  background:
+    radial-gradient(900px 620px at 12% -8%, rgba(111,227,196,.13), transparent 62%),
+    radial-gradient(820px 560px at 88% 4%, rgba(140,180,255,.14), transparent 60%),
+    radial-gradient(700px 500px at 50% 108%, rgba(245,200,122,.07), transparent 62%);
+}
+h1,h2,h3{font-family:"Noto Serif SC",Georgia,"Songti SC",serif;font-weight:700;margin:0;letter-spacing:.01em}
+p{margin:0}
+a{color:var(--mint);text-decoration:none}
+.wrap{width:min(1080px,calc(100% - 40px));margin:0 auto}
+
+/* ===================== 导航 ===================== */
+.nav{
+  position:sticky;top:0;z-index:50;
+  backdrop-filter:blur(18px) saturate(150%);
+  -webkit-backdrop-filter:blur(18px) saturate(150%);
+  background:rgba(7,10,18,.62);
+  border-bottom:1px solid var(--line);
+}
+.nav-in{display:flex;align-items:center;justify-content:space-between;height:62px}
+.brand{display:flex;align-items:center;gap:11px;font-family:"Noto Serif SC",serif;font-weight:900;font-size:19px;letter-spacing:.06em}
+.brand .dot{
+  width:9px;height:9px;border-radius:50%;
+  background:linear-gradient(135deg,var(--mint),var(--blue));
+  box-shadow:0 0 16px rgba(111,227,196,.7);
+}
+.brand em{font-style:normal;color:var(--faint);font-size:11px;letter-spacing:.22em;font-family:"Noto Sans SC",sans-serif;font-weight:400}
+.nav-links{display:flex;gap:22px;font-size:13px;color:var(--muted)}
+.nav-links span{cursor:default}
+
+/* ===================== Hero ===================== */
+.hero{padding:74px 0 44px;text-align:center}
+.hero h1{
+  font-size:clamp(34px,5.4vw,58px);
+  line-height:1.16;font-weight:900;
+  background:linear-gradient(160deg,#FFFFFF 8%,#C8D6EE 46%,#7FE6CB 96%);
+  -webkit-background-clip:text;background-clip:text;color:transparent;
+}
+.hero .sub{
+  margin:18px auto 0;max-width:600px;color:var(--muted);font-size:15px;
+}
+.hero .tag{
+  display:inline-flex;gap:8px;align-items:center;margin-bottom:22px;
+  padding:6px 14px;border:1px solid var(--line);border-radius:999px;
+  background:var(--glass);font-size:12px;color:var(--muted);letter-spacing:.08em;
+}
+.hero .tag b{color:var(--mint);font-weight:500}
+
+/* ===================== 玻璃卡 ===================== */
+.card{
+  background:var(--glass);
+  border:1px solid var(--line);
+  border-radius:var(--radius);
+  backdrop-filter:blur(22px) saturate(150%);
+  -webkit-backdrop-filter:blur(22px) saturate(150%);
+  box-shadow:0 24px 60px -30px rgba(0,0,0,.9), inset 0 1px 0 rgba(255,255,255,.06);
+}
+
+/* ===================== Tabs ===================== */
+.work{padding-bottom:8px}
+.tabs{display:flex;gap:6px;padding:7px;margin-bottom:-1px}
+.tab{
+  flex:1;text-align:center;padding:11px 8px;border-radius:14px;cursor:pointer;
+  font-size:13.5px;color:var(--muted);transition:.22s;border:1px solid transparent;
+  user-select:none;
+}
+.tab:hover{color:var(--ink);background:rgba(255,255,255,.03)}
+.tab.on{
+  color:var(--ink);background:var(--glass-hi);border-color:var(--line);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.08);
+}
+.panel{padding:26px 24px 30px;display:none}
+.panel.on{display:block;animation:fade .3s ease}
+@keyframes fade{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+
+/* ===================== 上传区 ===================== */
+.drop{
+  border:1.5px dashed rgba(255,255,255,.16);
+  border-radius:16px;padding:44px 22px;text-align:center;cursor:pointer;
+  transition:.25s;background:rgba(255,255,255,.015);
+}
+.drop:hover,.drop.hot{
+  border-color:rgba(111,227,196,.55);
+  background:rgba(111,227,196,.05);
+  box-shadow:0 0 40px -12px rgba(111,227,196,.4);
+}
+.drop .ico{font-size:30px;opacity:.85;margin-bottom:10px}
+.drop .t1{font-size:15px;color:var(--ink);margin-bottom:6px}
+.drop .t2{font-size:12.5px;color:var(--faint)}
+.formats{display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-top:16px}
+.chip{
+  padding:4px 11px;border-radius:999px;border:1px solid var(--line);
+  font-size:11.5px;color:var(--muted);background:rgba(255,255,255,.02);
+}
+.chip.ok{color:var(--mint);border-color:rgba(111,227,196,.32)}
+.chip.no{color:var(--faint);border-color:rgba(255,255,255,.06);text-decoration:line-through;text-decoration-color:rgba(255,255,255,.18)}
+
+/* ===================== 输入 ===================== */
+.field{display:flex;gap:10px;flex-wrap:wrap}
+input[type=text]{
+  flex:1;min-width:200px;background:rgba(255,255,255,.04);border:1px solid var(--line);
+  border-radius:13px;padding:13px 16px;color:var(--ink);font-size:14px;
+  font-family:inherit;outline:none;transition:.2s;
+}
+input[type=text]:focus{border-color:rgba(140,180,255,.5);background:rgba(140,180,255,.06)}
+input[type=text]::placeholder{color:var(--faint)}
+.btn{
+  border:1px solid var(--line);background:var(--glass-hi);color:var(--ink);
+  padding:13px 22px;border-radius:13px;font-size:14px;cursor:pointer;
+  font-family:inherit;transition:.2s;white-space:nowrap;
+}
+.btn:hover{background:rgba(255,255,255,.11);transform:translateY(-1px)}
+.btn:active{transform:translateY(0)}
+.btn.primary{
+  background:linear-gradient(135deg,rgba(111,227,196,.9),rgba(140,180,255,.9));
+  color:#06111A;border:none;font-weight:500;
+  box-shadow:0 14px 34px -14px rgba(111,227,196,.7);
+}
+.btn.primary:hover{filter:brightness(1.08)}
+.btn.ghost{background:transparent}
+.btn:disabled{opacity:.45;cursor:not-allowed;transform:none}
+
+/* ===================== 流程步骤 ===================== */
+.steps{margin-top:26px;display:grid;gap:10px}
+.step{
+  display:flex;gap:14px;align-items:flex-start;padding:15px 17px;
+  border-radius:14px;border:1px solid var(--line);background:rgba(255,255,255,.02);
+}
+.step .n{
+  flex:none;width:24px;height:24px;border-radius:8px;display:grid;place-items:center;
+  font-size:12px;background:rgba(111,227,196,.14);color:var(--mint);margin-top:1px;
+}
+.step .n.off{background:rgba(255,154,168,.12);color:var(--rose)}
+.step .b{flex:1}
+.step .h{font-size:14px;margin-bottom:3px}
+.step .d{font-size:12.5px;color:var(--faint);line-height:1.65}
+.step .badge{
+  font-size:10.5px;letter-spacing:.1em;padding:2px 8px;border-radius:999px;
+  border:1px solid rgba(255,154,168,.3);color:var(--rose);margin-left:8px;vertical-align:2px;
+}
+.step .badge.ok{border-color:rgba(111,227,196,.3);color:var(--mint)}
+
+.note{
+  margin-top:18px;padding:14px 16px;border-radius:13px;
+  border-left:2px solid rgba(245,200,122,.6);
+  background:rgba(245,200,122,.055);font-size:13px;color:#D9C9A8;line-height:1.75;
+}
+
+/* ===================== 进度 ===================== */
+.progress{display:none;margin-top:22px}
+.progress.on{display:block}
+.bar{height:3px;border-radius:999px;background:rgba(255,255,255,.08);overflow:hidden}
+.bar i{display:block;height:100%;width:0;border-radius:999px;
+  background:linear-gradient(90deg,var(--mint),var(--blue));transition:width .3s ease}
+.progress .lbl{margin-top:9px;font-size:12.5px;color:var(--muted);font-variant-numeric:tabular-nums}
+
+/* ===================== 结果 ===================== */
+.result{display:none;margin-top:26px}
+.result.on{display:block;animation:fade .35s ease}
+.result-head{display:flex;align-items:baseline;justify-content:space-between;gap:14px;flex-wrap:wrap;margin-bottom:14px;padding:0 4px}
+.result-head h2{font-size:19px}
+.meta{display:flex;gap:14px;flex-wrap:wrap;font-size:12.5px;color:var(--faint);font-variant-numeric:tabular-nums}
+.meta b{color:var(--ink);font-weight:500}
+
+/* 谱面纸 */
+.paper{
+  background:var(--paper);border-radius:16px;padding:26px 22px;
+  overflow-x:auto;box-shadow:0 30px 70px -34px rgba(0,0,0,.95), inset 0 0 0 1px rgba(0,0,0,.04);
+}
+.paper svg{display:block;margin:0 auto;max-width:100%;height:auto}
+.paper .abcjs-inline-audio{background:#EFEAE0 !important;border-radius:10px}
+
+/* 谱面视图切换 */
+.viewseg{
+  display:inline-flex;gap:4px;padding:4px;border-radius:12px;
+  background:rgba(255,255,255,.04);border:1px solid var(--line);margin-bottom:14px;
+}
+.viewseg button{
+  border:none;background:transparent;color:var(--muted);font-family:inherit;
+  font-size:13px;padding:7px 18px;border-radius:9px;cursor:pointer;transition:.18s;
+}
+.viewseg button:hover{color:var(--ink)}
+.viewseg button.on{background:rgba(255,255,255,.11);color:#fff;font-weight:400}
+
+/* 简谱 */
+.jp{font-family:"Noto Serif SC",Georgia,serif;font-size:27px;line-height:1.1;color:#1B1E26}
+.jp-line{
+  display:flex;align-items:flex-end;flex-wrap:nowrap;gap:14px;
+  padding:10px 0;min-height:52px;
+}
+.jp-line + .jp-line{border-top:1px dashed rgba(0,0,0,.07)}
+.jp-ev{display:inline-flex;align-items:flex-end;gap:4px;flex:none}
+.jp-chord{display:inline-flex;flex-direction:column;align-items:center;gap:1px;padding-bottom:4px}
+.jp-chord.u1{
+  background-image:linear-gradient(currentColor,currentColor);
+  background-repeat:no-repeat;background-size:100% 1.6px;background-position:0 100%;
+}
+.jp-chord.u2{
+  background-image:
+    linear-gradient(currentColor,currentColor),
+    linear-gradient(currentColor,currentColor);
+  background-repeat:no-repeat;
+  background-size:100% 1.6px,100% 1.6px;
+  background-position:0 100%,0 calc(100% - 5px);
+}
+.jp-num{display:inline-flex;flex-direction:column;align-items:center;line-height:1;position:relative}
+.jp-num .dg{font-weight:600;letter-spacing:.02em}
+.jp-num .acc{font-size:.62em;vertical-align:.35em;font-weight:600;margin-right:1px}
+.jp-num sup,.jp-num sub{font-size:.52em;line-height:0;color:#2B2F3A}
+.jp-num sup{margin-bottom:3px}
+.jp-num sub{margin-top:3px}
+.jp-aug{font-size:.85em;line-height:.4;margin-left:1px;padding-bottom:6px}
+.jp-dash{font-size:.95em;padding-bottom:2px;color:#33384A}
+.jp-empty{
+  padding:34px 12px;text-align:center;color:#7A7160;font-size:13.5px;line-height:1.9;
+  font-family:"Noto Sans SC",system-ui,sans-serif;
+}
+@media(max-width:520px){
+  .jp{font-size:21px}
+  .jp-line{gap:10px}
+}
+
+/* 工具栏 */
+.tools{display:flex;gap:9px;flex-wrap:wrap;margin-top:18px}
+.tools .btn{padding:10px 17px;font-size:13px}
+
+/* 波形 */
+.wave{width:100%;height:74px;margin-top:16px;border-radius:12px;background:rgba(255,255,255,.03);border:1px solid var(--line)}
+
+/* 引擎选择 */
+.enginerow{display:flex;align-items:center;gap:12px;margin-top:16px;flex-wrap:wrap}
+.enginerow .lab{font-size:12.5px;color:var(--faint);letter-spacing:.04em;white-space:nowrap}
+.enginerow select{
+  flex:1;min-width:200px;padding:10px 14px;border-radius:11px;font-family:inherit;font-size:13px;
+  background:rgba(255,255,255,.05);color:var(--ink);border:1px solid var(--line);cursor:pointer;
+}
+.enginerow select option{background:#111621;color:#E9EEF9}
+
+/* ===================== 边界说明 ===================== */
+.limits{margin:64px 0 80px}
+.limits h2{font-size:22px;margin-bottom:6px}
+.limits .lead{color:var(--muted);font-size:14px;margin-bottom:22px}
+.grid3{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px}
+.mini{padding:20px 20px 22px;border-radius:16px;border:1px solid var(--line);background:rgba(255,255,255,.025)}
+.mini h3{font-size:14.5px;margin-bottom:8px;display:flex;align-items:center;gap:8px}
+.mini h3 i{width:6px;height:6px;border-radius:50%;background:var(--mint);flex:none}
+.mini h3 i.amber{background:var(--amber)}
+.mini h3 i.rose{background:var(--rose)}
+.mini p{font-size:12.8px;color:var(--muted);line-height:1.8}
+.mini code{
+  font-family:ui-monospace,Menlo,Consolas,monospace;font-size:11.5px;
+  background:rgba(255,255,255,.06);padding:1px 6px;border-radius:5px;color:#BFD0EA;
+}
+
+.foot{
+  border-top:1px solid var(--line);padding:26px 0 44px;
+  font-size:12px;color:var(--faint);display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap
+}
+
+@media(max-width:640px){
+  .hero{padding:52px 0 32px}
+  .panel{padding:20px 16px 24px}
+  .drop{padding:34px 16px}
+  .nav-links{display:none}
+  .paper{padding:18px 10px}
+  .limits{margin:44px 0 60px}
+}
+</style>
+</head>
+<body>
+
+<header class="nav">
+  <div class="wrap nav-in">
+    <div class="brand"><span class="dot"></span>拾谱 <em>PICKSCORE</em></div>
+    <div class="nav-links"><span>把声音变成谱子</span><span>v0.1 原型</span></div>
+  </div>
+</header>
+
+<main>
+  <!-- ============ Hero ============ -->
+  <section class="hero wrap">
+    <div class="tag"><b>●</b> 音频 / MIDI / 链接 &nbsp;→&nbsp; 五线谱</div>
+    <h1>弹过的东西<br>不该只留在空气里</h1>
+    <p class="sub">上传一段录音或 MIDI，它会被拆成音符、量化成节拍、排成五线谱。可以改、可以存、可以发给别人。</p>
+  </section>
+
+  <!-- ============ 工作台 ============ -->
+  <section class="work wrap">
+    <div class="tabs">
+      <div class="tab on" data-tab="file">上传文件</div>
+      <div class="tab" data-tab="douyin">抖音 / 链接</div>
+      <div class="tab" data-tab="docs">怎么做的</div>
+    </div>
+
+    <div class="card">
+      <!-- ---------- 上传 ---------- -->
+      <div class="panel on" id="panel-file">
+        <div class="drop" id="drop">
+          <div class="ico">♪</div>
+          <div class="t1">把文件拖进来，或者点这里选</div>
+          <div class="t2">单个文件，建议 60 秒以内</div>
+          <div class="formats">
+            <span class="chip ok">.mid / .midi — 精确转谱</span>
+            <span class="chip ok">.wav .mp3 .m4a .ogg — 单声部识别</span>
+            <span class="chip no">复音钢琴音频</span>
+          </div>
+        </div>
+        <input type="file" id="fileInput" accept=".mid,.midi,.wav,.mp3,.m4a,.ogg,.flac" hidden>
+
+        <div class="progress" id="prog">
+          <div class="bar"><i id="barFill"></i></div>
+          <div class="lbl" id="progLabel">准备中…</div>
+        </div>
+
+        <div class="enginerow">
+          <span class="lab">识别引擎</span>
+          <select id="engineSel">
+            <option value="auto">自动（钢琴优先，稀疏时回退通用）</option>
+            <option value="piano">钢琴专用 Transkun</option>
+            <option value="basic">通用 basic-pitch</option>
+          </select>
+          <label class="lab" for="sepSel">分离</label>
+          <select id="sepSel">
+            <option value="none">不分离（纯钢琴录音用这个最快）</option>
+            <option value="vocals">去人声（有唱的流行曲）</option>
+            <option value="piano">只留钢琴（整首歌扒钢琴，最慢最准）</option>
+          </select>
+        </div>
+
+        <div class="note">
+          <b>关于精度，先说清楚：</b>MIDI 文件里本来就有每个音的号码和时长，转谱几乎是 1:1。<b>音频</b>靠模型从波形里推音高：接上后端时走钢琴专用模型（复调、和弦可用），不开后端时是浏览器本地的单声部识别，只对一条旋律可靠。所以同一首歌，MIDI 出来的谱是能用的，录音出来的谱是能改的草稿。
+        </div>
+      </div>
+
+      <!-- ---------- 抖音 ---------- -->
+      <div class="panel" id="panel-douyin">
+        <div class="field">
+          <input type="text" id="dyUrl" placeholder="粘贴抖音分享链接，例如 https://v.douyin.com/…">
+          <button class="btn primary" id="dyBtn">解析</button>
+        </div>
+
+        <div class="steps">
+          <div class="step">
+            <div class="n">1</div>
+            <div class="b">
+              <div class="h">拿到视频地址</div>
+              <div class="d">从分享链接里解析出真实的视频文件地址。</div>
+            </div>
+            <span class="badge ok">前端可做</span>
+          </div>
+          <div class="step">
+            <div class="n">2</div>
+            <div class="b">
+              <div class="h">抽出音轨</div>
+              <div class="d">把 mp4 里的音轨剥出来，转成 16k 单声道 wav。</div>
+            </div>
+            <span class="badge">需要服务端</span>
+          </div>
+          <div class="step">
+            <div class="n off">3</div>
+            <div class="b">
+              <div class="h">音高识别</div>
+              <div class="d">跑复音转录模型，得到带时间戳的音符序列。</div>
+            </div>
+            <span class="badge">需要服务端</span>
+          </div>
+          <div class="step">
+            <div class="n off">4</div>
+            <div class="b">
+              <div class="h">排成五线谱</div>
+              <div class="d">量化节拍、判定调号、生成 MusicXML，回到这里渲染。</div>
+            </div>
+            <span class="badge ok">前端可做</span>
+          </div>
+        </div>
+
+        <div class="note">
+          浏览器出于同源策略，拿不到抖音的视频流，所以第 2、3 步必须在服务器上跑。<b>这一版先把界面和渲染做完了，中间两格等后端接上就能通。</b>急着要谱的话：手机上把视频下载下来、提取音频、再回「上传文件」那一栏传上来，走同一套识别流程。
+        </div>
+      </div>
+
+      <!-- ---------- 说明 ---------- -->
+      <div class="panel" id="panel-docs">
+        <div class="steps">
+          <div class="step">
+            <div class="n">A</div>
+            <div class="b">
+              <div class="h">这一版实际在跑的东西</div>
+              <div class="d">全部在浏览器里完成，没有服务器。MIDI 用自写的 SMF 解析器读轨、配对 note on/off、按十六分音符网格量化；音频用短时自相关估基频、按音高连续性切分音符、用音程中位数估速度；最后生成 ABC 记谱，交给 abcjs 排版成五线谱。</div>
+            </div>
+          </div>
+          <div class="step">
+            <div class="n">B</div>
+            <div class="b">
+              <div class="h">能干什么</div>
+              <div class="d">MIDI → 五线谱（含和弦、连音、小节线、调号判定）；单声部录音 → 粗略旋律谱；导出 SVG 图片、ABC 文本、标准 MIDI 文件；内置试听。</div>
+            </div>
+          </div>
+          <div class="step">
+            <div class="n">C</div>
+            <div class="b">
+              <div class="h">还干不了什么</div>
+              <div class="d">复音钢琴录音的真实转录、踏板与力度、装饰音、自由速度的精确还原、抖音链接直接解析。这些需要后端。</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ 结果 ============ -->
+  <section class="result wrap" id="result">
+    <div class="result-head">
+      <h2 id="resTitle">识别结果</h2>
+      <div class="meta">
+        <span>音符 <b id="mNotes">—</b></span>
+        <span>调性 <b id="mKey">—</b></span>
+        <span>速度 <b id="mBpm">—</b></span>
+        <span>拍号 <b id="mTimeSig">—</b></span>
+        <span>时长 <b id="mDur">—</b></span>
+        <span>引擎 <b id="mEngine">—</b></span>
+        <span>用时 <b id="mCost">—</b></span>
+      </div>
+    </div>
+    <div class="card" style="padding:22px">
+      <canvas class="wave" id="wave" width="1200" height="148" style="display:none"></canvas>
+      <div class="viewseg" id="viewSeg">
+        <button class="on" data-view="staff">五线谱</button>
+        <button data-view="jianpu">简谱</button>
+      </div>
+      <div class="paper" id="paper">
+        <div id="staffView"></div>
+        <div class="jp" id="jpView" style="display:none"></div>
+      </div>
+      <div class="tools">
+        <button class="btn" id="btnPlay">▶ 试听</button>
+        <button class="btn" id="btnSvg">下载图片 SVG</button>
+        <button class="btn" id="btnXml">下载 MusicXML</button>
+        <button class="btn" id="btnAbc">下载 ABC</button>
+        <button class="btn" id="btnMidi">下载 MIDI</button>
+        <button class="btn ghost" id="btnDemo">看个示例</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ 边界 ============ -->
+  <section class="limits wrap">
+    <h2>它做不到的事</h2>
+    <p class="lead">写在这里，是为了你拿到谱子的时候知道该信几分。</p>
+    <div class="grid3">
+      <div class="mini">
+        <h3><i></i>复音钢琴</h3>
+        <p>接后端时走钢琴专用模型，和弦、复调都能出来；不开后端、纯浏览器识别时只抓最突出那条线。想要 100% 准的，还是给 MIDI。</p>
+      </div>
+      <div class="mini">
+        <h3><i class="rose"></i>谱面排版</h3>
+        <p>音高和时值能识别，但“哪个音给左手、连音线怎么画、符杠怎么连”是编辑判断，不是识别问题。出来的是草稿，不是出版谱。</p>
+      <div class="mini">
+        <h3><i class="amber"></i>速度与节奏</h3>
+        <p>自由速度、渐慢、rubato 会被硬压到网格上。人弹得越“有感情”，量化后越像机器人。</p>
+      </div>
+      <div class="mini">
+        <h3><i class="rose"></i>踏板与力度</h3>
+        <p>谱面上不体现。踏板是音响层面的信息，五线谱本身就没地方放它。</p>
+      </div>
+      <div class="mini">
+        <h3><i class="amber"></i>环境噪音</h3>
+        <p>手机外录、房间混响、空调底噪会让基频判断飘。安静、靠近、别加混响，效果立刻好一截。</p>
+      </div>
+      <div class="mini">
+        <h3><i></i>抖音链接</h3>
+        <p>受同源策略限制，浏览器直接取不到视频流。这一格要等后端，目前请先手动下载音频再上传。</p>
+      </div>
+      <div class="mini">
+        <h3><i class="rose"></i>版权的边界</h3>
+        <p>给自己练、记自己的演奏没问题。把别人作品的谱子公开传播，那是另一回事。</p>
+      </div>
+    </div>
+  </section>
+
+  <div class="wrap foot">
+    <span>拾谱 PICKSCORE · v0.1 前端原型</span>
+    <span>abcjs 排版 · 自写 SMF 解析 · Web Audio 基频识别</span>
+  </div>
+</main>
+
+<script>
+/* =====================================================================
+   拾谱 v0.1 —— 单文件前端原型
+   模块：0 工具 / 1 载入 abcjs / 2 MIDI 解析 / 3 音频识别
+        / 4 音符→ABC / 5 渲染 / 6 导出 / 7 试听 / 8 界面
+   ===================================================================== */
+
+/* ---------- 0. 全局状态与工具 ---------- */
+var state = {
+  notes: [],      // [{midi, start, dur}] 单位：1/16 音符
+  abc: '',
+  title: '',
+  bpm: 100,
+  keyRoot: 0,
+  keyName: 'C',
+  keySig: {},
+  duration: 0,
+  musicxml: null,
+  jianpuSvg: null,   // 后端排好的专业简谱
+  view: 'staff'
+};
+
+var LETTERS = ['C','D','E','F','G','A','B'];
+var PC_NAME = ['C','^C','D','^D','E','F','^F','G','^G','A','^A','B'];
+
+// 升号调：根音 pc → [ABC 调名, 被升高的字母表]
+var SHARP_KEYS = {
+  0:  ['C',  []],
+  7:  ['G',  ['F']],
+  2:  ['D',  ['F','C']],
+  9:  ['A',  ['F','C','G']],
+  4:  ['E',  ['F','C','G','D']],
+  11: ['B',  ['F','C','G','D','A']],
+  6:  ['F#', ['F','C','G','D','A','E']]
+};
+
+function clamp(v,a,b){ return Math.max(a, Math.min(b, v)) }
+function log2(x){ return Math.log(x)/Math.LN10*Math.LOG10E ? Math.log(x)/Math.LN2 : Math.log(x)/Math.LN2 }
+
+/* ---------- 1. 载入 abcjs（主 CDN 失败自动切备用） ---------- */
+function loadAbcjs(){
+  return new Promise(function(resolve, reject){
+    if (window.ABCJS) return resolve();
+    function inject(src, ok, fail){
+      var s = document.createElement('script');
+      s.src = src; s.async = true; s.onload = ok; s.onerror = fail;
+      document.head.appendChild(s);
+    }
+    inject('https://fastly.jsdelivr.net/npm/abcjs@6.4.4/dist/abcjs-basic-min.js',
+      resolve,
+      function(){
+        inject('https://cdnjs.cloudflare.com/ajax/libs/abcjs/6.4.4/abcjs-basic-min.js', resolve, reject);
+      });
+  });
+}
+
+/* ---------- 2. MIDI 解析（SMF format 0/1） ---------- */
+function parseMidi(buffer){
+  var dv = new DataView(buffer), p = 0;
+  function tag(){ var s=''; for(var i=0;i<4;i++) s += String.fromCharCode(dv.getUint8(p++)); return s; }
+  function u32(){ var v = dv.getUint32(p); p += 4; return v; }
+  function u16(){ var v = dv.getUint16(p); p += 2; return v; }
+  function vlq(){ var v=0,b; do{ b = dv.getUint8(p++); v = (v<<7) | (b & 0x7f); } while(b & 0x80); return v; }
+
+  if (tag() !== 'MThd') throw new Error('这不是 MIDI 文件（找不到 MThd 头）');
+  var hlen = u32(), ntrks = u16(); u16();
+  var division = u16();
+  p += hlen - 6;
+
+  var raw = [];   // {midi, tick, durTick, vel}
+  var tempos = [];
+
+  for (var t = 0; t < ntrks; t++){
+    if (p + 8 > buffer.byteLength) break;
+    if (tag() !== 'MTrk') break;
+    var len = u32(), end = p + len;
+    var tick = 0, running = 0;
+    var open = {};   // "ch:note" -> {tick, vel}
+
+    while (p < end){
+      tick += vlq();
+      var status = dv.getUint8(p);
+      if (status & 0x80){ p++; running = status; } else { status = running; }
+      var type = status & 0xF0;
+
+      if (status === 0xFF){
+        var meta = dv.getUint8(p++), mlen = vlq();
+        if (meta === 0x51 && mlen === 3){
+          var us = (dv.getUint8(p) << 16) | (dv.getUint8(p+1) << 8) | dv.getUint8(p+2);
+          tempos.push({tick: tick, us: us});
+        }
+        p += mlen;
+        if (meta === 0x2F) break;
+      } else if (status === 0xF0 || status === 0xF7){
+        p += vlq();
+      } else if (type === 0x90 || type === 0x80){
+        var note = dv.getUint8(p++), vel = dv.getUint8(p++);
+        var ch = status & 0x0F, key = ch + ':' + note;
+        if (type === 0x90 && vel > 0){
+          if (!open[key]) open[key] = {tick: tick, vel: vel};
+        } else {
+          var o = open[key];
+          if (o){
+            raw.push({midi: note, tick: o.tick, durTick: Math.max(tick - o.tick, 1), vel: vel || o.vel});
+            delete open[key];
+          }
+        }
+      } else if (type === 0xC0 || type === 0xD0){
+        p += 1;
+      } else if (type === 0xA0 || type === 0xB0 || type === 0xE0){
+        p += 2;
+      } else {
+        break; // 不认识的字节，止损
+      }
+    }
+    p = end;
+  }
+
+  if (!raw.length) throw new Error('这个 MIDI 里没有音符');
+  return { raw: raw, division: division, tempos: tempos };
+}
+
+/* 把 MIDI 原始音符量化到十六分音符网格，单位 = 1/16 */
+function midiToUnitNotes(raw, division){
+  var grid = division / 4;          // 一个十六分音符的 tick 数
+  var out = raw.map(function(n){
+    return {
+      start: Math.round(n.tick / grid),
+      dur:   Math.max(1, Math.round(n.durTick / grid)),
+      midi:  n.midi
+    };
+  });
+  // 起点对齐 + 去掉完全重复（多轨同音）
+  var seen = {}, clean = [];
+  out.sort(function(a,b){ return a.start - b.start || a.midi - b.midi });
+  out.forEach(function(n){
+    var k = n.start + '_' + n.midi;
+    if (seen[k]) return;
+    seen[k] = 1; clean.push(n);
+  });
+  return clean;
+}
+
+/* 从 tempo 事件里取一个代表性 BPM，用于试听和显示 */
+function pickTempo(tempos, division){
+  if (!tempos || !tempos.length) return 120;
+  var t = tempos[0];
+  return Math.round(60000000 / t.us);
+}
+
+/* ---------- 3. 音频识别（单声部，短时自相关） ---------- */
+function detectAudio(audioBuffer, onProgress){
+  var data = audioBuffer.getChannelData(0);
+  var sr = audioBuffer.sampleRate;
+  var frame = 2048, hop = 1024;
+  if (data.length < frame * 4) throw new Error('音频太短了，至少给两秒');
+
+  var maxLen = sr * 60;
+  var total = Math.min(data.length, maxLen);
+  var frames = [];
+
+  for (var i = 0; i + frame <= total; i += hop){
+    var buf = data.subarray(i, i + frame);
+    var rms = 0;
+    for (var j = 0; j < frame; j++) rms += buf[j] * buf[j];
+    rms = Math.sqrt(rms / frame);
+
+    var f = 0, clarity = 0;
+    if (rms > 0.012){
+      var minLag = Math.floor(sr / 1100), maxLag = Math.floor(sr / 75);
+      var best = -1, bestVal = 0;
+      for (var lag = minLag; lag < maxLag; lag++){
+        var s = 0, cnt = 0;
+        for (var k = 0; k < frame - lag; k += 4){ s += buf[k] * buf[k + lag]; cnt++; }
+        s = s / Math.max(cnt, 1);
+        if (s > bestVal){ bestVal = s; best = lag; }
+      }
+      if (best > 0){ f = sr / best; clarity = bestVal; }
+    }
+    frames.push({ t: i / sr, rms: rms, f: f, clarity: clarity });
+    if (frames.length % 40 === 0 && onProgress){
+      onProgress(0.15 + 0.6 * (i / total));
+    }
+  }
+
+  // 有声阈值
+  var maxRms = 0;
+  frames.forEach(function(fr){ if (fr.rms > maxRms) maxRms = fr.rms });
+  var gate = Math.max(0.014, maxRms * 0.16);
+
+  // 按音高连续性切音符
+  var segs = [], cur = null, gapCount = 0;
+  frames.forEach(function(fr){
+    var voiced = fr.f > 0 && fr.rms > gate;
+    if (!voiced){
+      gapCount++;
+      if (cur && gapCount >= 2){ segs.push(cur); cur = null; }
+      return;
+    }
+    gapCount = 0;
+    var midi = 69 + 12 * (Math.log(fr.f / 440) / Math.LN2);
+    if (!cur){
+      cur = { start: fr.t, end: fr.t, pitches: [midi], rms: fr.rms };
+    } else {
+      var last = cur.pitches[cur.pitches.length - 1];
+      if (Math.abs(midi - last) > 1.4){
+        segs.push(cur);
+        cur = { start: fr.t, end: fr.t, pitches: [midi], rms: fr.rms };
+      } else {
+        cur.end = fr.t;
+        cur.pitches.push(midi);
+      }
+    }
+  });
+  if (cur) segs.push(cur);
+
+  // 时长过滤 + 中位数音高
+  var notes = [];
+  segs.forEach(function(s){
+    var dur = s.end - s.start + (frame / sr);
+    if (dur < 0.09) return;
+    if (s.pitches.length < 2) return;
+    var sorted = s.pitches.slice().sort(function(a,b){ return a - b });
+    var med = sorted[Math.floor(sorted.length / 2)];
+    notes.push({ startSec: s.start, durSec: dur, midi: Math.round(med) });
+  });
+
+  if (!notes.length) throw new Error('没识别出旋律。换个安静的录音、或者只弹一条单音试试');
+  if (onProgress) onProgress(0.82);
+
+  // 用音程中位数估速度，把秒换算成十六分音符单位
+  var iois = [];
+  for (var n = 1; n < notes.length; n++){
+    var d = notes[n].startSec - notes[n-1].startSec;
+    if (d > 0.08 && d < 2.5) iois.push(d);
+  }
+  iois.sort(function(a,b){ return a - b });
+  var beat = iois.length ? iois[Math.floor(iois.length / 2)] : 0.55;
+  beat = clamp(beat, 0.28, 1.1);
+  var bpm = Math.round(60 / beat);
+  var unit = beat / 4;   // 一个十六分音符的秒数
+
+  var unitNotes = notes.map(function(n){
+    return {
+      start: Math.round(n.startSec / unit),
+      dur: Math.max(1, Math.round(n.durSec / unit)),
+      midi: n.midi
+    };
+  }).sort(function(a,b){ return a.start - b.start });
+
+  return { notes: unitNotes, bpm: bpm };
+}
+
+/* ---------- 4. 音符 → ABC ---------- */
+function detectKey(notes){
+  var hist = new Array(12).fill(0);
+  notes.forEach(function(n){ hist[((n.midi % 12) + 12) % 12] += (n.dur || 1) });
+  var total = hist.reduce(function(a,b){ return a+b }, 0) || 1;
+
+  var MAJ = [6.35,2.23,3.48,2.33,4.38,4.09,2.52,5.19,2.39,3.66,2.29,2.88];
+  var best = 0, bestScore = -1e9;
+  for (var r = 0; r < 12; r++){
+    var s = 0;
+    for (var i = 0; i < 12; i++) s += hist[(i + r) % 12] * MAJ[i];
+    s = s / total;
+    if (s > bestScore){ bestScore = s; best = r; }
+  }
+  return best;
+}
+
+function midiToAbc(midi, keySig){
+  var pc = ((midi % 12) + 12) % 12;
+  var name = PC_NAME[pc];
+  var letter = name.charAt(name.length - 1);
+  var hasSharp = name.indexOf('^') === 0;
+
+  // 调号已经把这个音升高了，就不用再写还原记号
+  if (hasSharp && keySig[letter]) name = letter;
+
+  var oct = Math.floor(midi / 12) - 1;
+  var s = name;
+  if (oct >= 5){
+    s = s.toLowerCase();
+    for (var i = 5; i < oct; i++) s += "'";
+  } else if (oct <= 3){
+    for (var j = oct; j < 4; j++) s += ',';
+  }
+  return s;
+}
+
+function durStr(n){
+  if (n === 1) return '';
+  return String(n);
+}
+
+function buildAbc(notes, opt){
+  opt = opt || {};
+  var title = opt.title || '未命名';
+  var keyName = opt.keyName || 'C';
+  var keySig = opt.keySig || {};
+  var bpm = opt.bpm || 100;
+  var barLen = 16;   // 4/4 拍，单位 1/16
+
+  // 把同起点的音合并成和弦
+  var grouped = [], mapStart = {};
+  notes.forEach(function(n){
+    if (mapStart[n.start] === undefined){
+      mapStart[n.start] = grouped.length;
+      grouped.push({ start: n.start, dur: n.dur, midis: [n.midi] });
+    } else {
+      grouped[mapStart[n.start]].midis.push(n.midi);
+      grouped[mapStart[n.start]].dur = Math.max(grouped[mapStart[n.start]].dur, n.dur);
+    }
+  });
+  grouped.sort(function(a,b){ return a.start - b.start });
+
+  var out = [], cur = 0, bar = barLen;
+  function pushBar(){
+    while (cur >= bar){ out.push('|'); bar += barLen; }
+  }
+
+  grouped.forEach(function(g){
+    if (g.start > cur){
+      var gap = g.start - cur;
+      out.push('z' + durStr(gap));
+      cur = g.start;
+      pushBar();
+    }
+    var token;
+    if (g.midis.length === 1){
+      token = midiToAbc(g.midis[0], keySig);
+    } else {
+      var sorted = g.midis.slice().sort(function(a,b){ return a - b });
+      token = '[' + sorted.map(function(m){ return midiToAbc(m, keySig) }).join('') + ']';
+    }
+    out.push(token + durStr(g.dur));
+    cur += g.dur;
+    pushBar();
+  });
+
+  // 每 8 个 token 断一行，纯为可读性
+  var lines = [], line = [];
+  out.forEach(function(tk, i){
+    line.push(tk);
+    if ((i + 1) % 8 === 0){ lines.push(line.join(' ')); line = []; }
+  });
+  if (line.length) lines.push(line.join(' '));
+
+  return [
+    'X:1',
+    'T:' + title,
+    'M:4/4',
+    'L:1/16',
+    'Q:1/4=' + bpm,
+    'K:' + keyName,
+    lines.join('\n')
+  ].join('\n');
+}
+
+/* ---------- 4.5 简谱 ---------- */
+var JP_PC = { 'C':0,'G':7,'D':2,'A':9,'E':4,'B':11,'F#':6,'F':5,'Bb':10,'Eb':3,'Ab':8,'Db':1 };
+
+// 半音 → 音级（大调），1 就是 do
+var JP_DEG = [
+  { n:'1', acc:'' }, { n:'1', acc:'#' }, { n:'2', acc:'' }, { n:'2', acc:'#' },
+  { n:'3', acc:'' }, { n:'4', acc:'' }, { n:'4', acc:'#' }, { n:'5', acc:'' },
+  { n:'5', acc:'#' }, { n:'6', acc:'' }, { n:'6', acc:'#' }, { n:'7', acc:'' }
+];
+
+function jpDeg(midi, base){
+  var d = midi - base;
+  var p = ((d % 12) + 12) % 12;
+  return { n: JP_DEG[p].n, acc: JP_DEG[p].acc, oct: Math.floor(d / 12) };
+}
+
+// 时值（单位：十六分音符）→ 一个数字该长什么样
+function jpDur(dur){
+  if (dur >= 8 && dur % 4 === 0) return { dash: dur / 4 - 1, u: 0, aug: false };
+  if (dur === 6) return { dash: 0, u: 0, aug: true };    // 附点四分
+  if (dur === 4) return { dash: 0, u: 0, aug: false };   // 四分
+  if (dur === 3) return { dash: 0, u: 1, aug: true };    // 附点八分
+  if (dur === 2) return { dash: 0, u: 1, aug: false };   // 八分
+  if (dur === 1) return { dash: 0, u: 2, aug: false };   // 十六分
+  if (dur > 8) return { dash: Math.max(1, Math.round(dur / 4) - 1), u: 0, aug: false };
+  return { dash: 0, u: dur >= 2 ? 1 : 2, aug: false };
+}
+
+function jpNum(cell){
+  var up = cell.oct > 0 ? '·'.repeat(Math.min(cell.oct, 2)) : '&nbsp;';
+  var dn = cell.oct < 0 ? '·'.repeat(Math.min(-cell.oct, 2)) : '&nbsp;';
+  return '<span class="jp-num">' +
+      '<sup>' + up + '</sup>' +
+      '<span class="dg">' + (cell.acc ? '<span class="acc">' + cell.acc + '</span>' : '') + cell.n + '</span>' +
+      '<sub>' + dn + '</sub>' +
+    '</span>';
+}
+
+// 一个事件：单音、和弦（同起点叠成一列）、休止
+function jpEvent(cells, dur, isRest){
+  var st = jpDur(dur);
+  var cls = 'jp-chord' + (st.u === 1 ? ' u1' : st.u === 2 ? ' u2' : '');
+  var h = '<span class="jp-ev"><span class="' + cls + '">';
+  if (isRest){
+    h += '<span class="jp-num"><sup>&nbsp;</sup><span class="dg">0</span><sub>&nbsp;</sub></span>';
+  } else {
+    cells.slice().sort(function(a,b){ return b.midi - a.midi }).forEach(function(c){
+      h += jpNum(c.jp);
+    });
+  }
+  h += '</span>';
+  if (st.aug) h += '<span class="jp-aug">.</span>';
+  for (var i = 0; i < st.dash; i++) h += '<span class="jp-dash">—</span>';
+  h += '</span>';
+  return h;
+}
+
+function renderJianpu(notes, keyName){
+  var barLen = 16;                                   // 4/4，单位十六分音符
+  var base = 60 + (JP_PC[keyName] !== undefined ? JP_PC[keyName] : 0);
+
+  // 同起点合并成和弦
+  var groups = [], idx = {};
+  notes.forEach(function(n){
+    if (idx[n.start] === undefined){
+      idx[n.start] = groups.length;
+      groups.push({ start: n.start, dur: n.dur, cells: [{ midi: n.midi }] });
+    } else {
+      var g = groups[idx[n.start]];
+      g.cells.push({ midi: n.midi });
+      g.dur = Math.max(g.dur, n.dur);
+    }
+  });
+  groups.sort(function(a,b){ return a.start - b.start });
+
+  // 铺成 token：音符 / 休止 / 小节线
+  var tokens = [], cur = 0, bar = barLen;
+  groups.forEach(function(g){
+    if (g.start > cur){
+      tokens.push({ type: 'rest', dur: g.start - cur });
+      cur = g.start;
+      while (cur >= bar){ tokens.push({ type: 'bar' }); bar += barLen; }
+    }
+    g.cells.forEach(function(c){ c.jp = jpDeg(c.midi, base) });
+    tokens.push({ type: 'note', dur: g.dur, cells: g.cells });
+    cur += g.dur;
+    while (cur >= bar){ tokens.push({ type: 'bar' }); bar += barLen; }
+  });
+
+  // 两小节一行
+  var lines = [], line = [];
+  tokens.forEach(function(tk){
+    if (tk.type === 'bar'){ lines.push(line); line = []; return }
+    line.push(tk);
+  });
+  if (line.length) lines.push(line);
+
+  var out = '';
+  lines.forEach(function(items){
+    var h = '';
+    items.forEach(function(tk){
+      h += tk.type === 'rest' ? jpEvent(null, tk.dur, true) : jpEvent(tk.cells, tk.dur, false);
+    });
+    out += '<div class="jp-line">' + h + '</div>';
+  });
+  return out;
+}
+
+function renderJianpuView(){
+  var box = document.getElementById('jpView');
+  if (!box) return;
+  // 后端给了排好的专业简谱（SVG）就优先用它：调号拍号、八度点、减时线、延音弧都在
+  if (state.jianpuSvg){
+    box.innerHTML = state.jianpuSvg;
+    return;
+  }
+  if (!state.notes || !state.notes.length){
+    box.innerHTML = '<div class="jp-empty">这份示例没有音符数据，简谱换不出来。<br>传一个 MIDI 或一段音频，简谱会跟五线谱一起排出来。</div>';
+    return;
+  }
+  try{
+    box.innerHTML = renderJianpu(state.notes, state.keyName || 'C');
+  }catch(e){
+    box.innerHTML = '<div class="jp-empty">简谱渲染失败：' + (e.message || e) + '</div>';
+  }
+}
+
+function setView(v){
+  state.view = v;
+  var s = document.getElementById('staffView'), j = document.getElementById('jpView');
+  if (!s || !j) return;
+  s.style.display = (v === 'jianpu') ? 'none' : '';
+  j.style.display = (v === 'jianpu') ? '' : 'none';
+  if (v === 'jianpu') renderJianpuView();
+}
+
+/* ---------- 5. 渲染 ---------- */
+function renderScore(abc){
+  var paper = document.getElementById('staffView');
+  paper.innerHTML = '';
+  if (!window.ABCJS) throw new Error('排版库没加载上，检查一下网络');
+  ABCJS.renderAbc(paper, abc, {
+    responsive: 'resize',
+    scale: 1.06,
+    staffwidth: 780,
+    paddingtop: 6,
+    paddingbottom: 6,
+    paddingleft: 0,
+    paddingright: 0,
+    add_classes: true
+  });
+}
+
+/* ---------- 6. 导出 ---------- */
+function download(filename, blob){
+  var url = URL.createObjectURL(blob);
+  var a = document.createElement('a');
+  a.href = url; a.download = filename;
+  document.body.appendChild(a); a.click();
+  setTimeout(function(){ URL.revokeObjectURL(url); a.remove() }, 400);
+}
+
+function exportSvg(){
+  var svg = document.querySelector('#paper svg');
+  if (!svg) return;
+  var clone = svg.cloneNode(true);
+  clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+  var text = new XMLSerializer().serializeToString(clone);
+  text = '<?xml version="1.0" encoding="UTF-8"?>\n' + text;
+  download((state.title || 'score') + '.svg', new Blob([text], {type:'image/svg+xml'}));
+}
+
+function vlq(v){
+  var bytes = [v & 0x7f];
+  v >>= 7;
+  while (v > 0){ bytes.unshift((v & 0x7f) | 0x80); v >>= 7; }
+  return bytes;
+}
+
+function exportMidi(){
+  if (!state.notes.length) return;
+  var ppq = 480, upq = ppq / 4;   // 一个十六分音符的 tick
+  var evts = [];
+  state.notes.forEach(function(n){
+    evts.push({ tick: n.start * upq, kind: 1, midi: n.midi, vel: 96 });
+    evts.push({ tick: (n.start + n.dur) * upq, kind: 0, midi: n.midi, vel: 64 });
+  });
+  evts.sort(function(a,b){ return a.tick - b.tick || a.kind - b.kind });
+
+  var track = [];
+  var us = Math.round(60000000 / (state.bpm || 100));
+  // 速度
+  track = track.concat([0x00, 0xFF, 0x51, 0x03, (us >> 16) & 0xff, (us >> 8) & 0xff, us & 0xff]);
+
+  var last = 0;
+  evts.forEach(function(e){
+    track = track.concat(vlq(e.tick - last));
+    track.push(e.kind ? 0x90 : 0x80, e.midi, e.vel);
+    last = e.tick;
+  });
+  track = track.concat([0x00, 0xFF, 0x2F, 0x00]);
+
+  function u32(v){ return [(v >> 24) & 0xff, (v >> 16) & 0xff, (v >> 8) & 0xff, v & 0xff] }
+  function u16(v){ return [(v >> 8) & 0xff, v & 0xff] }
+
+  var bytes = [].concat(
+    [0x4D,0x54,0x68,0x64], u32(6), u16(0), u16(1), u16(ppq),
+    [0x4D,0x54,0x72,0x6B], u32(track.length), track
+  );
+  download((state.title || 'score') + '.mid', new Blob([new Uint8Array(bytes)], {type:'audio/midi'}));
+}
+
+/* ---------- 7. 试听（原生振荡器，不依赖音源） ---------- */
+var audioCtx = null;
+function playNoteSequence(){
+  if (!state.notes.length) return;
+  if (audioCtx) { try{ audioCtx.close() }catch(e){} }
+  var AC = window.AudioContext || window.webkitAudioContext;
+  audioCtx = new AC();
+  var t0 = audioCtx.currentTime + 0.12;
+  var unit = (60 / (state.bpm || 100)) / 4;
+
+  state.notes.forEach(function(n){
+    var st = t0 + n.start * unit;
+    var du = Math.max(0.09, n.dur * unit);
+    var osc = audioCtx.createOscillator();
+    var g = audioCtx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.value = 440 * Math.pow(2, (n.midi - 69) / 12);
+    g.gain.setValueAtTime(0.0001, st);
+    g.gain.exponentialRampToValueAtTime(0.20, st + 0.012);
+    g.gain.exponentialRampToValueAtTime(0.0001, st + du);
+    osc.connect(g); g.connect(audioCtx.destination);
+    osc.start(st); osc.stop(st + du + 0.03);
+  });
+}
+
+/* ---------- 8. 波形绘制 ---------- */
+function drawWave(audioBuffer){
+  var cv = document.getElementById('wave');
+  var dpr = window.devicePixelRatio || 1;
+  var w = cv.clientWidth || 900, h = 74;
+  cv.width = w * dpr; cv.height = h * dpr;
+  cv.style.display = 'block';
+  var ctx = cv.getContext('2d');
+  ctx.scale(dpr, dpr);
+  ctx.clearRect(0, 0, w, h);
+
+  var data = audioBuffer.getChannelData(0);
+  var step = Math.ceil(data.length / w);
+  var mid = h / 2;
+
+  ctx.strokeStyle = 'rgba(111,227,196,.75)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  for (var x = 0; x < w; x++){
+    var s = 0;
+    for (var i = 0; i < step; i += 8) s = Math.max(s, Math.abs(data[x * step + i] || 0));
+    var amp = Math.min(mid - 3, s * mid * 1.7);
+    ctx.moveTo(x + 0.5, mid - amp);
+    ctx.lineTo(x + 0.5, mid + amp);
+  }
+  ctx.stroke();
+}
+
+/* ---------- 9. 主流程 ---------- */
+function setProgress(p, label){
+  document.getElementById('prog').classList.add('on');
+  document.getElementById('barFill').style.width = Math.round(p * 100) + '%';
+  document.getElementById('progLabel').textContent = label || '';
+}
+function hideProgress(){
+  setTimeout(function(){
+    document.getElementById('prog').classList.remove('on');
+    document.getElementById('barFill').style.width = '0%';
+  }, 600);
+}
+
+function finish(notes, opt){
+  if (!notes.length) throw new Error('没有识别出音符');
+
+  var maxEnd = 0;
+  notes.forEach(function(n){ maxEnd = Math.max(maxEnd, n.start + n.dur) });
+
+  var root = detectKey(notes);
+  var k = SHARP_KEYS[root] || ['C', []];
+  var sig = {};
+  k[1].forEach(function(l){ sig[l] = 1 });
+
+  var abc = buildAbc(notes, {
+    title: opt.title || '未命名',
+    keyName: k[0],
+    keySig: sig,
+    bpm: opt.bpm || 100
+  });
+
+  state.notes = notes;
+  state.abc = abc;
+  state.title = opt.title || '未命名';
+  state.bpm = opt.bpm || 100;
+  state.keyName = k[0];
+  state.keySig = sig;
+  state.duration = maxEnd;
+
+  document.getElementById('resTitle').textContent = state.title;
+  document.getElementById('mNotes').textContent = notes.length;
+  document.getElementById('mKey').textContent = k[0] + ' 大调';
+  document.getElementById('mBpm').textContent = state.bpm;
+  var sec = maxEnd * (60 / state.bpm) / 4;
+  document.getElementById('mDur').textContent = sec.toFixed(1) + ' 秒';
+  document.getElementById('mEngine').textContent = '本地识别';
+  document.getElementById('mCost').textContent = '—';
+  state.jianpuSvg = null;                       // 本地结果用简易简谱渲染
+  var tsEl0 = document.getElementById('mTimeSig');
+  if (tsEl0) tsEl0.textContent = '—';
+
+  renderScore(abc);
+  renderJianpuView();
+  setView(state.view || 'staff');
+  document.getElementById('result').classList.add('on');
+  document.getElementById('result').scrollIntoView({behavior:'smooth', block:'start'});
+}
+
+/* ---------- 9.5 后端通道 ---------- */
+var BACKEND_OK = null;
+
+// 探一次后端在不在：本地由 FastAPI 托管时它在，纯静态托管时它不在
+function probeBackend(){
+  if (BACKEND_OK !== null) return Promise.resolve(BACKEND_OK);
+  return fetch('api/health', { cache: 'no-store' })
+    .then(function(r){ return r.ok ? r.json() : null })
+    .then(function(j){ BACKEND_OK = !!(j && j.ok); return BACKEND_OK })
+    .catch(function(){ BACKEND_OK = false; return false });
+}
+
+// 把后端返回的结果直接铺到界面上（ABC 由后端生成好了）
+function applyBackendResult(data, title){
+  if (!data || !data.abc) throw new Error('后端没有返回谱面');
+  state.notes = data.notes || [];
+  state.abc = data.abc;
+  state.title = title || data.title || '未命名';
+  state.bpm = data.bpm || 100;
+  state.keyName = data.keyName || 'C';
+  state.duration = data.totalUnits || 0;
+  state.musicxml = data.musicxml || null;
+  state.jianpuSvg = data.jianpuSvg || null;      // 后端排好的专业简谱
+
+  document.getElementById('resTitle').textContent = state.title;
+  document.getElementById('mNotes').textContent = state.notes.length;
+  document.getElementById('mKey').textContent = (data.keyName || 'C') + (String(data.keyName || '').indexOf('m') > -1 && String(data.keyName || '').length < 4 ? ' 小调' : ' 大调');
+  document.getElementById('mBpm').textContent = state.bpm;
+  var sec = (data.totalUnits || 0) * (60 / state.bpm) / 4;
+  document.getElementById('mDur').textContent = sec.toFixed(1) + ' 秒';
+  document.getElementById('mEngine').textContent = data.engineLabel || data.engine || '后端';
+  document.getElementById('mCost').textContent = data.engineSec ? data.engineSec + ' 秒' : '—';
+  var tsEl = document.getElementById('mTimeSig');
+  if (tsEl) tsEl.textContent = data.timeSig ? (data.timeSig.beats + '/' + data.timeSig.unit) : '—';
+
+  renderScore(state.abc);
+  renderJianpuView();
+  setView(state.view || 'staff');
+  document.getElementById('result').classList.add('on');
+  document.getElementById('result').scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+async function handleFile(file){
+  try{
+    document.getElementById('result').classList.remove('on');
+    document.getElementById('wave').style.display = 'none';
+    var name = file.name.replace(/\.[^.]+$/, '');
+    var ext = (file.name.split('.').pop() || '').toLowerCase();
+
+    if (ext === 'mid' || ext === 'midi'){
+      setProgress(0.25, '读取 MIDI…');
+      var buf = await file.arrayBuffer();
+      setProgress(0.55, '解析音轨…');
+      var parsed = parseMidi(buf);
+      var bpm = pickTempo(parsed.tempos, parsed.division);
+      setProgress(0.85, '量化音符…');
+      var unitNotes = midiToUnitNotes(parsed.raw, parsed.division);
+      setProgress(1, '排版中…');
+      finish(unitNotes, { title: name, bpm: bpm });
+      hideProgress();
+
+    } else if (await probeBackend()){
+      setProgress(0.10, '上传到后端…');
+      var fd = new FormData();
+      fd.append('file', file);
+      setProgress(0.25, '后端转录中（首次要加载模型，长曲子会久一点）…');
+      var eng = (document.getElementById('engineSel') || {}).value || 'auto';
+      var sep = (document.getElementById('sepSel') || {}).value || 'none';
+      var rsp = await fetch('api/transcribe?engine=' + encodeURIComponent(eng) + '&separate=' + encodeURIComponent(sep), { method: 'POST', body: fd });
+      if (!rsp.ok){
+        var detail = '';
+        try{ var ej = await rsp.json(); detail = ej.detail || ''; }catch(_){}
+        throw new Error('后端返回 ' + rsp.status + (detail ? '：' + detail : ''));
+      }
+      var data = await rsp.json();
+      setProgress(0.95, '排版中…');
+      applyBackendResult(data, name);
+      hideProgress();
+
+    } else {
+      setProgress(0.08, '解码音频…');
+      var AC = window.AudioContext || window.webkitAudioContext;
+      var tmp = new AC();
+      var ab = await tmp.decodeAudioData(await file.arrayBuffer());
+      drawWave(ab);
+      setProgress(0.15, '分析音高（这一步慢一点）…');
+      await new Promise(function(r){ setTimeout(r, 30) });
+      var res = detectAudio(ab, function(p, l){ setProgress(p, l || '分析音高…') });
+      setProgress(0.95, '排版中…');
+      finish(res.notes, { title: name, bpm: res.bpm });
+      hideProgress();
+      try{ tmp.close() }catch(e){}
+    }
+  } catch(err){
+    console.error(err);
+    document.getElementById('progLabel').textContent = '✕ ' + (err.message || '出错了');
+    document.getElementById('barFill').style.width = '100%';
+    document.getElementById('barFill').style.background = 'linear-gradient(90deg,#FF9AA8,#F5C87A)';
+    setTimeout(function(){
+      document.getElementById('barFill').style.background = '';
+      hideProgress();
+    }, 2600);
+  }
+}
+
+/* ---------- 10. 界面绑定 ---------- */
+function initUI(){
+  // tabs
+  var tabs = document.querySelectorAll('.tab');
+  tabs.forEach(function(t){
+    t.addEventListener('click', function(){
+      tabs.forEach(function(x){ x.classList.remove('on') });
+      t.classList.add('on');
+      document.querySelectorAll('.panel').forEach(function(p){ p.classList.remove('on') });
+      var target = document.getElementById('panel-' + t.dataset.tab);
+      if (target) target.classList.add('on');
+    });
+  });
+
+  // 谱面视图切换
+  probeBackend().then(function(ok){
+    if (!ok){
+      var row = document.querySelector('.enginerow');
+      if (row) row.style.display = 'none';   // 纯静态托管时没有引擎可选
+    }
+  });
+
+  document.querySelectorAll('#viewSeg button').forEach(function(b){
+    b.addEventListener('click', function(){
+      document.querySelectorAll('#viewSeg button').forEach(function(x){ x.classList.remove('on') });
+      b.classList.add('on');
+      setView(b.dataset.view);
+    });
+  });
+
+  // 上传
+  var drop = document.getElementById('drop');
+  var input = document.getElementById('fileInput');
+  drop.addEventListener('click', function(){ input.click() });
+  input.addEventListener('change', function(){ if (input.files[0]) handleFile(input.files[0]) });
+
+  ['dragenter','dragover'].forEach(function(ev){
+    drop.addEventListener(ev, function(e){ e.preventDefault(); drop.classList.add('hot') });
+  });
+  ['dragleave','drop'].forEach(function(ev){
+    drop.addEventListener(ev, function(e){ e.preventDefault(); drop.classList.remove('hot') });
+  });
+  drop.addEventListener('drop', function(e){
+    var f = e.dataTransfer.files[0];
+    if (f) handleFile(f);
+  });
+
+  // 抖音
+  document.getElementById('dyBtn').addEventListener('click', async function(){
+    var v = document.getElementById('dyUrl').value.trim();
+    if (!v){ document.getElementById('dyUrl').focus(); return }
+    var box = document.querySelector('#panel-douyin .note');
+    box.style.borderLeftColor = 'rgba(140,180,255,.7)';
+    box.style.background = 'rgba(140,180,255,.055)';
+    box.style.color = '#C6D6F2';
+
+    if (!(await probeBackend())){
+      box.innerHTML = '收到链接了。<b>但这一步现在只能到这：</b>浏览器不能跨域去取抖音的视频流，抽出音轨和音高识别都得在服务器上做。这一版先把前后两头做通了，中间两格等后端接上就闭合。<br><br>急着要谱：把视频存下来、提取音频，回「上传文件」传上来，走的是同一套识别流程。';
+      return;
+    }
+
+    box.innerHTML = '正在下载并转录，第一次会慢一点（模型要加载）…';
+    try{
+      var dyEng = (document.getElementById('engineSel') || {}).value || 'auto';
+      var dySep = (document.getElementById('sepSel') || {}).value || 'none';
+      var rsp = await fetch('api/from-url', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: v, engine: dyEng, separate: dySep })
+      });
+      if (!rsp.ok){
+        var detail = '';
+        try{ var ej = await rsp.json(); detail = ej.detail || ''; }catch(_){}
+        throw new Error('后端返回 ' + rsp.status + (detail ? '：' + detail : ''));
+      }
+      var data = await rsp.json();
+      box.innerHTML = '转录完成，谱子在下面。';
+      applyBackendResult(data, '来自链接');
+    } catch(err){
+      box.innerHTML = '失败了：' + (err.message || err) +
+        '<br><br>抖音解析是全流程最不稳的一环，风控一改就容易失效。可以先把视频存下来、提取音频，再走「上传文件」那一栏。';
+    }
+  });
+
+  // 工具栏
+  document.getElementById('btnPlay').addEventListener('click', playNoteSequence);
+  document.getElementById('btnSvg').addEventListener('click', exportSvg);
+  document.getElementById('btnMidi').addEventListener('click', exportMidi);
+  document.getElementById('btnXml').addEventListener('click', function(){
+    if (!state.musicxml){
+      alert('MusicXML 需要后端生成。现在是浏览器本地识别模式，可以先用 ABC 或 MIDI。');
+      return;
+    }
+    download((state.title || 'score') + '.musicxml',
+      new Blob([state.musicxml], { type: 'application/vnd.recordare.musicxml+xml' }));
+  });
+  document.getElementById('btnAbc').addEventListener('click', function(){
+    download((state.title || 'score') + '.abc', new Blob([state.abc], {type:'text/plain'}));
+  });
+  document.getElementById('btnDemo').addEventListener('click', loadDemo);
+}
+
+var DEMO_ABC = [
+  'X:1',
+  'T:小星星（示例）',
+  'M:4/4',
+  'L:1/4',
+  'Q:1/4=100',
+  'K:C',
+  'C C G G | A A G z | F F E E | D D C z |',
+  'G G F F | E E D z | G G F F | E E D z |',
+  'C C G G | A A G z | F F E E | D D C z |'
+].join('\n');
+
+// 示例音符（和 DEMO_ABC 同一首，单位十六分音符；'r' 是休止）
+function jpBuild(list){
+  var out = [], t = 0;
+  list.forEach(function(x){
+    if (x[0] === 'r'){ t += x[1]; return }
+    out.push({ midi: x[0], start: t, dur: x[1] });
+    t += x[1];
+  });
+  return out;
+}
+var DEMO_NOTES = jpBuild([
+  60,4, 60,4, 67,4, 67,4,  69,4, 69,4, 67,4, 'r',4,
+  65,4, 65,4, 64,4, 64,4,  62,4, 62,4, 60,4, 'r',4,
+  67,4, 67,4, 65,4, 65,4,  64,4, 64,4, 62,4, 'r',4,
+  67,4, 67,4, 65,4, 65,4,  64,4, 64,4, 62,4, 'r',4,
+  60,4, 60,4, 67,4, 67,4,  69,4, 69,4, 67,4, 'r',4,
+  65,4, 65,4, 64,4, 64,4,  62,4, 62,4, 60,4, 'r',4
+].reduce(function(acc, v, i, arr){
+  if (i % 2 === 0) acc.push([v, arr[i+1]]);
+  return acc;
+}, []));
+
+function loadDemo(){
+  state.abc = DEMO_ABC;
+  state.title = '小星星（示例）';
+  state.bpm = 100;
+  state.keyName = 'C';
+  state.notes = DEMO_NOTES;
+  document.getElementById('resTitle').textContent = '小星星（示例）';
+  document.getElementById('mNotes').textContent = '24';
+  document.getElementById('mKey').textContent = 'C 大调';
+  document.getElementById('mBpm').textContent = '100';
+  document.getElementById('mDur').textContent = '—';
+  document.getElementById('mEngine').textContent = '示例';
+  document.getElementById('mCost').textContent = '—';
+  document.getElementById('wave').style.display = 'none';
+  renderScore(DEMO_ABC);
+  renderJianpuView();
+  setView(state.view || 'staff');
+  document.getElementById('result').classList.add('on');
+  document.getElementById('result').scrollIntoView({behavior:'smooth', block:'start'});
+}
+
+/* ---------- 启动 ---------- */
+loadAbcjs().then(function(){
+  initUI();
+  // 预渲染示例，让页面一打开就有谱（五线谱 + 简谱都备好）
+  try{
+    state.abc = DEMO_ABC;
+    state.title = '小星星（示例）';
+    state.bpm = 100;
+    state.keyName = 'C';
+    state.notes = DEMO_NOTES;
+    renderScore(DEMO_ABC);
+    renderJianpuView();
+    setView(state.view || 'staff');
+  }catch(e){}
+  document.getElementById('result').classList.add('on');
+}).catch(function(){
+  initUI();
+  document.getElementById('staffView').innerHTML =
+    '<div style="padding:30px;text-align:center;color:#8B6A2E;font-size:13px">' +
+    '排版库没能加载（可能需要网络）。上传和解析逻辑仍在，但谱面渲染不可用。</div>';
+});
+</script>
+</body>
+</html>

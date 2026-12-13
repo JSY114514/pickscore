@@ -1,0 +1,1125 @@
+# -*- coding: utf-8 -*-
+"""
+拾谱后端 v0.2
+两条引擎，自动选路：
+  piano  —— Transkun v2（半 CRF 事件级钢琴转录，MAESTRO v3 onset+offset F1 0.983）
+  basic  —— basic-pitch（通用单声部 / 轻复音，兜底）
+链路：文件/链接 → ffmpeg 抽音轨(44.1k 单声道) → 引擎转录 → 反推速度 → 量化 → ABC / MusicXML
+
+启动：  .venv\\Scripts\\python.exe -m uvicorn main:app --port 8000
+"""
+import sys, os, math, pathlib, subprocess, tempfile, shutil, time, threading, traceback
+
+from fastapi import FastAPI, UploadFile, File, HTTPException
+from fastapi.responses import RedirectResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+BASE_DIR = pathlib.Path(__file__).resolve().parent
+PROJECT_DIR = BASE_DIR.parent
+TMP = BASE_DIR / "tmp"
+TMP.mkdir(exist_ok=True)
+
+import config as CFGMOD                                   # 所有可调参数都在 config.py
+CFG = CFGMOD.CFG
+LOG = CFGMOD.setup_logging().getChild("pipeline")
+
+MAX_SECONDS = CFG["max_seconds"]        # 0 = 不截断。整首处理，慢但不砍尾巴
+SEG_SIZE = CFG["seg_size"]              # Transkun 每段覆盖秒数（模型训练配置，改小会掉准确率）
+SEG_HOP = CFG["seg_hop"]                # 每段前进步长，8→12 可省 1/3 算力
+SEP_MODEL = CFG["sep_model"]            # 人声/伴奏分离，2-stem，CPU 可跑
+DEMUCS_MODEL = CFG["demucs_model"]      # 6-stem，能单独把钢琴轨拿出来的就是它
+
+app = FastAPI(title="拾谱 API", version="0.3.0")
+
+
+# ============================================================
+# 工具
+# ============================================================
+def ffmpeg_exe() -> str:
+    try:
+        import imageio_ffmpeg
+        return imageio_ffmpeg.get_ffmpeg_exe()
+    except Exception:
+        return "ffmpeg"
+
+
+def _put_ffmpeg_on_path():
+    """audio-separator / yt-dlp 这些库直接 subprocess 调 `ffmpeg`，
+    而我们用的是 imageio-ffmpeg 自带的二进制（文件名带版本号），
+    所以在 server\\bin 里做一个叫 ffmpeg.exe 的硬链接，再把该目录塞进 PATH。"""
+    try:
+        exe = ffmpeg_exe()
+        if not os.path.isfile(exe):
+            return
+        bindir = BASE_DIR / "bin"
+        bindir.mkdir(exist_ok=True)
+        shim = bindir / "ffmpeg.exe"
+        if not shim.exists():
+            try:
+                os.link(exe, shim)          # 硬链接，不占额外空间
+            except Exception:
+                shutil.copy2(exe, shim)
+        p = os.environ.get("PATH", "")
+        if str(bindir) not in p.split(os.pathsep):
+            os.environ["PATH"] = str(bindir) + os.pathsep + p
+    except Exception:
+        pass
+
+
+_put_ffmpeg_on_path()
+
+
+def to_wav(src: pathlib.Path, dst: pathlib.Path) -> pathlib.Path:
+    cmd = [ffmpeg_exe(), "-y", "-i", str(src), "-vn", "-ac", "1", "-ar", str(CFG["sample_rate"])]
+    if MAX_SECONDS and MAX_SECONDS > 0:            # 0 = 整首，不加 -t
+        cmd += ["-t", str(MAX_SECONDS)]
+    cmd += ["-f", "wav", str(dst)]
+    subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return dst
+
+
+def trim_lead_silence(wav_path: pathlib.Path, thresh=0.02, keep=0.03) -> float:
+    """切掉开头静音。现场录音常带几百毫秒甚至几秒空白，
+    不切的话所有时间点整体后移，谱面第一小节的拍点就全是错的。返回切掉的秒数。"""
+    import numpy as np, soundfile as sf
+
+    x, sr = sf.read(str(wav_path), dtype="float32", always_2d=True)
+    peak = float(np.max(np.abs(x))) if x.size else 0.0
+    if peak <= 0:
+        return 0.0
+    loud = np.where(np.abs(x).max(axis=1) > max(thresh * peak, 0.005))[0]
+    if not len(loud):
+        return 0.0
+    cut = int(max(0, loud[0] - keep * sr))
+    if cut < int(0.15 * sr):
+        return 0.0
+    sf.write(str(wav_path), x[cut:], sr)
+    return cut / sr
+
+
+# ============================================================
+# 引擎一：Transkun v2（钢琴专用，权重随 pip 包自带）
+# ============================================================
+_PIANO = {"model": None, "loading": False}
+_PIANO_LOCK = threading.Lock()
+
+
+def get_piano_model():
+    """进程内常驻，第一次调用约 15~20 秒，之后每次直接推理。"""
+    with _PIANO_LOCK:
+        if _PIANO["model"] is None:
+            import torch, moduleconf, transkun
+            pkg = pathlib.Path(transkun.__file__).parent
+            cm = moduleconf.parseFromFile(str(pkg / "pretrained" / "2.0.conf"))
+            TK = cm["Model"].module.TransKun
+            conf = cm["Model"].config
+            ck = torch.load(str(pkg / "pretrained" / "2.0.pt"), map_location="cpu")
+            model = TK(conf=conf).to("cpu")
+            model.load_state_dict(ck.get("best_state_dict", ck.get("state_dict")), strict=False)
+            model.eval()
+            torch.set_grad_enabled(False)
+            torch.set_num_threads(max(2, min(6, (os.cpu_count() or 4) // 2)))
+            _PIANO["model"] = model
+        return _PIANO["model"]
+
+
+def transcribe_piano(wav_path: pathlib.Path):
+    """返回 (raw_events, audio_seconds)。raw_events: [{s,e,midi,vel}]，单位秒。"""
+    import numpy as np, soundfile as sf, torch
+
+    model = get_piano_model()
+    audio, sr = sf.read(str(wav_path), dtype="float32")
+    if audio.ndim == 1:
+        audio = audio.reshape(-1, 1)
+    if sr != 44100:
+        import soxr
+        audio = soxr.resample(audio, sr, 44100)
+    dur = audio.shape[0] / 44100.0
+
+    t0 = time.time()
+    with torch.inference_mode():
+        events = model.transcribe(torch.from_numpy(audio),
+                                  stepInSecond=SEG_HOP,
+                                  segmentSizeInSecond=SEG_SIZE)
+    cost = time.time() - t0
+
+    raw = []
+    pedals = []
+    for e in events:
+        if e.pitch <= 0:            # 负 pitch 是踏板：-64 延音、-67 弱音
+            if e.pitch == -64 and e.end > e.start:
+                pedals.append({"s": float(e.start), "e": float(e.end)})
+            continue
+        if e.end <= e.start:
+            continue
+        raw.append({"s": float(e.start), "e": float(e.end),
+                    "midi": int(e.pitch), "vel": int(getattr(e, "velocity", 80))})
+    raw.sort(key=lambda x: (x["s"], x["midi"]))
+    pedals.sort(key=lambda x: x["s"])
+    return raw, dur, cost, pedals
+
+
+# ============================================================
+# 引擎二：basic-pitch（通用兜底）
+# ============================================================
+def transcribe_basic(wav_path: pathlib.Path):
+    from basic_pitch.inference import predict
+
+    t0 = time.time()
+    _, midi_data, _ = predict(str(wav_path))
+    cost = time.time() - t0
+
+    raw = []
+    for inst in midi_data.instruments:
+        for nt in inst.notes:
+            raw.append({"s": float(nt.start), "e": float(nt.end),
+                        "midi": int(nt.pitch), "vel": int(getattr(nt, "velocity", 80))})
+    raw.sort(key=lambda x: (x["s"], x["midi"]))
+    end = max([r["e"] for r in raw], default=0.0)
+    return raw, end, cost, []
+
+
+# ============================================================
+# 记谱：音符 → ABC
+# ============================================================
+PC_NAME = ['C', '^C', 'D', '^D', 'E', 'F', '^F', 'G', '^G', 'A', '^A', 'B']
+PC_NAME_ALL = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B']
+
+SHARP_KEYS = {
+    0:  ('C',  []),
+    7:  ('G',  ['F']),
+    2:  ('D',  ['F', 'C']),
+    9:  ('A',  ['F', 'C', 'G']),
+    4:  ('E',  ['F', 'C', 'G', 'D']),
+    11: ('B',  ['F', 'C', 'G', 'D', 'A']),
+    6:  ('F#', ['F', 'C', 'G', 'D', 'A', 'E']),
+}
+
+MAJ_PROFILE = [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88]
+MIN_PROFILE = [6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17]
+
+
+def detect_key(notes):
+    """返回 (主音音级, 是否小调)。大调、小调两套轮廓各算一遍，
+    再用「低音主音权重」纠偏 —— 光看音高分布会把属音当主音（月光三 → G# 小调）。"""
+    hist = [0.0] * 12
+    for n in notes:
+        hist[n["midi"] % 12] += max(n["dur"], 1)
+    total = sum(hist) or 1.0
+
+    # 每 0.5 秒窗口里最低的那个音，近似低音线
+    bass = [0.0] * 12
+    win = {}
+    for n in notes:
+        k = int(n["start"] // 2)
+        if k not in win or n["midi"] < win[k]:
+            win[k] = n["midi"]
+    for m in win.values():
+        bass[m % 12] += 1
+    bass_total = sum(bass) or 1.0
+
+    best, best_score = (0, False), -1e18
+    rank = []
+    for r in range(12):
+        maj = sum(hist[(i + r) % 12] * MAJ_PROFILE[i] for i in range(12)) / total
+        mnr = sum(hist[(i + r) % 12] * MIN_PROFILE[i] for i in range(12)) / total
+        maj += 1.6 * (bass[r] / bass_total)
+        mnr += 1.6 * (bass[r] / bass_total)
+        rank.append((maj, r, False))
+        rank.append((mnr, r, True))
+        if maj > best_score:
+            best, best_score = (r, False), maj
+        if mnr > best_score:
+            best, best_score = (r, True), mnr
+
+    # 属音容易盖过主音（月光三会被判成 G# 小调）。若前两名几乎同分，
+    # 用「开头那个低音」当主音 —— 曲子几乎都是从主和弦起手。
+    rank.sort(reverse=True)
+    open_low = min((n["midi"] for n in notes if n["start"] <= 48), default=None)
+    if open_low is not None and len(rank) > 1 and rank[0][0] - rank[1][0] < 0.05 * rank[0][0]:
+        for sc, r, mnr in rank[:4]:
+            if r == open_low % 12:
+                return (r, mnr)
+    return best
+
+
+def key_from_music21(notes, bpm):
+    """让 music21 用 Krumhansl-Schmuckler 判调，比纯音高直方图稳（能避开把属音当主音）。"""
+    try:
+        import pretty_midi
+        from music21 import converter
+
+        unit = 60.0 / bpm / 4.0
+        pm = pretty_midi.PrettyMIDI(initial_tempo=float(bpm), resolution=480)
+        inst = pretty_midi.Instrument(program=0, name="Piano")
+        for n in notes:
+            inst.notes.append(pretty_midi.Note(
+                velocity=max(1, min(127, n.get("vel", 80))),
+                pitch=int(n["midi"]),
+                start=n["start"] * unit,
+                end=(n["start"] + n["dur"]) * unit))
+        pm.instruments.append(inst)
+        with tempfile.TemporaryDirectory() as td:
+            p = pathlib.Path(td) / "k.mid"
+            pm.write(str(p))
+            k = converter.parse(str(p)).analyze("key")
+            return int(k.tonic.pitchClass), k.mode == "minor"
+    except Exception:
+        return None
+
+
+def midi_to_abc(midi: int, key_sig: dict) -> str:
+    pc = midi % 12
+    name = PC_NAME[pc]
+    letter = name[-1]
+    if name.startswith('^') and key_sig.get(letter):
+        name = letter
+    octave = midi // 12 - 1
+    s = name
+    if octave >= 5:
+        s = s.lower() + "'" * (octave - 5)
+    elif octave <= 3:
+        s = s + "," * (4 - octave)
+    return s
+
+
+def build_abc(notes, title='未命名', key_name='C', key_sig=None, bpm=100):
+    key_sig = key_sig or {}
+    bar_len = 16  # 4/4，单位 1/16
+
+    grouped, index = [], {}
+    for n in sorted(notes, key=lambda x: x["start"]):
+        st = n["start"]
+        if st not in index:
+            index[st] = len(grouped)
+            grouped.append({"start": st, "dur": n["dur"], "midis": [n["midi"]]})
+        else:
+            g = grouped[index[st]]
+            if n["midi"] not in g["midis"]:
+                g["midis"].append(n["midi"])
+            g["dur"] = max(g["dur"], n["dur"])
+
+    out, cur, bar = [], 0, bar_len
+    for g in grouped:
+        if g["start"] > cur:
+            out.append("z" + ("" if g["start"] - cur == 1 else str(g["start"] - cur)))
+            cur = g["start"]
+            while cur >= bar:
+                out.append("|")
+                bar += bar_len
+        if len(g["midis"]) == 1:
+            token = midi_to_abc(g["midis"][0], key_sig)
+        else:
+            token = "[" + "".join(midi_to_abc(m, key_sig) for m in sorted(g["midis"])) + "]"
+        out.append(token + ("" if g["dur"] == 1 else str(g["dur"])))
+        cur += g["dur"]
+        while cur >= bar:
+            out.append("|")
+            bar += bar_len
+
+    lines, cur_line, bar_count = [], [], 0
+    for tk in out:
+        cur_line.append(tk)
+        if tk == "|":
+            bar_count += 1
+            if bar_count % 2 == 0:
+                lines.append(" ".join(cur_line))
+                cur_line = []
+    if cur_line:
+        lines.append(" ".join(cur_line))
+
+    header = [
+        "X:1",
+        "T:" + title,
+        "M:4/4",
+        "L:1/16",
+        "Q:1/4=" + str(int(bpm)),
+        "K:" + key_name,
+    ]
+    return "\n".join(header + lines)
+
+
+# ============================================================
+# 转录主流程
+# ============================================================
+def estimate_bpm(raw) -> int:
+    """
+    网格拟合反推速度：找让所有音符起点/时长最接近十六分音符整数倍的那个 BPM。
+    """
+    if not raw:
+        return 100
+    best_err, best_bpm = 1e18, 100
+    for bpm in range(70, 181):
+        unit = 60.0 / bpm / 4.0
+        err = 0.0
+        for r in raw:
+            err += abs(r["s"] / unit - round(r["s"] / unit))
+            d = (r["e"] - r["s"]) / unit
+            err += abs(d - max(1, round(d)))
+        err += abs(bpm - 102) * 0.04 * len(raw)   # 轻微偏向中速，压住 70/140 的八度歧义
+        if err < best_err:
+            best_err, best_bpm = err, bpm
+    return best_bpm
+
+
+def clean_raw(raw):
+    """只剔除物理上不可能的越界音（合成器/噪声误判）。
+    早期版本还过滤了「太短」「太轻」的音，那是拿合成音频调的，
+    在真实钢琴录音上会误杀大量真音——用参考 MIDI 一比，召回率直接掉 6 个点。"""
+    out = [r for r in raw if 21 <= r["midi"] <= 108 and r["e"] - r["s"] >= 0.015]
+    return out
+
+
+def split_sections(raw, gap=1.0):
+    """按长休止切段。长曲子里速度会飘，分段各自跟速比整曲一个 BPM 稳得多。"""
+    if not raw:
+        return []
+    secs, cur = [], [raw[0]]
+    for r in raw[1:]:
+        if r["s"] - cur[-1]["s"] > gap:
+            secs.append(cur)
+            cur = [r]
+        else:
+            cur.append(r)
+    secs.append(cur)
+    return secs
+
+
+def onset_clusters(sec, unit):
+    """起点相近的音并成一个起音簇（和弦落在同一簇）。"""
+    cl = []
+    for r in sorted(sec, key=lambda x: x["s"]):
+        if cl and (r["s"] - cl[-1]["t"]) < unit * 0.45:
+            cl[-1]["notes"].append(r)
+        else:
+            cl.append({"t": r["s"], "notes": [r]})
+    return cl
+
+
+def estimate_bpm_ioi(sec):
+    """用起音间隔中位数反推速度：假定最常见的间隔是十六分音符。"""
+    ts = sorted(r["s"] for r in sec)
+    c = []
+    for t in ts:
+        if not c or t - c[-1] > 0.04:
+            c.append(t)
+    if len(c) < 12:
+        return None, 1.0
+    iois = [c[i + 1] - c[i] for i in range(len(c) - 1)]
+    iois = [x for x in iois if 0.045 <= x <= 1.2]
+    if len(iois) < 8:
+        return None, 1.0
+    m = sorted(iois)[len(iois) // 2]
+    bpm = 60.0 / (4.0 * m)
+    while bpm < 60:
+        bpm *= 2
+    while bpm > 200:
+        bpm /= 2
+    unit = 60.0 / bpm / 4.0
+    t0 = c[0]
+    res = [abs((t - t0) / unit - round((t - t0) / unit)) for t in c[:3000]]
+    return bpm, sum(res) / len(res)
+
+
+def quantize_abs(sec, bpm, offset=0):
+    """绝对时间锚定量化：每句以句首为零点取整到十六分格，误差不会累积。"""
+    unit = 60.0 / bpm / 4.0
+    cl = onset_clusters(sec, unit)
+    if not cl:
+        return [], offset
+    t0 = cl[0]["t"]
+    us = [max(0, int(round((c["t"] - t0) / unit))) for c in cl]
+    for i in range(1, len(us)):          # 强制单调，防止取整后倒退
+        if us[i] <= us[i - 1]:
+            us[i] = us[i - 1] + 1
+
+    notes, seen = [], set()
+    for i, c in enumerate(cl):
+        u = us[i] + offset
+        nxt = (us[i + 1] + offset) if i + 1 < len(us) else None
+        for r in c["notes"]:
+            d = max(1, int(round((r["e"] - r["s"]) / unit)))
+            if nxt is not None:
+                d = min(d, max(1, nxt - u))
+            k = (u, r["midi"])
+            if k in seen:
+                continue
+            seen.add(k)
+            notes.append({"start": u, "dur": d, "midi": r["midi"],
+                          "vel": r.get("vel", 80)})
+    return notes, us[-1] + offset + 1
+
+
+def quantize_track(raw, block=8.0, default_bpm=110.0):
+    """按 8 秒小块跟速量化，每块都用真实时间重新锚定。
+    长曲里速度会漂，锚定一次跑到底必然越走越偏；分块重新锚定能把
+    漂移限制在一小块之内，块内用本块估的速度，块间用实际起音时间对齐。"""
+    if not raw:
+        return [], default_bpm
+
+    notes = []
+    cursor = 0                      # 已用掉的十六分单位
+    last_t = raw[0]["s"]
+    bpms = []
+    i, n = 0, len(raw)
+
+    # 整曲先定一个基准速度，块内只允许 ±6% 的浮动：
+    # 小块的间隔中位数很容易被装饰音带偏，浮动大了会整体压拍。
+    g_bpm, g_res = estimate_bpm_ioi(raw)
+    if g_bpm is None or g_res > 0.45:
+        g_bpm = default_bpm
+    g_bpm = max(60.0, min(200.0, g_bpm))
+
+    while i < n:
+        t_end = raw[i]["s"] + block
+        j = i
+        while j < n and raw[j]["s"] < t_end:
+            j += 1
+        blk = raw[i:j]
+        i = j
+
+        bpm, res = estimate_bpm_ioi(blk) if len(blk) >= 6 else (None, 1.0)
+        if bpm is None or res > 0.33:
+            bpm = g_bpm
+        bpm = max(0.94 * g_bpm, min(1.06 * g_bpm, bpm))
+        bpm = max(60.0, min(200.0, bpm))
+        bpms.append(bpm)
+        unit = 60.0 / bpm / 4.0
+
+        cl = onset_clusters(blk, unit)
+        if not cl:
+            continue
+        # 原点用上一块最后一个音，块内相对取整 → 漂移不跨块累积
+        base_u = cursor if notes else 0
+        us = [max(0, int(round((c["t"] - last_t) / unit))) for c in cl]
+        for k in range(1, len(us)):
+            if us[k] <= us[k - 1]:
+                us[k] = us[k - 1] + 1
+        if notes and us[0] < 1:
+            us[0] = 1
+        us = [u + base_u for u in us]
+
+        seen = set()
+        for k, c in enumerate(cl):
+            u = us[k]
+            nxt = us[k + 1] if k + 1 < len(us) else None
+            for r in c["notes"]:
+                d = max(1, int(round((r["e"] - r["s"]) / unit)))
+                if nxt is not None:
+                    d = min(d, max(1, nxt - u))
+                key = (u, r["midi"])
+                if key in seen:
+                    continue
+                seen.add(key)
+                notes.append({"start": u, "dur": d, "midi": r["midi"],
+                              "vel": r.get("vel", 80)})
+
+        cursor = max(u for u in us)
+        last_t = max(cl, key=lambda c: c["t"])["t"]
+
+    bpms.sort()
+    return notes, (bpms[len(bpms) // 2] if bpms else default_bpm)
+
+
+def quantize_sections(raw, default_bpm=110):
+    """对外接口：整曲跟速量化 + 一张粗粒度速度表（给前端展示用）。"""
+    notes, bpm = quantize_track(raw, block=8.0, default_bpm=default_bpm)
+    if not notes:
+        return [], [], default_bpm
+
+    tempo_map = []
+    if raw:
+        t0 = raw[0]["s"]
+        unit_global = 60.0 / bpm / 4.0
+        t = t0
+        while t < raw[-1]["s"] + 30.0:
+            seg = [r for r in raw if t <= r["s"] < t + 30.0]
+            if len(seg) >= 6:
+                b, _ = estimate_bpm_ioi(seg)
+                if b:
+                    while b < 0.75 * bpm:      # 小块容易判成一半速度，纠正回来
+                        b *= 2
+                    while b > 1.45 * bpm:
+                        b /= 2
+                    tempo_map.append({
+                        "start": int(round((t - t0) / unit_global / 16.0) * 16),
+                        "bpm": int(round(b))})
+            t += 30.0
+    return notes, tempo_map, bpm
+
+
+def quantize(raw, bpm):
+    unit = 60.0 / bpm / 4.0        # 一个十六分音符的秒数
+
+    # 1) 起点相近的音并成一个起音簇，和弦落在同一簇
+    clusters = []
+    for r in sorted(raw, key=lambda x: x["s"]):
+        if clusters and abs(r["s"] - clusters[-1]["t"]) < unit * 0.45:
+            clusters[-1]["notes"].append(r)
+        else:
+            clusters.append({"t": r["s"], "notes": [r]})
+
+    # 2) 相邻簇相对间隔累加，避免绝对时间逐个取整造成的漂移
+    for i, c in enumerate(clusters):
+        if i == 0:
+            c["u"] = int(round(c["t"] / unit))
+        else:
+            d = (c["t"] - clusters[i - 1]["t"]) / unit
+            c["u"] = clusters[i - 1]["u"] + max(1, int(round(d)))
+
+    # 3) 时值：按实际长度取整，但不超过下一个起音簇
+    notes = []
+    for i, c in enumerate(clusters):
+        nxt = clusters[i + 1]["u"] if i + 1 < len(clusters) else None
+        for r in c["notes"]:
+            dur = max(1, int(round((r["e"] - r["s"]) / unit)))
+            if nxt is not None:
+                dur = min(dur, max(1, nxt - c["u"]))
+            notes.append({"start": c["u"], "dur": dur, "midi": r["midi"],
+                          "vel": r.get("vel", 80)})
+
+    seen, dedup = set(), []
+    for n in notes:
+        k = (n["start"], n["midi"])
+        if k in seen:
+            continue
+        seen.add(k)
+        dedup.append(n)
+    return dedup
+
+
+def build_musicxml(notes, bpm, path_stem: pathlib.Path, pedals=None, two_staff=True, fifths=0):
+    """用「已量化」的音符写 MIDI 再转 MusicXML，保证和 ABC 一致。
+    再后处理成钢琴大谱表：<staves>2</staves> + 每个音标 <staff>1|2</staff> + 两个谱号 + 踏板记号。"""
+    import pretty_midi
+    from music21 import converter
+
+    unit = 60.0 / bpm / 4.0
+    pm = pretty_midi.PrettyMIDI(initial_tempo=float(bpm), resolution=480)
+    inst = pretty_midi.Instrument(program=0, name="Piano")
+    for n in notes:
+        inst.notes.append(pretty_midi.Note(
+            velocity=max(1, min(127, n.get("vel", 80))),
+            pitch=int(n["midi"]),
+            start=n["start"] * unit,
+            end=(n["start"] + n["dur"]) * unit,
+        ))
+    pm.instruments.append(inst)
+    mid = path_stem.with_suffix(".mid")
+    xml = path_stem.with_suffix(".musicxml")
+    pm.write(str(mid))
+    score = converter.parse(str(mid))
+    score.write("musicxml", fp=str(xml))
+    text = xml.read_text(encoding="utf-8", errors="ignore")
+    mid.unlink(missing_ok=True)
+    xml.unlink(missing_ok=True)
+
+    if two_staff:
+        try:
+            text = to_grand_staff(text, notes, pedals or [], bpm, fifths=fifths)
+        except Exception:
+            traceback.print_exc()
+    return text
+
+
+def hand_of(midi, prev=None):
+    """分左右手。以 C4 附近为界，边界区（55–62）跟随上一个音的归属，避免同一只手来回跳。"""
+    if midi >= 62:
+        return 1
+    if midi <= 54:
+        return 2
+    return prev or (1 if midi >= 58 else 2)
+
+
+def to_grand_staff(xml_text, notes, pedals, bpm, split=58, fifths=None):
+    """把单谱表 MusicXML 改成钢琴大谱表，并写入踏板记号。
+
+    MusicXML 允许一个 part 有两行谱：<staves>2</staves> 加每个 note 的 <staff>。
+    这里按音高逐个贴 staff，再把第一个 <attributes> 里的单谱号换成两个带 number 的谱号。
+    """
+    import re
+
+    # 1) 每个音分配 staff（和 notes 顺序一致：music21 按 pitch 排序输出，改用音高查表）
+    staff_of = {}
+    prev = None
+    for n in sorted(notes, key=lambda x: (x["start"], x["midi"])):
+        s = hand_of(n["midi"], prev)
+        staff_of.setdefault(n["midi"], s)
+        prev = s
+
+    # 2) 逐音插入 <staff>。先按出现顺序切块，音高从 <pitch><step>/<octave>/<alter> 还原
+    name2pc = {"C": 0, "D": 2, "E": 4, "F": 5, "G": 7, "A": 9, "B": 11}
+    note_re = re.compile(r"<note\b.*?</note>", re.S)
+
+    def midi_of(block):
+        m = re.search(r"<step>([A-G])</step>", block)
+        if not m:
+            return None
+        pc = name2pc[m.group(1)]
+        a = re.search(r"<alter>(-?\d+)</alter>", block)
+        if a:
+            pc += int(a.group(1))
+        o = re.search(r"<octave>(\d+)</octave>", block)
+        if not o:
+            return None
+        return (int(o.group(1)) + 1) * 12 + pc
+
+    def add_staff(block):
+        midi = midi_of(block)
+        if midi is None:
+            return block
+        s = staff_of.get(midi, 1 if midi >= split else 2)
+        tag = "<staff>%d</staff>" % s
+        if "<staff>" in block:
+            return block
+        # staff 必须排在 stem/notehead 之后、beam/notations 之前
+        for anchor in ("<beam", "<notations", "<lyric", "<play"):
+            i = block.find(anchor)
+            if i > 0:
+                return block[:i] + tag + block[i:]
+        return block.replace("</note>", tag + "</note>")
+
+    # 3) 第一个 attributes：加 <staves>2</staves>，单谱号换成双谱号
+    def fix_attrs(m):
+        blk = m.group(0)
+        if "<staves>" in blk:
+            return blk
+        # 调号：music21 从 MIDI 转谱时不写 <key>，谱面会把所有升号都画出来
+        if fifths is not None and "<key>" not in blk:
+            blk = re.sub(r"(</divisions>)",
+                         r"\1<key><fifths>%d</fifths></key>" % int(fifths), blk, count=1)
+        blk = blk.replace("</attributes>", "<staves>2</staves></attributes>")
+        blk = re.sub(r"<clef>.*?</clef>", "", blk, flags=re.S)
+        clefs = ('<clef number="1"><sign>G</sign><line>2</line></clef>'
+                 '<clef number="2"><sign>F</sign><line>4</line></clef>')
+        # MusicXML 顺序要求 staves 在 clef 之前
+        return blk.replace("<staves>2</staves>", "<staves>2</staves>" + clefs)
+
+    out = re.sub(r"<attributes>.*?</attributes>", fix_attrs, xml_text, count=1, flags=re.S)
+    out = note_re.sub(lambda m: add_staff(m.group(0)), out)
+
+    # 4) 踏板：按时间找到所在小节，在该小节开头插入 direction（精度到小节，够看）
+    if pedals:
+        out = insert_pedals(out, pedals, bpm)
+    return dedupe_tempo(out)
+
+
+def dedupe_tempo(xml_text):
+    """music21 会把同一速度记号写进两条谱表，谱面上就出现两个「♩=162」。
+    只留第一个，其余删掉。"""
+    import re
+    pat = re.compile(r"<direction\b[^>]*>\s*<direction-type>\s*<metronome\b.*?</direction>\s*",
+                     re.S)
+    seen = [0]
+
+    def repl(m):
+        seen[0] += 1
+        return m.group(0) if seen[0] == 1 else ""
+    return pat.sub(repl, xml_text)
+
+
+def insert_pedals(xml_text, pedals, bpm):
+    """把踏板区间换算成小节号，在对应小节起始插入 <direction><pedal>。
+    只做「按下 / 松开」两种记号，按小节对齐（谱面够用，也免得把 XML 切碎）。"""
+    import re
+
+    unit = 60.0 / bpm / 4.0
+    n_bars = max(1, xml_text.count("<measure"))
+    downs = {min(n_bars - 1, max(0, int(round(p["s"] / unit / 16.0)))) for p in pedals}
+    ups = {min(n_bars - 1, max(0, int(round(p["e"] / unit / 16.0)))) for p in pedals}
+
+    def ped_dir(kind):
+        return ('<direction placement="below"><direction-type>'
+                '<pedal type="%s"/></direction-type><staff>2</staff>'
+                '</direction>' % kind)
+
+    parts = re.split(r"(<measure\b[^>]*>)", xml_text)
+    bar = -1
+    down_now = False
+    rebuilt = []
+    for chunk in parts:
+        rebuilt.append(chunk)
+        if chunk.startswith("<measure"):
+            bar += 1
+            marks = ""
+            if bar in downs and not down_now:
+                marks += ped_dir("start")
+                down_now = True
+            elif bar in ups and down_now:
+                marks += ped_dir("stop")
+                down_now = False
+            if marks:
+                rebuilt.append(marks)
+    if down_now:                      # 结尾还踩着，补一个松开
+        rebuilt.append(ped_dir("stop"))
+    return "".join(rebuilt)
+
+
+def refine_onsets(raw, wav_path: pathlib.Path, win=0.06, hop=128):
+    """把每个起音吸附到音频真实起音峰上。只改起点，时值随起点一起平移。"""
+    import numpy as np, soundfile as sf, librosa
+
+    y, sr = sf.read(str(wav_path), dtype="float32", always_2d=True)
+    y = y.mean(axis=1)
+    env = librosa.onset.onset_strength(y=y, sr=sr, hop_length=hop)
+    if env.size < 8:
+        return raw
+    env = env / (env.max() or 1.0)
+    sec_per_frame = hop / sr
+    half = int(win / sec_per_frame)
+    out = []
+    for r in raw:
+        f = int(round(r["s"] / sec_per_frame))
+        a, b = max(0, f - half), min(env.size, f + half + 1)
+        if b - a < 3:
+            out.append(r)
+            continue
+        seg = env[a:b]
+        # 距离惩罚：宁可留在近处的弱峰，也不要跳到远处的强峰
+        idx = np.arange(seg.size)
+        score = seg - 2.2 * np.abs(idx - (f - a)) / max(1, half)
+        k = int(np.argmax(score))
+        if seg[k] < 0.05:
+            out.append(r)
+            continue
+        t_new = (a + k) * sec_per_frame
+        shift = t_new - r["s"]
+        out.append({"s": t_new, "e": r["e"] + shift,
+                    "midi": r["midi"], "vel": r.get("vel", 80)})
+    out.sort(key=lambda x: (x["s"], x["midi"]))
+    return out
+
+
+def separate_instrumental(wav_path: pathlib.Path, outdir: pathlib.Path) -> pathlib.Path:
+    """把人声分出去，只留伴奏给钢琴模型。唱得再准的音高对抄谱都是噪声。
+
+    用 audio-separator 的 UVR-MDX-NET Inst HQ 3（ONNX，CPU 可跑，约 60 MB）。
+    第一次调用会从 GitHub 下模型，之后走本地缓存。
+    """
+    from audio_separator.separator import Separator
+
+    models = outdir / "models"
+    models.mkdir(parents=True, exist_ok=True)
+    sep = Separator(model_file_dir=str(models), output_dir=str(outdir),
+                    output_single_stem="Instrumental", sample_rate=44100)
+    sep.load_model(model_filename=SEP_MODEL)
+    out_files = sep.separate(str(wav_path))
+    for f in out_files:
+        p = pathlib.Path(f)
+        if not p.is_absolute():
+            p = outdir / p.name          # 库只返回文件名，落在 output_dir 里
+        if "Instrumental" in p.name:
+            return p
+    if not out_files:
+        raise RuntimeError("人声分离没有输出")
+    p = pathlib.Path(out_files[0])
+    return p if p.is_absolute() else outdir / p.name
+
+
+def separate_piano(wav_path: pathlib.Path, outdir: pathlib.Path) -> pathlib.Path:
+    """把钢琴轨单独抠出来（htdemucs_6s：drums/bass/other/vocals/guitar/piano）。
+
+    比"去人声"狠一层：鼓、贝斯、人声、吉他全部拿走，只留 piano stem 喂给转录。
+    代价是慢（CPU 上大约 1~2 倍音频时长），所以默认只在用户点名要钢琴时才走。
+    """
+    import torch
+    import numpy as np
+    from demucs.apply import apply_model
+    from demucs.pretrained import get_model
+    import soundfile as sf
+    import soxr
+
+    model = get_model(DEMUCS_MODEL)
+    model.eval()
+    audio, sr = sf.read(str(wav_path), dtype="float32", always_2d=True)
+    if audio.shape[1] == 1:
+        audio = np.repeat(audio, 2, axis=1)          # demucs 要双声道
+    if sr != model.samplerate:
+        audio = soxr.resample(audio, sr, model.samplerate)
+    wav = torch.from_numpy(audio.T)                   # (2, N)
+    ref = wav.mean(0)
+    wav = (wav - ref.mean()) / (ref.std() + 1e-8)
+    with torch.no_grad():
+        stems = apply_model(model, wav[None], shifts=CFG["demucs_shifts"], split=True,
+                            progress=False)[0]
+    stems = stems * ref.std() + ref.mean()
+    idx = model.sources.index("piano")
+    piano = stems[idx].numpy().T
+    out = outdir / "piano_stem.wav"
+    sf.write(str(out), piano, model.samplerate)
+    return out
+
+
+def detect_meter(raw, bpm):
+    """从重音周期推拍号。候选 4/4、3/4、2/4、6/8。
+
+    做法：把每个音按"第几拍"落到格子里，用力度当重音强度累加；
+    哪一组格子表现出"第一拍明显更重"就选它。样本太少或差距不明显时给 4/4。
+    """
+    forced = str(CFG.get("time_signature", "auto"))
+    if forced != "auto":
+        try:
+            a, b = forced.split("/")
+            return (int(a), int(b))
+        except Exception:
+            pass
+    if not raw or bpm <= 0:
+        return (4, 4)
+    beat = 60.0 / bpm
+    cands = [(4, 4), (3, 4), (2, 4), (6, 8)]
+    best, best_score = (4, 4), -1.0
+    for beats, unit in cands:
+        acc = [0.0] * beats
+        hit = [0] * beats
+        for r in raw:
+            ph = (r["s"] / beat) % beats
+            k = int(ph)
+            acc[k] += float(r.get("vel", 80))
+            hit[k] += 1
+        if hit[0] < 3:
+            continue
+        first = acc[0] / max(1, hit[0])
+        rest = [acc[i] / max(1, hit[i]) for i in range(1, beats) if hit[i]]
+        if not rest:
+            continue
+        score = first / (sum(rest) / len(rest) + 1e-6)
+        # 6/8 需要"两拍三连"的味道，单看第一拍容易虚高，打个折
+        if beats == 6:
+            score *= 0.92
+        if score > best_score:
+            best, best_score = (beats, unit), score
+    return best if best_score > 1.06 else (4, 4)
+
+
+def transcribe(wav_path: pathlib.Path, title='未命名', engine='auto', separate=False):
+    """返回 dict：abc / notes / bpm / keyName / keySig / totalUnits / musicxml / engine"""
+    t_all = time.time()
+
+    # 现场录音/录音室音频开头常有空白，不切掉整份谱子的拍点都会后移
+    try:
+        if str(wav_path).lower().endswith(".wav"):
+            trim_lead_silence(wav_path)
+    except Exception:
+        traceback.print_exc()
+
+    raw, dur, cost, pedals = ([], 0.0, 0.0, [])
+    used = 'piano'
+
+    src = wav_path
+    sep_mode = str(separate or "").lower()
+    if sep_mode in ("1", "true", "yes", "vocals", "piano", "auto"):
+        if sep_mode == "auto":
+            sep_mode = CFG.get("separator", "auto")
+        try:
+            if sep_mode in ("piano", "auto"):
+                inst = separate_piano(wav_path, wav_path.parent)
+                LOG.info("钢琴分离完成：%s", inst)
+            else:
+                inst = separate_instrumental(wav_path, wav_path.parent)
+            src = to_wav(inst, wav_path.parent / "inst_mono.wav")   # 统一成单声道 44.1k
+        except Exception:
+            traceback.print_exc()
+            LOG.warning("分离失败，退回原始音频")
+            src = wav_path
+
+    if engine in ('auto', 'piano'):
+        try:
+            raw, dur, cost, pedals = transcribe_piano(src)
+        except Exception:
+            traceback.print_exc()
+            raw = []
+
+        # 稀疏到不像钢琴（或引擎不可用）时退回 basic-pitch
+        if engine == 'auto' and (not raw or (dur > 6 and len(raw) / max(dur, 1) < 0.25)):
+            try:
+                raw_b, dur_b, cost_b, _ = transcribe_basic(wav_path)
+                if len(raw_b) > len(raw):
+                    raw, dur, cost, used, pedals = raw_b, dur_b, cost_b, 'basic', []
+            except Exception:
+                traceback.print_exc()
+
+    elif engine == 'basic':
+        raw, dur, cost, pedals = transcribe_basic(wav_path)
+        used = 'basic'
+
+    if not raw:
+        raise RuntimeError("没识别出音符。换一段更清晰、更短的音频试试")
+
+    # 模型给的起音有 50~70 ms 抖动，正好卡在 16 分的边界上
+    # （160 BPM 时一个十六分只有 94 ms）。用音频能量包络把每个起音
+    # 吸附到最近的真实起音峰，抖动可以压到 10~20 ms。
+    try:
+        raw = refine_onsets(raw, src)
+    except Exception:
+        traceback.print_exc()
+
+    raw = clean_raw(raw)
+    if not raw:
+        raise RuntimeError("没识别出音符")
+
+    notes, tempo_map, bpm = quantize_sections(raw, default_bpm=110.0)
+    bpm = float(bpm)
+    bpm = max(40.0, min(220.0, bpm))
+
+    if not notes:
+        raise RuntimeError("没识别出音符")
+
+    root, is_minor = detect_key(notes)
+    if len(notes) >= 120:
+        kk = key_from_music21(notes, bpm)
+        if kk:
+            root, is_minor = kk
+    if is_minor:                                   # 小调调号 = 关系大调的调号
+        key_name = PC_NAME_ALL[root] + 'm'
+        sig_list = SHARP_KEYS.get((root + 3) % 12, ('C', []))[1]
+    else:
+        key_name, sig_list = SHARP_KEYS.get(root, ('C', []))
+    key_sig = {l: 1 for l in sig_list}
+
+    abc = build_abc(notes, title=title, key_name=key_name, key_sig=key_sig, bpm=bpm)
+    total = max(n["start"] + n["dur"] for n in notes)
+
+    # 拍号：从重音周期推，推不出来就按 4/4
+    try:
+        time_sig = detect_meter(raw, bpm)
+    except Exception:
+        traceback.print_exc()
+        time_sig = (4, 4)
+
+    # 简谱（专业版）：SVG 直接给前端，也能单独导出去打印
+    jianpu_svg = None
+    try:
+        import jianpu as JI
+        jianpu_svg = JI.render_jianpu(notes, bpm=bpm, key_name=key_name,
+                                     time_sig=time_sig, width=CFG["jianpu_width"],
+                                     title=title)
+    except Exception:
+        traceback.print_exc()
+
+    musicxml = None
+    try:
+        musicxml = build_musicxml(notes, bpm, wav_path.with_suffix(""), pedals=pedals,
+                                  fifths=len(sig_list))
+    except Exception:
+        traceback.print_exc()
+        musicxml = None
+
+    label = {'piano': '钢琴专用 Transkun', 'basic': '通用 basic-pitch'}.get(used, used)
+
+    return {
+        "abc": abc,
+        "jianpuSvg": jianpu_svg,
+        "timeSig": {"beats": time_sig[0], "unit": time_sig[1]},
+        "notes": [{"start": n["start"], "dur": n["dur"], "midi": n["midi"]} for n in notes],
+        "bpm": round(bpm),
+        "keyName": key_name,
+        "keySig": key_sig,
+        "totalUnits": int(total),
+        "musicxml": musicxml,
+        "pedals": [{"s": round(p["s"], 2), "e": round(p["e"], 2)} for p in pedals][:600],
+        "pedalCount": len(pedals),
+        "engine": used,
+        "engineLabel": label,
+        "sections": len(tempo_map),
+        "tempoMap": tempo_map[:40],
+        "audioSec": round(dur, 1),
+        "engineSec": round(cost, 1),
+        "elapsed": round(time.time() - t_all, 1),
+    }
+
+
+def download_audio(url: str, outdir: pathlib.Path) -> pathlib.Path:
+    tmpl = str(outdir / "src.%(ext)s")
+    cmd = [sys.executable, "-m", "yt_dlp",
+           "--no-playlist", "--no-warnings",
+           "-f", "bestaudio/best", "-o", tmpl, url]
+    p = subprocess.run(cmd, capture_output=True, text=True, timeout=240)
+    if p.returncode != 0:
+        raise RuntimeError("下载失败：" + (p.stderr or "")[-600:])
+    files = [f for f in outdir.glob("src.*") if f.suffix.lower() not in (".part", ".ytdl")]
+    if not files:
+        raise RuntimeError("下载完成但找不到文件")
+    return files[0]
+
+
+# ============================================================
+# 接口
+# ============================================================
+@app.get("/api/health")
+def health():
+    import importlib.util as _iu
+    return {
+        "ok": True, "name": "pickscore", "version": "0.3.0",
+        "engines": ["auto", "piano", "basic"],
+        "separators": {
+            "vocals": _iu.find_spec("audio_separator") is not None,
+            "piano": _iu.find_spec("demucs") is not None,
+        },
+        "pianoReady": _PIANO["model"] is not None,
+        "maxSeconds": MAX_SECONDS,
+        "settings": {k: CFG[k] for k in ("max_seconds", "separator", "time_signature",
+                                          "jianpu_width", "demucs_model")},
+    }
+
+
+@app.post("/api/transcribe")
+async def api_transcribe(file: UploadFile = File(...), engine: str = "auto", separate: str = "0"):
+    work = pathlib.Path(tempfile.mkdtemp(dir=TMP))
+    try:
+        src = work / ("orig" + (pathlib.Path(file.filename or "").suffix or ".bin"))
+        with open(src, "wb") as f:
+            shutil.copyfileobj(file.file, f)
+        wav = to_wav(src, work / "in.wav")
+        title = pathlib.Path(file.filename or "未命名").stem
+        result = transcribe(wav, title=title, engine=engine, separate=separate)
+        result["ok"] = True
+        return JSONResponse(result)
+    except Exception as e:
+        traceback.print_exc()
+        LOG.exception("转录失败")
+        raise HTTPException(status_code=500, detail=str(e))
+    finally:
+        if not CFG.get("keep_tmp"):
+            shutil.rmtree(work, ignore_errors=True)
+
+
+class UrlIn(BaseModel):
+    url: str
+    engine: str = "auto"
+    separate: str = "0"
+
+
+@app.post("/api/from-url")
+async def api_from_url(body: UrlIn):
+    work = pathlib.Path(tempfile.mkdtemp(dir=TMP))
+    try:
+        media = download_audio(body.url.strip(), work)
+        wav = to_wav(media, work / "in.wav")
+        result = transcribe(wav, title="来自链接", engine=body.engine or "auto",
+                            separate=body.separate)
+        result["ok"] = True
+        return JSONResponse(result)
+    except Exception as e:
+        traceback.print_exc()
+        LOG.exception("链接转录失败")
+        raise HTTPException(status_code=500, detail=str(e))
+    finally:
+        if not CFG.get("keep_tmp"):
+            shutil.rmtree(work, ignore_errors=True)
+
+
+# ============================================================
+# 静态托管前端（必须在路由之后挂载）
+# ============================================================
+@app.get("/")
+def root():
+    return RedirectResponse(url="/pickscore.html")
+
+
+app.mount("/", StaticFiles(directory=str(PROJECT_DIR)), name="static")
+
+
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run(app, host="127.0.0.1", port=8000)

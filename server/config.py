@@ -1,0 +1,93 @@
+# -*- coding: utf-8 -*-
+"""拾谱的可调参数与日志，全集中在这里。
+改参数不要去动 main.py：改 settings.json（不存在就用默认值），或者直接改下面的 DEFAULTS。
+"""
+import json
+import logging
+import logging.handlers
+import os
+import pathlib
+import sys
+
+BASE_DIR = pathlib.Path(__file__).resolve().parent      # ...\拾谱\server
+ROOT_DIR = BASE_DIR.parent                              # ...\拾谱
+TMP = BASE_DIR / "tmp"
+LOG_DIR = BASE_DIR / "logs"
+CACHE_DIR = BASE_DIR / "cache"                          # 所有模型权重都落这儿
+for _d in (TMP, LOG_DIR, CACHE_DIR):
+    _d.mkdir(parents=True, exist_ok=True)
+
+DEFAULTS = {
+    # 音频
+    "max_seconds": 0,          # 0 = 不截断。整首处理，长曲子就是慢，但不再砍尾巴
+    "sample_rate": 44100,
+
+    # 转录
+    "seg_size": 16,            # Transkun 上下文（秒），模型训练就是这个值，别改小
+    "seg_hop": 12,             # 每段步长，8→12 省 1/3 算力
+    "engine": "auto",          # auto | piano | basic
+    "quantize_block": 8.0,     # 量化分块（秒），块内一个局部速度，块间重锚
+    "min_density_piano": 0.25, # 音符密度低于这个就判为"不像钢琴"，回退通用引擎
+
+    # 分离
+    "separator": "auto",       # auto | piano | vocals | none
+    "sep_model": "UVR-MDX-NET-Inst_HQ_3.onnx",   # 2-stem：去人声
+    "demucs_model": "htdemucs_6s",               # 6-stem：drums/bass/other/vocals/guitar/piano
+    "demucs_shifts": 1,        # 1 = 快；2 更稳但慢一倍
+
+    # 记谱
+    "time_signature": "auto",   # auto = 从重音周期推；也可写死 "4/4"
+    "jianpu_width": 1120,       # 简谱排版宽度（px）
+    "journal": ["png", "svg"],  # 预留：曲谱导出格式
+
+    # 运行
+    "threads": 0,              # 0 = 自动（cpu//2，2~6）
+    "log_level": "INFO",
+    "keep_tmp": False,         # True 保留临时文件，排错时用
+}
+
+SETTINGS_PATH = BASE_DIR / "settings.json"
+
+
+def load():
+    """默认值 ← settings.json ← 环境变量 PICKSCOPE_* 。返回最终配置。"""
+    cfg = dict(DEFAULTS)
+    if SETTINGS_PATH.exists():
+        try:
+            cfg.update(json.loads(SETTINGS_PATH.read_text(encoding="utf-8")))
+        except Exception as e:                        # 配置文件坏了不能把服务带崩
+            print(f"[config] settings.json 读取失败，用默认值：{e}")
+    for k in list(cfg):
+        env = os.environ.get("PICKSCOPE_" + k.upper())
+        if env not in (None, ""):
+            try:
+                cfg[k] = type(DEFAULTS[k])(env) if not isinstance(DEFAULTS[k], bool) else env.lower() in ("1", "true", "yes")
+            except Exception:
+                cfg[k] = env
+    if not cfg.get("threads"):
+        cfg["threads"] = max(2, min(6, (os.cpu_count() or 4) // 2))
+    return cfg
+
+
+CFG = load()
+
+
+def setup_logging():
+    """同时写控制台和 logs/pickscore.log（2 MB × 3 份轮转），长期跑不怕日志撑爆。"""
+    level = getattr(logging, str(CFG.get("log_level", "INFO")).upper(), logging.INFO)
+    root = logging.getLogger()
+    if root.handlers:                                  # 重复 import 不重复挂 handler
+        root.setLevel(level)
+        return root
+    root.setLevel(level)
+    fmt = logging.Formatter("%(asctime)s %(levelname)s [%(name)s] %(message)s", "%Y-%m-%d %H:%M:%S")
+
+    sh = logging.StreamHandler(sys.stdout)
+    sh.setFormatter(fmt)
+    root.addHandler(sh)
+
+    fh = logging.handlers.RotatingFileHandler(
+        LOG_DIR / "pickscore.log", maxBytes=2 * 1024 * 1024, backupCount=3, encoding="utf-8")
+    fh.setFormatter(fmt)
+    root.addHandler(fh)
+    return root

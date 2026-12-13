@@ -1,0 +1,22 @@
+# 虚拟环境与依赖
+server/.venv/
+**/__pycache__/
+*.pyc
+
+# 中间文件与产物
+server/tmp/
+server/logs/
+曲谱/
+tmp_jianpu.html
+
+# 模型权重（体积大，走文档里的下载方式）
+server/models/*.onnx
+server/models/*.pth
+server/models/*.pt
+server/bin/
+
+# 系统杂项
+Thumbs.db
+desktop.ini
+.DS_Store
+_move.log
