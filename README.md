@@ -59,6 +59,14 @@ Windows 用户可直接双击 `server\启动.bat`。
 
 `server/README.md` 是详细的维护手册：参数表、目录说明、日常维护、踩坑清单、版本记录。
 
+## 更新到 GitHub
+
+仓库：<https://github.com/JSY114514/pickscore>
+
+双击 `更新到GitHub.bat`：首次会要求粘贴一个 GitHub token（可选保存到本机 `.gh_token`，该文件已排除在仓库外），之后每次自动比对差异、只推改动、并把本地已删除的文件从仓库里删掉。没有变化时会直接提示"仓库已是最新"。
+
+`.venv`、`tmp`、`logs`、`models`、`bin`、`_debug`、`曲谱`、`*.log` 一律不参与同步。
+
 ## 许可
 
 自用项目，未声明开源许可。
