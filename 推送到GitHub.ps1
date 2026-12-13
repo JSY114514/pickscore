@@ -52,7 +52,7 @@ Get-ChildItem -LiteralPath $root -Recurse -File | ForEach-Object {
         foreach ($d in $parts[0..($parts.Count - 2)]) { if ($skipDirs -contains $d) { $inSkip = $true } }
     }
     if ($inSkip) { return }
-    if ($_.Name -in @('.gh_token', 'tmp_jianpu.html', 'Thumbs.db', 'desktop.ini')) { return }
+    if ($_.Name -in @('.gh_token', 'tmp_jianpu.html', 'full_jianpu_preview.html', 'Thumbs.db', 'desktop.ini')) { return }
     if ($_.Extension -in @('.pyc', '.onnx', '.pth', '.pt', '.log', '.err')) { return }
     $local[$rel] = $_.FullName
 }
