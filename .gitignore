@@ -20,3 +20,6 @@ Thumbs.db
 desktop.ini
 .DS_Store
 _move.log
+
+# 本机 token（一键推送脚本用，绝不入库）
+.gh_token
