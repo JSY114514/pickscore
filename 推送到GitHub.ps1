@@ -53,7 +53,7 @@ Get-ChildItem -LiteralPath $root -Recurse -File | ForEach-Object {
     }
     if ($inSkip) { return }
     if ($_.Name -in @('.gh_token', 'tmp_jianpu.html', 'Thumbs.db', 'desktop.ini')) { return }
-    if ($_.Extension -in @('.pyc', '.onnx', '.pth', '.pt', '.log')) { return }
+    if ($_.Extension -in @('.pyc', '.onnx', '.pth', '.pt', '.log', '.err')) { return }
     $local[$rel] = $_.FullName
 }
 Write-Host ("本地文件 " + $local.Count + " 个") -ForegroundColor DarkGray
