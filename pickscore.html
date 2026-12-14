@@ -198,6 +198,9 @@ input[type=text]::placeholder{color:var(--faint)}
 .pipe span.cur{color:#08131C;background:linear-gradient(135deg,var(--mint),var(--blue));border-color:transparent;
   box-shadow:0 0 0 3px rgba(111,227,196,.14);animation:pipePulse 1.5s ease-in-out infinite}
 @keyframes pipePulse{0%,100%{opacity:1}50%{opacity:.6}}
+.pipe.legend{margin-top:14px;opacity:.5}
+.pipe.legend span{background:transparent;border-style:dashed}
+.pipe.legend.on{opacity:.28}
 
 /* ===================== 结果 ===================== */
 .result{display:none;margin-top:26px}
@@ -353,7 +356,7 @@ input[type=text]::placeholder{color:var(--faint)}
 <header class="nav">
   <div class="wrap nav-in">
     <div class="brand"><span class="dot"></span>拾谱 <em>PICKSCORE</em></div>
-    <div class="nav-links"><span>把声音变成谱子</span><span id="verTag">v0.5.0</span></div>
+    <div class="nav-links"><span>把声音变成谱子</span><span id="verTag">v0.5.1</span></div>
   </div>
 </header>
 
@@ -387,6 +390,10 @@ input[type=text]::placeholder{color:var(--faint)}
           </div>
         </div>
         <input type="file" id="fileInput" accept=".mid,.midi,.wav,.mp3,.m4a,.ogg,.flac" hidden>
+
+        <div class="pipe legend" id="pipeLegend" title="转谱要走的七步，跑起来会逐步点亮">
+          <span>解码</span><span>识别</span><span>起音</span><span>拍点</span><span>量化</span><span>定调</span><span>排版</span>
+        </div>
 
         <div class="progress" id="prog">
           <div class="bar"><i id="barFill"></i></div>
@@ -583,14 +590,14 @@ input[type=text]::placeholder{color:var(--faint)}
   </section>
 
   <div class="wrap foot">
-    <span>拾谱 PICKSCORE · v0.5.0</span>
+    <span>拾谱 PICKSCORE · v0.5.1</span>
     <span>Transkun 转录（音符 F1 0.988）· 自研简谱渲染 · 双手大谱表与踏板</span>
   </div>
 </main>
 
 <script>
 /* =====================================================================
-   拾谱 v0.5.0 —— 单文件前端原型（六线以下为后端能力）
+   拾谱 v0.5.1 —— 单文件前端原型（六线以下为后端能力）
    模块：0 工具 / 1 载入 abcjs / 2 MIDI 解析 / 3 音频识别
         / 4 音符→ABC / 5 渲染 / 6 导出 / 7 试听 / 8 界面
    ===================================================================== */
@@ -1853,7 +1860,7 @@ var PIPE = [
   {k:'layout',     t:'排版', w:0.95}
 ];
 var pipeTimer = null;
-var pipeSeen = {}, pipeT0 = 0, pipeAudio = 0, pipeIdx = -1;
+var pipeSeen = {}, pipeT0 = 0, pipeAudio = 0, pipeIdx = -1, pipeHold = false;
 
 
 var FIX_COST = 12, TAIL_COST2 = 10;   /* 固定开销：模型加载与调度；收尾：拍点/定调/排版 */
@@ -1885,6 +1892,10 @@ function pipeEta(){
 function drawPipe(stage, label, extra, elapsed){
   var box = document.getElementById('pipe');
   if (!box) return;
+  var wrap = document.getElementById('prog');
+  if (wrap) wrap.classList.add('on');            /* 关键：进度区默认 display:none，得先亮出来 */
+  var lg = document.getElementById('pipeLegend');
+  if (lg) lg.classList.add('on');
   var idx = -1, i;
   for (i = 0; i < PIPE.length; i++) if (PIPE[i].k === stage) idx = i;
   if (stage === 'done') idx = PIPE.length;
@@ -1916,13 +1927,15 @@ function stopPipe(){
 
 function startPipe(job){
   stopPipe();
-  pipeSeen = {}; pipeT0 = Date.now(); pipeAudio = 0; pipeIdx = -1;
+  pipeSeen = {}; pipeT0 = Date.now(); pipeAudio = 0; pipeIdx = -1; pipeHold = false;
   drawPipe('upload', '上传音频…', null, 0);
+  var wrap = document.getElementById('prog');
+  if (wrap && wrap.scrollIntoView) wrap.scrollIntoView({block: 'center', behavior: 'smooth'});
   pipeTimer = setInterval(function(){
     fetch('api/progress?job=' + encodeURIComponent(job))
       .then(function(r){ return r.json() })
       .then(function(d){
-        if (!d || !d.stage) return;
+        if (!d || !d.stage || pipeHold) return;
         if (d.extra && d.extra.audioSec) pipeAudio = d.extra.audioSec;
         if (pipeSeen[d.stage] == null) pipeSeen[d.stage] = (Date.now() - pipeT0) / 1000;
         /* 识别阶段一结束就用地道实测时间校准倍率，下次开跑更准 */
@@ -2063,6 +2076,11 @@ async function handleFile(file){
     var name = file.name.replace(/\.[^.]+$/, '');
     var ext = (file.name.split('.').pop() || '').toLowerCase();
 
+    var OKEXT = ['mid','midi','wav','mp3','m4a','ogg','flac','aac','webm','mp4'];
+    if (OKEXT.indexOf(ext) < 0){
+      throw new Error('不认识的格式 .' + (ext || '?') + '，请给 MIDI 或音频（wav/mp3/m4a/ogg/flac）');
+    }
+
     if (ext === 'mid' || ext === 'midi'){
       setProgress(0.25, '读取 MIDI…');
       var buf = await file.arrayBuffer();
@@ -2085,9 +2103,31 @@ async function handleFile(file){
       startPipe(job);
       var qs = 'job=' + job + '&engine=' + encodeURIComponent(eng) +
                '&separate=' + encodeURIComponent(sep) + '&mode=' + encodeURIComponent(md);
-      var data = await postForm('api/transcribe?' + qs, fd, function(frac){
-        drawPipe('upload', '上传音频 ' + Math.round(frac * 100) + '%', null, 0);
-      });
+      var data = null, tries = 0;
+      while (true){
+        try {
+          data = await postForm('api/transcribe?' + qs, fd, function(frac){
+            drawPipe('upload', '上传音频 ' + Math.round(frac * 100) + '%', null, 0);
+          });
+          break;
+        } catch (e1){
+          var msg1 = e1.message || '';
+          if (msg1.indexOf('409') >= 0 && tries < 3){
+            tries++;
+            var wait = 5 * tries;
+            pipeHold = true;                       /* 重试期间别让轮询把提示词盖掉 */
+            pipeSeen = {}; pipeIdx = -1;
+            setProgress(0.04, '后端还在跑上一份，' + wait + ' 秒后自动重试（第 ' + tries + '/3 次）…');
+            drawPipe('upload', '等待上一份转完，' + wait + ' 秒后自动重试（第 ' + tries + '/3 次）…', null, 0);
+            await new Promise(function(r){ setTimeout(r, wait * 1000) });
+            fd = new FormData();
+            fd.append('file', file);
+            pipeHold = false;
+            continue;
+          }
+          throw e1;
+        }
+      }
       stopPipe();
       if (!data) throw new Error('后端返回空');
       drawPipe('done', data.cached ? '命中缓存' : '转谱完成');
@@ -2112,13 +2152,12 @@ async function handleFile(file){
   } catch(err){
     stopPipe();
     console.error(err);
-    document.getElementById('progLabel').textContent = '✕ ' + (err.message || '出错了');
-    document.getElementById('barFill').style.width = '100%';
+    setProgress(1, '✕ ' + (err.message || '出错了'));   /* 走 setProgress 才会把进度区亮出来 */
     document.getElementById('barFill').style.background = 'linear-gradient(90deg,#FF9AA8,#F5C87A)';
     setTimeout(function(){
       document.getElementById('barFill').style.background = '';
       hideProgress();
-    }, 2600);
+    }, 6000);
   }
 }
 
@@ -2164,8 +2203,12 @@ function initUI(){
   ['dragleave','drop'].forEach(function(ev){
     drop.addEventListener(ev, function(e){ e.preventDefault(); drop.classList.remove('hot') });
   });
-  drop.addEventListener('drop', function(e){
-    var f = e.dataTransfer.files[0];
+  ['dragover','dragenter'].forEach(function(ev){
+    document.addEventListener(ev, function(e){ e.preventDefault() });
+  });
+  document.addEventListener('drop', function(e){
+    e.preventDefault();
+    var f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
     if (f) handleFile(f);
   });
 

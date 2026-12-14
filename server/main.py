@@ -78,6 +78,8 @@ app.add_middleware(
 )
 
 _JOB_SEM = threading.Semaphore(1)          # 本机 8 GB 内存，两个重任务并行就换页了
+_JOB_START = [0.0]                         # 当前任务开始时间，用来识别卡死的僵尸任务
+_JOB_STALE = 2400                          # 超过 40 分钟仍不释放，判定为僵尸并接管
 _LOG = CFGMOD.setup_logging().getChild("api")
 
 
@@ -125,10 +127,26 @@ def guard_job(name="任务"):
     """同一时刻只跑一个重任务；已在跑就直接告诉用户，而不是把内存打满。"""
     if CFG.get("single_job", True):
         if not _JOB_SEM.acquire(blocking=False):
-            raise HTTPException(status_code=409, detail="后端正在处理上一个任务，等它结束再来（本机内存有限，不支持并行）")
+            age = time.time() - (_JOB_START[0] or time.time())
+            if age > _JOB_STALE:                       # 客户端中途断开会让任务挂住，别让整站瘫掉
+                LOG.warning("上一个任务已挂 %.0f 分钟，判定僵尸，接管", age / 60.0)
+                try:
+                    _JOB_SEM.release()
+                except Exception:
+                    pass
+                if _JOB_SEM.acquire(blocking=False):
+                    _JOB_START[0] = time.time()
+                else:
+                    raise HTTPException(status_code=409, detail="后端忙，稍后再试")
+            else:
+                raise HTTPException(status_code=409,
+                                    detail="后端正在处理上一个任务（已跑 %.0f 秒），等它结束再来（本机内存有限，不支持并行）" % age)
+        else:
+            _JOB_START[0] = time.time()
         try:
             yield
         finally:
+            _JOB_START[0] = 0.0
             _JOB_SEM.release()
     else:
         yield
@@ -1375,7 +1393,7 @@ def download_audio(url: str, outdir: pathlib.Path) -> pathlib.Path:
 def health():
     import importlib.util as _iu
     return {
-        "ok": True, "name": "pickscore", "version": "0.5.0",
+        "ok": True, "name": "pickscore", "version": "0.5.1",
         "engines": ["auto", "piano", "basic"],
         "modes": ["fast", "refine"],
         "separators": {
@@ -1386,6 +1404,8 @@ def health():
         "beatTracker": (importlib.util.find_spec("beat_this") is not None),
         "quantizer": "beat" if CFG.get("use_beat_tracker", True) else "ioi",
         "jianpuPrint": True,
+        "busy": _JOB_SEM._value == 0,
+        "busySec": round(time.time() - _JOB_START[0], 1) if _JOB_START[0] else 0,
         "maxSeconds": MAX_SECONDS,
         # 实测基线：贝多芬月光三整曲（415s，6538 音，mir_eval 标准匹配，容差 50ms/50 音分）
         "benchmark": {
@@ -1463,8 +1483,8 @@ async def api_transcribe(file: UploadFile = File(...), engine: str = "auto",
         pg_set(job, stage, label, extra)
 
     try:
-        _p("upload", "接收文件…")
         with guard_job("transcribe"):
+            _p("upload", "接收文件…")
             src = work / ("orig" + _safe_suffix(file.filename))
             cap = int(CFG.get("max_upload_mb", 300)) * 1024 * 1024
             got = 0
