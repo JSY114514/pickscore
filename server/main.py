@@ -16,6 +16,7 @@ from fastapi import FastAPI, UploadFile, File, HTTPException
 from fastapi.responses import RedirectResponse, JSONResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel
 
 BASE_DIR = pathlib.Path(__file__).resolve().parent
@@ -78,6 +79,45 @@ app.add_middleware(
 
 _JOB_SEM = threading.Semaphore(1)          # 本机 8 GB 内存，两个重任务并行就换页了
 _LOG = CFGMOD.setup_logging().getChild("api")
+
+
+# ------------------------------------------------------------
+# 转谱流水线进度：前端带一个 job id 过来，这里记录当前阶段，
+# 前端每 450 ms 拉一次 /api/progress 就能看到走到哪一步。
+# 只存内存，进程重启即清空，不落盘。
+# ------------------------------------------------------------
+PROG = {}
+PROG_LOCK = threading.Lock()
+PROG_MAX = 40
+
+
+def pg_set(job, stage, label, extra=None):
+    if not job:
+        return
+    with PROG_LOCK:
+        rec = PROG.get(job) or {"t0": time.time()}
+        rec["stage"] = stage
+        rec["label"] = label
+        rec["t"] = time.time()
+        if extra:
+            cur = rec.get("extra") or {}
+            cur.update({k: v for k, v in extra.items() if v is not None})
+            rec["extra"] = cur
+        if len(PROG) > PROG_MAX:
+            for k in sorted(PROG, key=lambda x: PROG[x].get("t0", 0))[:PROG_MAX // 2]:
+                PROG.pop(k, None)
+        PROG[job] = rec
+
+
+@app.get("/api/progress")
+def api_progress(job: str = ""):
+    with PROG_LOCK:
+        r = PROG.get(job)
+        if not r:
+            return {"ok": True, "stage": "", "label": "", "elapsed": 0, "extra": {}}
+        return {"ok": True, "stage": r.get("stage", ""), "label": r.get("label", ""),
+                "elapsed": round(time.time() - r.get("t0", time.time()), 1),
+                "extra": r.get("extra") or {}}
 
 
 @contextlib.contextmanager
@@ -1100,12 +1140,20 @@ def detect_meter(raw, bpm):
     return best if best_score > 1.06 else (4, 4)
 
 
-def transcribe(wav_path: pathlib.Path, title='未命名', engine='auto', separate=False, mode='fast'):
+def transcribe(wav_path: pathlib.Path, title='未命名', engine='auto', separate=False, mode='fast',
+               progress=None):
     """返回 dict：abc / notes / bpm / keyName / keySig / totalUnits / musicxml / engine
 
     mode='refine' 时跑两遍 Transkun（16/12 与 16/8）再合并，时间翻倍，精度略高。
     """
     t_all = time.time()
+
+    def _pg(stage, label, **extra):
+        if progress:
+            try:
+                progress(stage, label, extra or None)
+            except Exception:
+                pass
 
     # 现场录音/录音室音频开头常有空白，不切掉整份谱子的拍点都会后移
     try:
@@ -1113,6 +1161,15 @@ def transcribe(wav_path: pathlib.Path, title='未命名', engine='auto', separat
             trim_lead_silence(wav_path)
     except Exception:
         traceback.print_exc()
+
+    try:
+        import soundfile as _sf
+        _inf = _sf.info(str(wav_path))
+        _dur0 = float(_inf.frames) / float(_inf.samplerate)
+    except Exception:
+        _dur0 = 0.0
+    _pg("decode", "解码完成，准备识别",
+        **({"audioSec": round(_dur0, 1)} if _dur0 > 0 else {}))
 
     raw, dur, cost, pedals = ([], 0.0, 0.0, [])
     used = 'piano'
@@ -1122,6 +1179,7 @@ def transcribe(wav_path: pathlib.Path, title='未命名', engine='auto', separat
     if sep_mode in ("1", "true", "yes", "vocals", "piano", "auto"):
         if sep_mode == "auto":
             sep_mode = CFG.get("separator", "auto")
+        _pg("separate", "分离钢琴声部（Demucs 6-stem，CPU 上比较慢）…")
         try:
             if sep_mode in ("piano", "auto"):
                 inst = separate_piano(wav_path, wav_path.parent)
@@ -1129,16 +1187,19 @@ def transcribe(wav_path: pathlib.Path, title='未命名', engine='auto', separat
             else:
                 inst = separate_instrumental(wav_path, wav_path.parent)
             src = to_wav(inst, wav_path.parent / "inst_mono.wav")   # 统一成单声道 44.1k
+            _pg("separate", "声部分离完成")
         except Exception:
             traceback.print_exc()
             LOG.warning("分离失败，退回原始音频")
             src = wav_path
 
     if engine in ('auto', 'piano'):
+        _pg("transcribe", "Transkun 正在识别音符…")
         try:
             raw, dur, cost, pedals = transcribe_piano(src)
             if str(mode).lower() == 'refine':
                 try:
+                    _pg("transcribe", "精修：第二遍识别（重叠更大，更慢）…")
                     raw2, _, cost2, _ = transcribe_piano(src, seg=SEG_SIZE, hop=8)
                     raw, n_add = merge_runs(raw, raw2)
                     cost += cost2
@@ -1163,12 +1224,15 @@ def transcribe(wav_path: pathlib.Path, title='未命名', engine='auto', separat
         raw, dur, cost, pedals = transcribe_basic(wav_path)
         used = 'basic'
 
+    _pg("transcribe", "识别结束", notes=len(raw), audioSec=round(dur, 1))
+
     if not raw:
         raise RuntimeError("没识别出音符。换一段更清晰、更短的音频试试")
 
     # 模型给的起音有 50~70 ms 抖动，正好卡在 16 分的边界上
     # （160 BPM 时一个十六分只有 94 ms）。用音频能量包络把每个起音
     # 吸附到最近的真实起音峰，抖动可以压到 10~20 ms。
+    _pg("onset", "把起音吸附到真实发音点…")
     try:
         raw = refine_onsets(raw, src)
     except Exception:
@@ -1182,12 +1246,15 @@ def transcribe(wav_path: pathlib.Path, title='未命名', engine='auto', separat
     time_sig = None
     quantizer = "ioi"
     if CFG.get("use_beat_tracker", True):
+        _pg("beat", "跟踪拍点与强拍（beat_this）…")
         try:
             import beats as BEAT
             info = BEAT.track(src)
             if info:
+                _pg("quantize", "按拍网格对齐 %d 个音…" % len(info["beats"]))
                 notes, bpm, time_sig = BEAT.quantize(raw, info)
                 quantizer = "beat"
+                _pg("quantize", "拍网格建立完成（%d 拍 · %.0f BPM）" % (len(info["beats"]), bpm), bpm=round(bpm))
                 LOG.info("节拍网格量化：%d 拍 / %d 强拍 / %.1f BPM",
                          len(info["beats"]), len(info["downbeats"]), bpm)
         except Exception:
@@ -1195,12 +1262,16 @@ def transcribe(wav_path: pathlib.Path, title='未命名', engine='auto', separat
             notes = []
 
     if not notes:                                   # 节拍跟踪不可用 → 旧的起音间隔估速
+        _pg("quantize", "按起音间隔反推速度并量化…")
         notes, tempo_map, bpm = quantize_sections(raw, default_bpm=110.0)
     bpm = float(bpm)
     bpm = max(40.0, min(220.0, bpm))
 
     if not notes:
         raise RuntimeError("没识别出音符")
+
+    _pg("quantize", "量化完成", notes=len(notes), bpm=round(bpm))
+    _pg("theory", "判调性与拍号…")
 
     root, is_minor = detect_key(notes)
     if len(notes) >= 120:
@@ -1225,7 +1296,10 @@ def transcribe(wav_path: pathlib.Path, title='未命名', engine='auto', separat
             traceback.print_exc()
             time_sig = (4, 4)
 
+    _pg("theory", "调性 %s · %d/%d" % (key_name, time_sig[0], time_sig[1]))
+
     # 简谱（专业版）：SVG 直接给前端，也能单独导出去打印
+    _pg("layout", "排版简谱与 MusicXML…")
     jianpu_svg = None
     try:
         import jianpu as JI
@@ -1243,6 +1317,7 @@ def transcribe(wav_path: pathlib.Path, title='未命名', engine='auto', separat
         traceback.print_exc()
         musicxml = None
 
+    _pg("layout", "排版完成")
     label = {'piano': '钢琴专用 Transkun', 'basic': '通用 basic-pitch'}.get(used, used)
 
     return {
@@ -1300,7 +1375,7 @@ def download_audio(url: str, outdir: pathlib.Path) -> pathlib.Path:
 def health():
     import importlib.util as _iu
     return {
-        "ok": True, "name": "pickscore", "version": "0.4.7",
+        "ok": True, "name": "pickscore", "version": "0.5.0",
         "engines": ["auto", "piano", "basic"],
         "modes": ["fast", "refine"],
         "separators": {
@@ -1348,9 +1423,10 @@ async def api_jianpu_print(body: PrintIn):
         # 190mm 版心 ÷ 1120px → 277mm 版心高 ≈ 1630px
         page_h = int(round(1630 * (1120.0 / width)))
         notes = [{k: n[k] for k in ("start", "dur", "midi", "vel", "trip", "tpos") if k in n} for n in body.notes]
-        pages = JI.render_jianpu(notes, bpm=float(body.bpm), key_name=body.keyName,
-                                 time_sig=ts, width=width, title=body.title[:60],
-                                 page_height=page_h)
+        pages = await run_in_threadpool(
+            lambda: JI.render_jianpu(notes, bpm=float(body.bpm), key_name=body.keyName,
+                                     time_sig=ts, width=width, title=body.title[:60],
+                                     page_height=page_h))
         if isinstance(pages, str):
             pages = [pages]
         blocks = "\n".join(f'<div class="page">{p}</div>' for p in pages)
@@ -1380,9 +1456,14 @@ html,body {{ margin:0; padding:0; background:#fff; }}
 
 @app.post("/api/transcribe")
 async def api_transcribe(file: UploadFile = File(...), engine: str = "auto",
-                         separate: str = "0", mode: str = "fast"):
+                         separate: str = "0", mode: str = "fast", job: str = ""):
     work = pathlib.Path(tempfile.mkdtemp(dir=TMP))
+
+    def _p(stage, label, extra=None):
+        pg_set(job, stage, label, extra)
+
     try:
+        _p("upload", "接收文件…")
         with guard_job("transcribe"):
             src = work / ("orig" + _safe_suffix(file.filename))
             cap = int(CFG.get("max_upload_mb", 300)) * 1024 * 1024
@@ -1405,13 +1486,17 @@ async def api_transcribe(file: UploadFile = File(...), engine: str = "auto",
             key = _cache_key(h.hexdigest(), engine, separate, mode)
             hit = cache_get(key)
             if hit is not None:
+                _p("done", "命中缓存，直接出谱")
                 hit["ok"] = True
                 hit["cached"] = True
                 return JSONResponse(hit)
 
-            wav = to_wav(src, work / "in.wav")
+            _p("decode", "转成 44.1k 单声道 wav…")
+            wav = await run_in_threadpool(to_wav, src, work / "in.wav")
             title = pathlib.Path(file.filename or "未命名").stem[:80]
-            result = transcribe(wav, title=title, engine=engine, separate=separate, mode=mode)
+            result = await run_in_threadpool(
+                lambda: transcribe(wav, title=title, engine=engine, separate=separate,
+                                   mode=mode, progress=_p))
             result["ok"] = True
             cache_put(key, result)
             return JSONResponse(result)
@@ -1427,21 +1512,26 @@ async def api_transcribe(file: UploadFile = File(...), engine: str = "auto",
 
 
 class UrlIn(BaseModel):
-    url: str
+    url: str  # 视频/音频链接
     engine: str = "auto"
     separate: str = "0"
     mode: str = "fast"
 
 
 @app.post("/api/from-url")
-async def api_from_url(body: UrlIn):
+async def api_from_url(body: UrlIn, job: str = ""):
     work = pathlib.Path(tempfile.mkdtemp(dir=TMP))
+
+    def _p(stage, label, extra=None):
+        pg_set(job, stage, label, extra)
+
     try:
+        _p("upload", "从链接下载音频…")
         with guard_job("from-url"):
             if len(body.url or "") > 2000:
                 raise HTTPException(status_code=400, detail="链接太长")
-            media = download_audio(body.url.strip(), work)
-            wav = to_wav(media, work / "in.wav")
+            media = await run_in_threadpool(download_audio, body.url.strip(), work)
+            wav = await run_in_threadpool(to_wav, media, work / "in.wav")
 
             h = hashlib.sha1()
             with open(wav, "rb") as f:
@@ -1454,8 +1544,9 @@ async def api_from_url(body: UrlIn):
                 hit["cached"] = True
                 return JSONResponse(hit)
 
-            result = transcribe(wav, title="来自链接", engine=body.engine or "auto",
-                                separate=body.separate, mode=body.mode)
+            result = await run_in_threadpool(
+                lambda: transcribe(wav, title="来自链接", engine=body.engine or "auto",
+                                   separate=body.separate, mode=body.mode, progress=_p))
             result["ok"] = True
             cache_put(key, result)
             return JSONResponse(result)

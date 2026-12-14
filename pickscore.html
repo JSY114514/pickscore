@@ -190,6 +190,14 @@ input[type=text]::placeholder{color:var(--faint)}
 .bar i{display:block;height:100%;width:0;border-radius:999px;
   background:linear-gradient(90deg,var(--mint),var(--blue));transition:width .3s ease}
 .progress .lbl{margin-top:9px;font-size:12.5px;color:var(--muted);font-variant-numeric:tabular-nums}
+.pipe{display:flex;gap:6px;flex-wrap:wrap;margin-top:11px}
+.pipe span{font-size:11px;line-height:1;padding:5px 9px;border-radius:999px;color:var(--faint);
+  background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.09);transition:all .25s ease}
+.pipe span.done{color:var(--mint);border-color:rgba(111,227,196,.40);background:rgba(111,227,196,.09)}
+.pipe span.done::before{content:"✓ ";opacity:.85}
+.pipe span.cur{color:#08131C;background:linear-gradient(135deg,var(--mint),var(--blue));border-color:transparent;
+  box-shadow:0 0 0 3px rgba(111,227,196,.14);animation:pipePulse 1.5s ease-in-out infinite}
+@keyframes pipePulse{0%,100%{opacity:1}50%{opacity:.6}}
 
 /* ===================== 结果 ===================== */
 .result{display:none;margin-top:26px}
@@ -345,7 +353,7 @@ input[type=text]::placeholder{color:var(--faint)}
 <header class="nav">
   <div class="wrap nav-in">
     <div class="brand"><span class="dot"></span>拾谱 <em>PICKSCORE</em></div>
-    <div class="nav-links"><span>把声音变成谱子</span><span id="verTag">v0.4.8</span></div>
+    <div class="nav-links"><span>把声音变成谱子</span><span id="verTag">v0.5.0</span></div>
   </div>
 </header>
 
@@ -383,6 +391,7 @@ input[type=text]::placeholder{color:var(--faint)}
         <div class="progress" id="prog">
           <div class="bar"><i id="barFill"></i></div>
           <div class="lbl" id="progLabel">准备中…</div>
+          <div class="pipe" id="pipe"></div>
         </div>
 
         <div class="enginerow">
@@ -574,14 +583,14 @@ input[type=text]::placeholder{color:var(--faint)}
   </section>
 
   <div class="wrap foot">
-    <span>拾谱 PICKSCORE · v0.4.8</span>
+    <span>拾谱 PICKSCORE · v0.5.0</span>
     <span>Transkun 转录（音符 F1 0.988）· 自研简谱渲染 · 双手大谱表与踏板</span>
   </div>
 </main>
 
 <script>
 /* =====================================================================
-   拾谱 v0.4.8 —— 单文件前端原型（六线以下为后端能力）
+   拾谱 v0.5.0 —— 单文件前端原型（六线以下为后端能力）
    模块：0 工具 / 1 载入 abcjs / 2 MIDI 解析 / 3 音频识别
         / 4 音符→ABC / 5 渲染 / 6 导出 / 7 试听 / 8 界面
    ===================================================================== */
@@ -1831,6 +1840,121 @@ function setProgress(p, label){
   document.getElementById('barFill').style.width = Math.round(p * 100) + '%';
   document.getElementById('progLabel').textContent = label || '';
 }
+/* 转谱流水线：后端每进一个阶段就写一次 /api/progress，这里 450ms 轮询一次画出来 */
+var PIPE = [
+  {k:'upload',     t:'上传', w:0.04},
+  {k:'decode',     t:'解码', w:0.09},
+  {k:'separate',   t:'分离', w:0.34},
+  {k:'transcribe', t:'识别', w:0.60},
+  {k:'onset',      t:'对齐', w:0.68},
+  {k:'beat',       t:'拍点', w:0.78},
+  {k:'quantize',   t:'量化', w:0.86},
+  {k:'theory',     t:'定调', w:0.90},
+  {k:'layout',     t:'排版', w:0.95}
+];
+var pipeTimer = null;
+var pipeSeen = {}, pipeT0 = 0, pipeAudio = 0, pipeIdx = -1;
+
+
+var FIX_COST = 12, TAIL_COST2 = 10;   /* 固定开销：模型加载与调度；收尾：拍点/定调/排版 */
+function pipeRate(){
+  try {
+    var v = parseFloat(localStorage.getItem('ps_rate'));
+    if (v > 0.2 && v < 4) return v;
+  } catch (e) {}
+  return 1.0;                                        /* 默认 1 秒音频约 1 秒识别（含折算开销） */
+}
+function pipeRateSave(v){
+  if (!(v > 0.2 && v < 4)) return;
+  try { localStorage.setItem('ps_rate', String(Math.round(v * 1000) / 1000)) } catch (e) {}
+}
+function fmtSec(s){
+  s = Math.max(0, Math.round(s));
+  var m = Math.floor(s / 60), r = s % 60;
+  return m ? m + ':' + (r < 10 ? '0' : '') + r : s + 's';
+}
+/* 剩余时间：识别阶段按 “加载 + 音频时长 × 实测倍率 + 收尾” 推，其余阶段按收尾量推 */
+function pipeEta(){
+  if (pipeSeen.transcribe == null) return null;
+  var now = (Date.now() - pipeT0) / 1000;
+  var audio = pipeAudio || 0;
+  var end = pipeSeen.transcribe + FIX_COST + audio * pipeRate() + TAIL_COST2;
+  return end - now;
+}
+
+function drawPipe(stage, label, extra, elapsed){
+  var box = document.getElementById('pipe');
+  if (!box) return;
+  var idx = -1, i;
+  for (i = 0; i < PIPE.length; i++) if (PIPE[i].k === stage) idx = i;
+  if (stage === 'done') idx = PIPE.length;
+  if (idx >= 0){
+    if (idx < pipeIdx) idx = pipeIdx; else pipeIdx = idx;   /* 阶段只前进 */
+  }
+  var html = [];
+  for (i = 0; i < PIPE.length; i++){
+    var cls = i < idx ? 'done' : (i === idx ? 'cur' : '');
+    html.push('<span class="' + cls + '">' + PIPE[i].t + '</span>');
+  }
+  box.innerHTML = html.join('');
+  if (idx >= 0 && idx < PIPE.length){
+    document.getElementById('barFill').style.width = Math.round(PIPE[idx].w * 100) + '%';
+    var txt = label || (PIPE[idx].t + '…');
+    if (elapsed) txt += ' · 已用 ' + fmtSec(elapsed);
+    var eta = pipeEta();
+    if (eta != null && eta > 1) txt += ' · 预计还需 ' + fmtSec(eta);
+    if (extra && extra.notes) txt += ' · 已得 ' + extra.notes + ' 个音';
+    if (extra && extra.bpm) txt += ' · ' + extra.bpm + ' BPM';
+    if (extra && extra.audioSec) txt += ' · 音频 ' + extra.audioSec + 's';
+    document.getElementById('progLabel').textContent = txt;
+  }
+}
+
+function stopPipe(){
+  if (pipeTimer){ clearInterval(pipeTimer); pipeTimer = null }
+}
+
+function startPipe(job){
+  stopPipe();
+  pipeSeen = {}; pipeT0 = Date.now(); pipeAudio = 0; pipeIdx = -1;
+  drawPipe('upload', '上传音频…', null, 0);
+  pipeTimer = setInterval(function(){
+    fetch('api/progress?job=' + encodeURIComponent(job))
+      .then(function(r){ return r.json() })
+      .then(function(d){
+        if (!d || !d.stage) return;
+        if (d.extra && d.extra.audioSec) pipeAudio = d.extra.audioSec;
+        if (pipeSeen[d.stage] == null) pipeSeen[d.stage] = (Date.now() - pipeT0) / 1000;
+        /* 识别阶段一结束就用地道实测时间校准倍率，下次开跑更准 */
+        if (d.stage === 'onset' && pipeSeen.transcribe != null && pipeAudio > 3){
+          var spent = pipeSeen.onset - pipeSeen.transcribe - FIX_COST;
+          if (spent > 0) pipeRateSave(spent / pipeAudio);
+        }
+        drawPipe(d.stage, d.label, d.extra, d.elapsed);
+      }).catch(function(){});
+  }, 450);
+}
+
+/* 用 XHR 而不是 fetch：只有它能拿到上传进度 */
+function postForm(url, fd, onUp){
+  return new Promise(function(resolve, reject){
+    var xhr = new XMLHttpRequest();
+    xhr.open('POST', url);
+    xhr.upload.onprogress = function(e){
+      if (onUp && e.lengthComputable && e.total) onUp(e.loaded / e.total);
+    };
+    xhr.onload = function(){
+      var body = null;
+      try { body = JSON.parse(xhr.responseText) } catch (e) {}
+      if (xhr.status >= 200 && xhr.status < 300) return resolve(body);
+      var detail = (body && body.detail) ? body.detail : '';
+      reject(new Error('后端返回 ' + xhr.status + (detail ? '：' + detail : '')));
+    };
+    xhr.onerror = function(){ reject(new Error('连不上后端（127.0.0.1:8000 起来了吗）')) };
+    xhr.send(fd);
+  });
+}
+
 function hideProgress(){
   setTimeout(function(){
     document.getElementById('prog').classList.remove('on');
@@ -1952,21 +2076,22 @@ async function handleFile(file){
       hideProgress();
 
     } else if (await probeBackend()){
-      setProgress(0.10, '上传到后端…');
+      var job = 'j' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
       var fd = new FormData();
       fd.append('file', file);
-      setProgress(0.25, '后端转录中（首次要加载模型，长曲子会久一点）…');
       var eng = (document.getElementById('engineSel') || {}).value || 'auto';
       var sep = (document.getElementById('sepSel') || {}).value || 'none';
       var md = (document.getElementById('refineChk') || {}).value || 'fast';
-      var rsp = await fetch('api/transcribe?engine=' + encodeURIComponent(eng) + '&separate=' + encodeURIComponent(sep) + '&mode=' + encodeURIComponent(md), { method: 'POST', body: fd });
-      if (!rsp.ok){
-        var detail = '';
-        try{ var ej = await rsp.json(); detail = ej.detail || ''; }catch(_){}
-        throw new Error('后端返回 ' + rsp.status + (detail ? '：' + detail : ''));
-      }
-      var data = await rsp.json();
-      setProgress(0.95, '排版中…');
+      startPipe(job);
+      var qs = 'job=' + job + '&engine=' + encodeURIComponent(eng) +
+               '&separate=' + encodeURIComponent(sep) + '&mode=' + encodeURIComponent(md);
+      var data = await postForm('api/transcribe?' + qs, fd, function(frac){
+        drawPipe('upload', '上传音频 ' + Math.round(frac * 100) + '%', null, 0);
+      });
+      stopPipe();
+      if (!data) throw new Error('后端返回空');
+      drawPipe('done', data.cached ? '命中缓存' : '转谱完成');
+      setProgress(0.97, '渲染谱面…');
       applyBackendResult(data, name);
       hideProgress();
 
@@ -1985,6 +2110,7 @@ async function handleFile(file){
       try{ tmp.close() }catch(e){}
     }
   } catch(err){
+    stopPipe();
     console.error(err);
     document.getElementById('progLabel').textContent = '✕ ' + (err.message || '出错了');
     document.getElementById('barFill').style.width = '100%';
