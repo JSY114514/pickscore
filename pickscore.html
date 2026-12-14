@@ -345,7 +345,7 @@ input[type=text]::placeholder{color:var(--faint)}
 <header class="nav">
   <div class="wrap nav-in">
     <div class="brand"><span class="dot"></span>拾谱 <em>PICKSCORE</em></div>
-    <div class="nav-links"><span>把声音变成谱子</span><span id="verTag">v0.4.7</span></div>
+    <div class="nav-links"><span>把声音变成谱子</span><span id="verTag">v0.4.8</span></div>
   </div>
 </header>
 
@@ -519,6 +519,8 @@ input[type=text]::placeholder{color:var(--faint)}
           <option value="guzheng">古筝</option>
           <option value="musicbox">八音盒</option>
         </select>
+        <label class="chip" title="直接拉真实乐器录音（钢琴用 Salamander 逐键实录，其余用 GM 音色库）；关掉用内置合成"><input type="checkbox" id="realChk" checked><span>真实音色</span></label>
+        <em id="loadTip" style="font-style:normal;font-size:12px;color:#7C8B99;margin-left:2px"></em>
         <label class="speedbox" title="练琴速度">
           <span>速度</span>
           <input type="range" id="speedRange" min="40" max="120" value="100" step="5">
@@ -572,14 +574,14 @@ input[type=text]::placeholder{color:var(--faint)}
   </section>
 
   <div class="wrap foot">
-    <span>拾谱 PICKSCORE · v0.4.7</span>
+    <span>拾谱 PICKSCORE · v0.4.8</span>
     <span>Transkun 转录（音符 F1 0.988）· 自研简谱渲染 · 双手大谱表与踏板</span>
   </div>
 </main>
 
 <script>
 /* =====================================================================
-   拾谱 v0.4.7 —— 单文件前端原型（六线以下为后端能力）
+   拾谱 v0.4.8 —— 单文件前端原型（六线以下为后端能力）
    模块：0 工具 / 1 载入 abcjs / 2 MIDI 解析 / 3 音频识别
         / 4 音符→ABC / 5 渲染 / 6 导出 / 7 试听 / 8 界面
    ===================================================================== */
@@ -1288,9 +1290,148 @@ var TIMBRES = {
 };
 
 var synth = {
-  playing:false, timer:null, master:null,
+  playing:false, pending:false, loadToken:0, timer:null, master:null,
   timbre:'piano', speed:1, metronome:false, loop:false
 };
+
+/* ---------- 7.1 真实音源：Salamander 钢琴 + MIDI.js GM 音色库 ----------
+   合成音色再怎么调都有电子味。这里直接拉真实录音：
+   钢琴用 Salamander Grand Piano（逐键实录，每 3 个半音一个样本，
+   中间的音用 playbackRate 变调，最多偏 1 个半音）；
+   其余音色走 MIDI.js 的 GM 音色库。任何一个取不到就静默退回合成。 */
+var SAMPLER = {
+  piano:    { engine:'salamander' },
+  epiano:   { engine:'midi', inst:'electric_piano_1' },
+  strings:  { engine:'midi', inst:'string_ensemble_1' },
+  guzheng:  { engine:'midi', inst:'koto' },
+  musicbox: { engine:'midi', inst:'music_box' }
+};
+var SALA_URL = 'https://tonejs.github.io/audio/salamander/';
+var MIDI_URL = 'https://cdn.jsdelivr.net/gh/gleitz/midi-js-soundfonts@gh-pages/MusyngKite/';
+var REAL_ON = true;
+var realBank = {}, realPending = {}, realOff = {};
+
+function anchorMidi(m){ return Math.max(21, Math.min(108, 21 + Math.round((m - 21) / 3) * 3)) }
+var FLAT_NAME = ['C','Db','D','Eb','E','F','Gb','G','Ab','A','Bb','B'];
+var SHARP_NAME = ['C','C#','D','D#','E','F','F#','G','G#','A','A#','B'];
+function midiName(m){ return FLAT_NAME[((m % 12) + 12) % 12] + (Math.floor(m / 12) - 1) }
+
+function anchorUrls(timbre, a){
+  var sp = SAMPLER[timbre] || SAMPLER.piano, out = [];
+  var oct = Math.floor(a / 12) - 1, pc = ((a % 12) + 12) % 12;
+  if (sp.engine === 'salamander'){
+    out.push(SALA_URL + SHARP_NAME[pc].replace('#', 's') + oct + '.mp3');
+    out.push(MIDI_URL + 'acoustic_grand_piano-mp3/' + midiName(a) + '.mp3');
+  } else {
+    out.push(MIDI_URL + sp.inst + '-mp3/' + midiName(a) + '.mp3');
+  }
+  return out;
+}
+
+function setTip(t){
+  var e = document.getElementById('loadTip');
+  if (e) e.textContent = t || '';
+}
+
+function fetchArray(url, ms){
+  var ctl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+  var timer = ctl ? setTimeout(function(){ try { ctl.abort() } catch(e){} }, ms || 15000) : null;
+  var opt = { mode:'cors' };
+  if (ctl) opt.signal = ctl.signal;
+  return fetch(url, opt).then(function(r){
+    if (!r.ok) throw new Error('http ' + r.status);
+    return r.arrayBuffer();
+  }).then(function(ab){
+    if (timer) clearTimeout(timer);
+    return ab;
+  }, function(e){
+    if (timer) clearTimeout(timer);
+    throw e;
+  });
+}
+
+/* 立体声降成单声道：内存直接省一半，钢琴也不需要立体声宽度 */
+function toMono(ctx, buf){
+  if (buf.numberOfChannels < 2) return buf;
+  var len = buf.length, out = ctx.createBuffer(1, len, buf.sampleRate);
+  var d = out.getChannelData(0), chs = [], c, i, sum;
+  for (c = 0; c < buf.numberOfChannels; c++) chs.push(buf.getChannelData(c));
+  for (i = 0; i < len; i++){
+    sum = 0;
+    for (c = 0; c < chs.length; c++) sum += chs[c][i];
+    d[i] = sum / chs.length;
+  }
+  return out;
+}
+
+function loadSample(ctx, timbre, a){
+  var k = timbre + '|' + a;
+  if (realBank[k]) return Promise.resolve(realBank[k]);
+  if (realPending[k]) return realPending[k];
+  var urls = anchorUrls(timbre, a);
+  function tryAt(i){
+    if (i >= urls.length) return Promise.reject(new Error('no sample'));
+    return fetchArray(urls[i]).then(function(ab){
+      return new Promise(function(res, rej){ ctx.decodeAudioData(ab, res, rej) });
+    }).then(function(buf){
+      var mono = toMono(ctx, buf);
+      realBank[k] = mono;
+      return mono;
+    }, function(){ return tryAt(i + 1) });
+  }
+  var p = tryAt(0);
+  realPending[k] = p;
+  p.then(function(){ delete realPending[k] }, function(){ delete realPending[k] });
+  return p;
+}
+
+/* 取齐整曲要用的锚点样本：4 路并发，失败不计较（该音退回合成） */
+function loadRealFor(ctx, timbre, midis, onTick){
+  if (!REAL_ON || realOff[timbre] || typeof fetch !== 'function') return Promise.resolve(0);
+  var anchors = [], seen = {}, i, a;
+  for (i = 0; i < midis.length; i++){
+    a = anchorMidi(midis[i]);
+    if (!seen[a]){ seen[a] = 1; anchors.push(a) }
+  }
+  var total = anchors.length, done = 0, fail = 0, q = anchors.slice();
+  function worker(){
+    if (!q.length) return Promise.resolve();
+    var m = q.shift();
+    return loadSample(ctx, timbre, m).then(function(){ done++ }, function(){ fail++ }).then(function(){
+      if (onTick) onTick(done + fail, total);
+      return worker();
+    });
+  }
+  var ws = [];
+  for (i = 0; i < 4; i++) ws.push(worker());
+  return Promise.all(ws).then(function(){
+    if (!done) realOff[timbre] = 1;     /* 整批取不到，本轮不再重试 */
+    return done;
+  });
+}
+
+/* 谱子出来后闲时预热：先把默认音色的采样拉进内存，点「试听」就不用等 */
+function warmReal(){
+  if (!REAL_ON || typeof fetch !== 'function') return;
+  if (!state.notes || !state.notes.length) return;
+  var AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) return;
+  if (!audioCtx || audioCtx.state === 'closed'){ try { audioCtx = new AC() } catch(e){ return } }
+  var mids = [], seen = {}, i, m;
+  for (i = 0; i < state.notes.length; i++){
+    m = state.notes[i].midi;
+    if (!seen[m]){ seen[m] = 1; mids.push(m) }
+  }
+  loadRealFor(audioCtx, synth.timbre, mids, null);
+}
+
+/* 一个音该用哪段采样：真实样本优先，否则合成，再按 12 平均律变调 */
+function pickSample(ctx, T, timbre, midi){
+  var a = anchorMidi(midi), k = timbre + '|' + a;
+  if (realBank[k]) return { buf: realBank[k], rate: Math.pow(2, (midi - a) / 12), real: true };
+  return { buf: getSample(ctx, T, midi), rate: 1, real: false };
+}
+
 
 function makeClickBuffer(ctx){
   /* 节拍器的木鱼：短促带噪声的正弦，做一次就复用 */
@@ -1335,6 +1476,11 @@ function makeSoftClip(ctx){
 function syncPlayBtn(){
   var b = document.getElementById('btnPlay');
   if (!b) return;
+  if (synth.pending){
+    b.innerHTML = '<span class="playing-dot"></span>取音色…';
+    b.classList.add('primary');
+    return;
+  }
   b.innerHTML = synth.playing
     ? '<span class="playing-dot"></span>停止'
     : '▶ 试听';
@@ -1350,6 +1496,8 @@ function ensureCtx(){
 }
 
 function stopAudio(){
+  synth.loadToken = (synth.loadToken || 0) + 1;   /* 让还在路上的音色请求作废 */
+  synth.pending = false;
   if (synth.timer){ clearInterval(synth.timer); synth.timer = null }
   var ctx = audioCtx, m = synth.master;
   synth.playing = false;
@@ -1502,8 +1650,25 @@ function playNoteSequence(){
   /* 先把用到的音高采样合成好，播放期间就不会有生成采样造成的顿挫 */
   var need = {}, nl = [];
   evs.forEach(function(e){ if (!need[e.midi]){ need[e.midi] = 1; nl.push(e.midi) } });
-  nl.forEach(function(m){ getSample(ctx, T, m) });
+  nl.forEach(function(m){ getSample(ctx, T, m) });   /* 合成兜底先热好，不等网络 */
 
+  var token = (synth.loadToken = (synth.loadToken || 0) + 1);
+  synth.pending = true;
+  setTip('正在取真实音色…');
+  syncPlayBtn();
+
+  loadRealFor(ctx, synth.timbre, nl, function(done, total){
+    if (synth.loadToken !== token) return;
+    setTip('正在取真实音色 ' + done + '/' + total);
+  }).then(function(){
+    if (synth.loadToken !== token) return;
+    synth.pending = false;
+    setTip('');
+    syncPlayBtn();
+    startPlayback();
+  });
+
+  function startPlayback(){
   var master = ctx.createGain();
   master.gain.setValueAtTime(0.0001, ctx.currentTime);
   master.gain.linearRampToValueAtTime(0.92, ctx.currentTime + 0.16);
@@ -1512,8 +1677,8 @@ function playNoteSequence(){
   comp.threshold.value = -15; comp.knee.value = 24; comp.ratio.value = 3.4;
   comp.attack.value = 0.006;  comp.release.value = 0.24;
 
-  var dry = ctx.createGain(); dry.gain.value = 0.94;
-  var wet = ctx.createGain(); wet.gain.value = 0.16;
+  var dry = ctx.createGain(); dry.gain.value = 0.96;
+  var wet = ctx.createGain(); wet.gain.value = 0.10;   /* 真实采样自带厅堂感，混响只补一点点 */
   var conv = ctx.createConvolver(); conv.buffer = makeImpulse(ctx, 2.2, 2.7);
 
   master.connect(dry); dry.connect(comp);
@@ -1555,39 +1720,51 @@ function playNoteSequence(){
   }
 
   function voice(e){
-    var buf = getSample(ctx, T, e.midi);
+    var pick = pickSample(ctx, T, synth.timbre, e.midi);
+    var buf = pick.buf, rate = pick.rate || 1;
     var src = ctx.createBufferSource();
     src.buffer = buf;
+    if (rate !== 1) src.playbackRate.value = rate;
     var g = ctx.createGain();
     var st = t0 + e.t;
     var noteLen = Math.max(0.06, e.dur);
     var f = 440 * Math.pow(2, (e.midi - 69) / 12);
-    var peak = 0.30 * polyScale * velGain(e.vel) * Math.pow(200 / Math.max(80, f), 0.20);
-    peak = Math.min(0.55, Math.max(0.05, peak));
+    var peak = (pick.real ? 0.34 : 0.30) * polyScale * velGain(e.vel) * Math.pow(200 / Math.max(80, f), 0.20);
+    peak = Math.min(0.58, Math.max(0.05, peak));
 
-    /* 采样自己带着衰减曲线，这里不再按时值硬切。
-       以前一切到十六分（90 ms）就掐断，密集跑动听起来是一串"嗒嗒"的点击，
-       既闷又像节奏不稳；让音自然衰减（有踏板的感觉）才像琴。 */
+    var dur = (buf.duration || 1.2) / rate;
+    var looped = false;
+    /* 长音音色（弦乐/电钢）走整周期循环，长音不会半路没声 */
+    if ((T.sustain || 0) >= 0.55 && noteLen > dur * 0.85){
+      if (buf._loopB > buf._loopA){
+        src.loop = true;
+        src.loopStart = buf._loopA / ctx.sampleRate;
+        src.loopEnd = buf._loopB / ctx.sampleRate;
+        looped = true;
+      } else if (pick.real){
+        var period = 1 / Math.max(20, f * rate);
+        var ls = dur * 0.45;
+        var nPer = Math.max(1, Math.round(0.2 / period));
+        var le = ls + nPer * period;
+        if (ls > 0.02 && le < dur - 0.03){
+          src.loop = true; src.loopStart = ls; src.loopEnd = le; looped = true;
+        }
+      }
+    }
+
+    /* 有阻尼的收尾：按记谱时值保持，再指数衰减。
+       硬切会把 90 ms 的十六分掐成一串"嗒嗒"点击——那就是"卡卡的"来源。 */
+    var hold = Math.max(0.18, noteLen * 1.05 + 0.06);
+    if (!looped) hold = Math.min(hold, dur * 0.96);
+    var rel = (dur - hold > 0.12) ? 0.28 : 0.12;
     g.gain.setValueAtTime(0.0001, st);
     g.gain.linearRampToValueAtTime(peak, st + 0.006);
+    g.gain.setValueAtTime(peak, st + hold);
+    g.gain.exponentialRampToValueAtTime(0.0001, st + hold + rel);
 
-    /* 余韵：按记谱时值保持一小段，再 0.22 s 指数衰减收尾。
-       既不掐断短音（点击声的来源），也不会让每秒十几个音糊成一片。 */
-    var ring = Math.min(1.22, (buf.duration || 1.2));
-    var hold = Math.max(0.16, Math.min(ring, noteLen * 1.05));
-    var endT = st + hold;
-    g.gain.setValueAtTime(peak, endT);
-    g.gain.exponentialRampToValueAtTime(0.0001, endT + 0.22);
-
-    /* 长音音色（弦乐/电钢）走整周期循环，长音不会半路没声 */
-    if (buf._loopB > buf._loopA && noteLen > 1.1){
-      src.loop = true;
-      src.loopStart = buf._loopA / ctx.sampleRate;
-      src.loopEnd = buf._loopB / ctx.sampleRate;
-    }
     src.connect(g); g.connect(master);
     src.start(st);
-    src.stop(Math.min(st + 6.0, endT + 0.05));
+    src.stop(Math.min(st + 9.0, st + hold + rel + 0.06));
   }
 
   synth.master = master;
@@ -1617,6 +1794,7 @@ function playNoteSequence(){
   }
   pump();
   synth.timer = setInterval(pump, 100);
+  }
 }
 
 /* ---------- 8. 波形绘制 ---------- */
@@ -1750,6 +1928,7 @@ function applyBackendResult(data, title){
   renderJianpuView();
   setView(state.view || 'staff');
   document.getElementById('result').classList.add('on');
+  setTimeout(warmReal, 1200);
   document.getElementById('result').scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 
@@ -1908,6 +2087,16 @@ function initUI(){
   if (tSel){
     tSel.addEventListener('change', function(){
       synth.timbre = tSel.value;
+      if (synth.playing){ stopAudio(); setTimeout(playNoteSequence, 280) }
+      else setTimeout(warmReal, 60);
+    });
+  }
+  var rc = document.getElementById('realChk');
+  if (rc){
+    rc.checked = REAL_ON;
+    rc.addEventListener('change', function(){
+      REAL_ON = rc.checked;
+      if (!REAL_ON) setTip('');
       if (synth.playing){ stopAudio(); setTimeout(playNoteSequence, 280) }
     });
   }
