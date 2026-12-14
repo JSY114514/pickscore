@@ -237,23 +237,49 @@ def track(wav_path, dur=None) -> dict | None:
             best["downbeats"] = best["beats"][::4]
     return {"beats": best["beats"], "downbeats": best["downbeats"],
             "bpm": best["bpm"], "source": best["source"],
-            "errMs": best["errMs"]}
+            "errMs": best["errMs"], "oenv": _oenv}
 
 
-def _meter_from(downbeats, beats):
-    if len(downbeats) < 3:
-        return 4
+def _meter_from(downbeats, beats, oenv=None, sr=22050, hop=256):
+    """数强拍之间有几个拍，得到「每小节几拍」。
+
+    以前取中位数：强拍漏检一个，中位数就被带偏整首。现在改众数投票，并且
+    要求多数候选一致（一致率 < 0.5 说明强拍本身不可信，交回重音周期法）。
+    6 拍的候选还要再分一次：6/8 是 3+3（第 4 个八分也带重音），3/4 数成
+    两小节不会有这个次级重音 —— 看 oenv 在半小节处的高度决定 unit。
+    """
+    if len(downbeats) < 3 or len(beats) < 8:
+        return 4, 4
     counts = []
     for i in range(len(downbeats) - 1):
         a, b = downbeats[i], downbeats[i + 1]
         n = sum(1 for t in beats if a - 1e-3 <= t < b - 1e-3)
         if 2 <= n <= 12:
             counts.append(n)
-    if not counts:
-        return 4
-    counts.sort()
-    n = counts[len(counts) // 2]
-    return n if n in (2, 3, 4, 6) else 4
+    if len(counts) < 2:
+        return 4, 4
+    tally = {}
+    for n in counts:
+        tally[n] = tally.get(n, 0) + 1
+    n, hits = max(tally.items(), key=lambda kv: (kv[1], -kv[0]))
+    agree = hits / float(len(counts))
+    if agree < 0.5 or n not in (2, 3, 4, 6):
+        return 4, 4
+    if n == 6 and oenv is not None:
+        v = []
+        for t in beats:
+            f = int(round(t * sr / hop))
+            f = max(0, min(len(oenv) - 1, f))
+            v.append(float(oenv[f]))
+        v = np.asarray(v)
+        p0 = min(range(len(beats)), key=lambda k: abs(beats[k] - downbeats[0])) % 6
+        idx3 = np.arange(p0 + 3, len(v), 6)
+        idxo = np.concatenate([np.arange(p0 + o, len(v), 6) for o in (1, 2, 4, 5)])
+        if len(idx3) >= 3 and len(idxo) >= 6:
+            if float(v[idx3].mean()) > 1.12 * float(np.median(v[idxo])):
+                return 6, 8          # 3+3，写成 6/8
+        return 3, 4                  # 没有次级重音，按 3/4 记
+    return n, 4
 
 
 def quantize(raw, info, subdiv=4):
@@ -270,8 +296,8 @@ def quantize(raw, info, subdiv=4):
     downbeats = [d for d in info.get("downbeats", []) if d <= beats[-1] + 0.05]
     bpm = float(info.get("bpm") or 110.0)
     bpm = max(40.0, min(220.0, bpm))
-    meter_n = _meter_from(downbeats, beats)
-    bar_units = meter_n * subdiv
+    meter_n, meter_unit = _meter_from(downbeats, beats, oenv=info.get("oenv"))
+    bar_units = max(4, int(round(meter_n * subdiv * 4.0 / meter_unit)))
 
     # 拍长中位数，用于向前/向后补齐拍点序列
     diffs = sorted(beats[i + 1] - beats[i] for i in range(len(beats) - 1))
@@ -435,7 +461,10 @@ def quantize(raw, info, subdiv=4):
             p = bisect.bisect_right(lst, u)
             if p < len(lst):
                 d = min(d, max(1, lst[p] - u))   # 同音高被再次弹响
-            d = min(d, max(1, bar_end - u))      # 不跨小节（跨小节要靠延音线，尚未实现）
+            # 允许跨小节：以前在这里把长音截在小节线上，跨小节的持续音会变成
+            # 「到小节线断掉、下一格重新起音」，试听听着就是一次多出来的弹奏。
+            # 现在保留真实时长（最多 4 小节），简谱画延音弧、ABC 拆成 - 连起来。
+            d = min(d, max(1, bar_units * 4))
             key = (u, r["midi"])
             if key in seen:
                 continue
@@ -446,4 +475,4 @@ def quantize(raw, info, subdiv=4):
                 note["tpos"] = trip_rank[k]
             notes.append(note)
 
-    return notes, bpm, (meter_n, 4)
+    return notes, bpm, (meter_n, meter_unit)

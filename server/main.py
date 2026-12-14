@@ -25,7 +25,7 @@ TMP = BASE_DIR / "tmp"
 TMP.mkdir(exist_ok=True)
 CACHE_DIR = BASE_DIR / "cache"          # 同一份音频 + 同一套参数，第二次直接秒出
 CACHE_DIR.mkdir(exist_ok=True)
-CACHE_VERSION = "0.5.2"
+CACHE_VERSION = "0.5.4"
 
 
 def _cache_key(audio_sha1: str, engine: str, separate: str, mode: str) -> str:
@@ -66,7 +66,7 @@ SEG_HOP = CFG["seg_hop"]                # 每段前进步长，8→12 可省 1/3
 SEP_MODEL = CFG["sep_model"]            # 人声/伴奏分离，2-stem，CPU 可跑
 DEMUCS_MODEL = CFG["demucs_model"]      # 6-stem，能单独把钢琴轨拿出来的就是它
 
-app = FastAPI(title="拾谱 API", version="0.5.2")
+app = FastAPI(title="拾谱 API", version="0.5.3")
 
 # 网页版（豆包托管 / 本地 html）要能跨域调本机后端；后端只监听 127.0.0.1，不对外
 app.add_middleware(
@@ -497,60 +497,115 @@ def midi_to_abc(midi: int, key_sig: dict) -> str:
     return s
 
 
-def build_abc(notes, title='未命名', key_name='C', key_sig=None, bpm=100):
+def build_abc(notes, title='未命名', key_name='C', key_sig=None, bpm=100, time_sig=(4, 4)):
+    """按制谱规矩出 ABC 谱。
+
+    以前这里写死 M:4/4、每小节 16 格，所有音符用空格隔开 —— 于是 3/4 的曲子
+    小节线整体错位，符杠一根都没有（abcjs 只把相邻无空格的音连成符杠），
+    复调长音还会把一小节撑出 26 格、小节线全乱。现在：
+      · M: 跟真实拍号，每小节格数按 unit 换算（6/8 = 12 格）；
+      · 单声部化：每个音的时长截到下一个起音，保证一小节刚好填满；
+      · 符杠按拍分组：同一拍内的八分/十六分连写，拍与拍之间断开；
+      · 跨小节的长音按小节线拆开，用 `-` 连成延音线；
+      · 每小节都补齐休止，一行 4 小节。
+    """
     key_sig = key_sig or {}
-    bar_len = 16  # 4/4，单位 1/16
+    beats, unit = (time_sig or (4, 4))
+    beats = max(1, int(beats))
+    unit = 8 if int(unit) == 8 else 4
+    bar_len = max(4, int(round(beats * 16.0 / unit)))
 
     grouped, index = [], {}
     for n in sorted(notes, key=lambda x: x["start"]):
-        st = n["start"]
+        st = int(n["start"])
         if st not in index:
             index[st] = len(grouped)
-            grouped.append({"start": st, "dur": n["dur"], "midis": [n["midi"]]})
+            grouped.append({"start": st, "dur": max(1, int(n["dur"])), "midis": [n["midi"]]})
         else:
             g = grouped[index[st]]
             if n["midi"] not in g["midis"]:
                 g["midis"].append(n["midi"])
-            g["dur"] = max(g["dur"], n["dur"])
+            g["dur"] = max(g["dur"], int(n["dur"]))
 
-    out, cur, bar = [], 0, bar_len
-    for g in grouped:
-        if g["start"] > cur:
-            out.append("z" + ("" if g["start"] - cur == 1 else str(g["start"] - cur)))
-            cur = g["start"]
-            while cur >= bar:
-                out.append("|")
-                bar += bar_len
+    # 单声部化：同一时刻只能有一个事件在响，长音遇到后面的起音就截断
+    for i, g in enumerate(grouped):
+        if i + 1 < len(grouped):
+            g["dur"] = max(1, min(g["dur"], grouped[i + 1]["start"] - g["start"]))
+        g["dur"] = min(g["dur"], bar_len * 4)
+
+    def token_of(g):
         if len(g["midis"]) == 1:
-            token = midi_to_abc(g["midis"][0], key_sig)
-        else:
-            token = "[" + "".join(midi_to_abc(m, key_sig) for m in sorted(g["midis"])) + "]"
-        out.append(token + ("" if g["dur"] == 1 else str(g["dur"])))
-        cur += g["dur"]
-        while cur >= bar:
-            out.append("|")
-            bar += bar_len
+            return midi_to_abc(g["midis"][0], key_sig)
+        return "[" + "".join(midi_to_abc(m, key_sig) for m in sorted(g["midis"])) + "]"
 
-    lines, cur_line, bar_count = [], [], 0
-    for tk in out:
-        cur_line.append(tk)
-        if tk == "|":
-            bar_count += 1
-            if bar_count % 2 == 0:
-                lines.append(" ".join(cur_line))
-                cur_line = []
-    if cur_line:
-        lines.append(" ".join(cur_line))
+    def dstr(d):
+        d = int(max(1, d))
+        return "" if d == 1 else str(d)
 
-    header = [
-        "X:1",
-        "T:" + title,
-        "M:4/4",
-        "L:1/16",
-        "Q:1/4=" + str(int(bpm)),
-        "K:" + key_name,
-    ]
-    return "\n".join(header + lines)
+    out, cur_bar, bars_line = [], 0, 0
+    last = None          # (kind, start, end, dur)
+    cursor = 0                       # 曲首不足一小节的留白补休止，保证每个小节都是满格
+
+    def flush_gap(upto):
+        """补休止：跨小节线要切开，否则小节数会错。"""
+        nonlocal cursor, cur_bar, bars_line, last
+        while cursor < upto:
+            while cursor // bar_len > cur_bar:
+                out.append("|")
+                cur_bar += 1
+                bars_line += 1
+                last = ("bar", cursor, cursor, 0)
+                if bars_line >= 4:
+                    out.append("\n")
+                    bars_line = 0
+            bar_end = (cursor // bar_len + 1) * bar_len
+            piece = max(1, min(upto, bar_end) - cursor)
+            if out and not (last and last[0] == "gap" and last[2] == cursor):
+                out.append(" ")
+            out.append("z" + dstr(piece))
+            cursor += piece
+            last = ("gap", cursor - piece, cursor, piece)
+
+    for g in grouped:
+        st, en = g["start"], g["start"] + g["dur"]
+        if st > cursor:
+            flush_gap(st)
+            cursor = st
+        tok = token_of(g)
+        while st < en:
+            while st // bar_len > cur_bar:
+                out.append("|")
+                cur_bar += 1
+                bars_line += 1
+                last = ("bar", st, st, 0)
+                if bars_line >= 4:
+                    out.append("\n")
+                    bars_line = 0
+            bar_end = (st // bar_len + 1) * bar_len
+            piece = max(1, min(en, bar_end) - st)
+            tie = st + piece < en
+            beam = (last is not None and last[0] == "note"
+                    and last[2] == st and last[1] // 4 == st // 4
+                    and last[3] <= 2 and piece <= 2)
+            if out and not beam:
+                out.append(" ")
+            out.append(tok + dstr(piece) + ("-" if tie else ""))
+            last = ("note", st, st + piece, piece)
+            st += piece
+        cursor = max(cursor, en)
+
+    # 末尾补满最后一个小节
+    if grouped:
+        total = cursor
+        flush_gap(((total + bar_len - 1) // bar_len) * bar_len)
+    out.append(" |")          # 前端按 "|" 重新分页，别用 |]，否则最后一段会多出一个裸 ]
+
+    if unit == 8:
+        q = "Q:3/8=" + str(int(round(bpm * 1.5)))
+    else:
+        q = "Q:1/4=" + str(int(round(bpm)))
+    header = ["X:1", "T:" + title, "M:%d/%d" % (beats, unit), "L:1/16", q, "K:" + key_name]
+    return "\n".join(header + ["".join(out)])
 
 
 # ============================================================
@@ -1134,27 +1189,30 @@ def detect_meter(raw, bpm):
         return (4, 4)
     beat = 60.0 / bpm
     cands = [(4, 4), (3, 4), (2, 4), (6, 8)]
-    best, best_score = (4, 4), -1.0
+    best, best_score, best_ph = (4, 4), -1.0, 0
     for beats, unit in cands:
-        acc = [0.0] * beats
-        hit = [0] * beats
-        for r in raw:
-            ph = (r["s"] / beat) % beats
-            k = int(ph)
-            acc[k] += float(r.get("vel", 80))
-            hit[k] += 1
-        if hit[0] < 3:
-            continue
-        first = acc[0] / max(1, hit[0])
-        rest = [acc[i] / max(1, hit[i]) for i in range(1, beats) if hit[i]]
-        if not rest:
-            continue
-        score = first / (sum(rest) / len(rest) + 1e-6)
-        # 6/8 需要"两拍三连"的味道，单看第一拍容易虚高，打个折
-        if beats == 6:
-            score *= 0.92
-        if score > best_score:
-            best, best_score = (beats, unit), score
+        for phase in range(beats):
+            # 相位也要找：以前固定「第一个音就是第 1 拍」，弱起或前奏一进来
+            # 整首小节线就平移一两拍，3/4 会被误判成 4/4。
+            acc = [0.0] * beats
+            hit = [0] * beats
+            for r in raw:
+                k = int((r["s"] / beat - phase) % beats)
+                acc[k] += float(r.get("vel", 80))
+                hit[k] += 1
+            if hit[0] < 3:
+                continue
+            first = acc[0] / max(1, hit[0])
+            rest = [acc[i] / max(1, hit[i]) for i in range(1, beats) if hit[i]]
+            if len(rest) < beats - 1:
+                continue
+            score = first / (sum(rest) / len(rest) + 1e-6)
+            # 6/8 需要"两拍三连"的味道，单看第一拍容易虚高，打个折
+            if beats == 6:
+                score *= 0.92
+            if score > best_score:
+                best, best_score, best_ph = (beats, unit), score, phase
+    LOG.info("拍号投票：%d/%d（重音比 %.2f，相位 %d）", best[0], best[1], best_score, best_ph)
     return best if best_score > 1.06 else (4, 4)
 
 
@@ -1317,7 +1375,6 @@ def transcribe(wav_path: pathlib.Path, title='未命名', engine='auto', separat
         key_name, sig_list = SHARP_KEYS.get(root, ('C', []))
     key_sig = {l: 1 for l in sig_list}
 
-    abc = build_abc(notes, title=title, key_name=key_name, key_sig=key_sig, bpm=bpm)
     total = max(n["start"] + n["dur"] for n in notes)
 
     # 拍号：优先用节拍跟踪数出来的（强拍间隔），推不出来再按重音周期
@@ -1327,6 +1384,10 @@ def transcribe(wav_path: pathlib.Path, title='未命名', engine='auto', separat
         except Exception:
             traceback.print_exc()
             time_sig = (4, 4)
+    time_sig = (int(time_sig[0]), int(time_sig[1]))
+
+    abc = build_abc(notes, title=title, key_name=key_name, key_sig=key_sig, bpm=bpm,
+                    time_sig=time_sig)
 
     _pg("theory", "调性 %s · %d/%d" % (key_name, time_sig[0], time_sig[1]))
 
@@ -1407,7 +1468,7 @@ def download_audio(url: str, outdir: pathlib.Path) -> pathlib.Path:
 def health():
     import importlib.util as _iu
     return {
-        "ok": True, "name": "pickscore", "version": "0.5.2",
+        "ok": True, "name": "pickscore", "version": "0.5.3",
         "engines": ["auto", "piano", "basic"],
         "modes": ["fast", "refine"],
         "separators": {

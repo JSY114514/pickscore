@@ -33,6 +33,7 @@ GAP = 4.5
 CHORD_GAP = 26.0
 ROW_GAP = 64.0
 PAD = 9.0
+BAR_GAP = 7.0        # 小节线前的呼吸位：专业制谱不会让数字贴着竖线
 
 
 def _tonic(key_name: str) -> int:
@@ -184,8 +185,8 @@ def _layout(notes, units_per_bar, tonic, rest=True):
 
 def _bar_min_w(items):
     if not items:
-        return DIGIT_W + 2 * PAD
-    w = 2 * PAD
+        return DIGIT_W + 2 * PAD + BAR_GAP
+    w = 2 * PAD + BAR_GAP
     for it in items:
         w += it.w
     return w + GAP * max(0, len(items) - 1)
@@ -238,7 +239,7 @@ def _place_bar(items, bar_x, bar_w, bar_start, upb, beat=4, beat_gap=0.62):
 
     简谱讲究"按拍分组"，一拍四个十六分如果不分组，整小节就是一串等距的点，
     眼睛没法分拍。这里把每跨一拍当作多算 beat_gap 格宽度，拍内自然收紧、拍间自然分开。"""
-    inner = max(1.0, bar_w - 2 * PAD)
+    inner = max(1.0, bar_w - 2 * PAD - BAR_GAP)
     beats = max(1, int(round(upb / float(beat))))
     extra = beat_gap * (beats - 1)
     for it in items:
@@ -255,14 +256,14 @@ def _place_bar(items, bar_x, bar_w, bar_start, upb, beat=4, beat_gap=0.62):
     # 万一压到了右边的小节线：先按比例回压，再不行才整块左移，
     # 左移不许越过本小节左边界，否则会压到上一小节的数字上。
     last = items[-1]
-    over = (last.x + last.w) - (bar_x + bar_w - PAD)
+    over = (last.x + last.w) - (bar_x + bar_w - PAD - BAR_GAP)
     if over > 0:
         span = (items[-1].x - items[0].x) or 1.0
         squeeze = min(0.22, over / span)
         for it in items:
             it.x -= (it.x - items[0].x) * squeeze
         last = items[-1]
-        over = (last.x + last.w) - (bar_x + bar_w - PAD)
+        over = (last.x + last.w) - (bar_x + bar_w - PAD - BAR_GAP)
         if over > 0:
             for it in items:
                 it.x -= over
@@ -270,6 +271,37 @@ def _place_bar(items, bar_x, bar_w, bar_start, upb, beat=4, beat_gap=0.62):
                 for it in items:
                     it.x = max(bar_x + 2, it.x)
     return items
+
+
+def _sections(mR, mL, min_gap=6, min_bars=8):
+    """按织体密度切段落：密度（每小节 item 数）持续变化的地方下双小节线。
+
+    不做「反复记号」——那要求同一段乐谱逐音重复，转录出来的复段几乎不会
+    精确相同（132 小节里 125 个都不同），硬标就会误标、还得多删一遍音。
+    段落线是安全的：它只标结构，不改任何音。
+    """
+    n = max(len(mR), len(mL))
+    if n < min_bars:
+        return []
+    dens = []
+    for i in range(n):
+        c = len(mR[i]) if i < len(mR) else 0
+        c += len(mL[i]) if i < len(mL) else 0
+        dens.append(c)
+    sm = []
+    for i in range(n):
+        a = dens[max(0, i - 3):i + 1]
+        sm.append(sum(a) / float(len(a)))
+    cuts = []
+    for i in range(4, n - 4):
+        left = sum(sm[i - 4:i]) / 4.0
+        right = sum(sm[i:i + 4]) / 4.0
+        if left < 0.6 and right < 0.6:
+            continue
+        ratio = (right + 0.5) / (left + 0.5)
+        if (ratio > 1.45 or ratio < 0.69) and (not cuts or i - cuts[-1] >= min_gap):
+            cuts.append(i)
+    return cuts
 
 
 def _beam_groups(items):
@@ -412,6 +444,12 @@ def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
                           _bar_min_w(mL[i]) if i < len(mL) else 0.0))
     lines = _pack_lines(min_ws, avail)
 
+    # 段落：织体密度突变处下双小节线，段首标 A/B/C
+    sec_start = set(x for x in _sections(mR, mL) if x > 0)
+    sec_letter = {}
+    for k, x in enumerate(sorted(sec_start)):
+        sec_letter[x] = chr(ord("A") + k) if k < 26 else str(k + 1)
+
     # 每行的横向放大：内容少就摊开，内容多就贴着最小宽度走
     bar_geo = {}      # bar -> (x, w)
     for a, b in lines:
@@ -498,6 +536,10 @@ def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
                     bar_start = mi * upb
                     _place_bar(items, bar_x, bar_w, bar_start, upb)
                     last_bar = mi == len(ms) - 1
+                    if mi in sec_start and (ms is mR or not two_staff):
+                        buf.append(f'<text x="{bar_x:.1f}" y="{yy-38:.1f}" font-size="13" '
+                                   f'font-weight="700" fill="{accent}" opacity=".9">'
+                                   f'{sec_letter.get(mi, "")}</text>')
 
                     # 三连音：组内三个音等距排开，上方标一个小 3
                     trips = {}
@@ -585,6 +627,10 @@ def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
                                    f'stroke="{ink}" stroke-width="1.1"/>')
                         buf.append(f'<line x1="{bx-1:.1f}" y1="{h0:.1f}" x2="{bx-1:.1f}" y2="{h1:.1f}" '
                                    f'stroke="{ink}" stroke-width="3.2"/>')
+                    elif (mi + 1) in sec_start:
+                        for dx in (0.0, 5.0):
+                            buf.append(f'<line x1="{bx-dx:.1f}" y1="{h0:.1f}" x2="{bx-dx:.1f}" '
+                                       f'y2="{h1:.1f}" stroke="{ink}" stroke-width="1.2"/>')
                     else:
                         buf.append(f'<line x1="{bx:.1f}" y1="{h0:.1f}" x2="{bx:.1f}" y2="{h1:.1f}" '
                                    f'stroke="{ink}" stroke-width="1.1" opacity=".85"/>')
