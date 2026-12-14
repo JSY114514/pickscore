@@ -1,4 +1,4 @@
-<!DOCTYPE html>
+﻿<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
@@ -309,7 +309,7 @@ input[type=text]::placeholder{color:var(--faint)}
 <header class="nav">
   <div class="wrap nav-in">
     <div class="brand"><span class="dot"></span>拾谱 <em>PICKSCORE</em></div>
-    <div class="nav-links"><span>把声音变成谱子</span><span id="verTag">v0.4.0</span></div>
+    <div class="nav-links"><span>把声音变成谱子</span><span id="verTag">v0.4.1</span></div>
   </div>
 </header>
 
@@ -471,6 +471,7 @@ input[type=text]::placeholder{color:var(--faint)}
       </div>
       <div class="tools">
         <button class="btn" id="btnPlay">▶ 试听</button>
+        <button class="btn" id="btnPrint">打印 / 存 PDF</button>
         <button class="btn" id="btnSvg">下载图片 SVG</button>
         <button class="btn" id="btnXml">下载 MusicXML</button>
         <button class="btn" id="btnAbc">下载 ABC</button>
@@ -516,14 +517,14 @@ input[type=text]::placeholder{color:var(--faint)}
   </section>
 
   <div class="wrap foot">
-    <span>拾谱 PICKSCORE · v0.4.0</span>
+    <span>拾谱 PICKSCORE · v0.4.1</span>
     <span>Transkun 转录 · 自研简谱渲染 · 双手大谱表与踏板</span>
   </div>
 </main>
 
 <script>
 /* =====================================================================
-   拾谱 v0.4.0 —— 单文件前端原型（六线以下为后端能力）
+   拾谱 v0.4.1 —— 单文件前端原型（六线以下为后端能力）
    模块：0 工具 / 1 载入 abcjs / 2 MIDI 解析 / 3 音频识别
         / 4 音符→ABC / 5 渲染 / 6 导出 / 7 试听 / 8 界面
    ===================================================================== */
@@ -1059,6 +1060,43 @@ function vlq(v){
   return bytes;
 }
 
+function printJianpu(){
+  if (!state.notes || !state.notes.length){
+    alert('还没有音符可以排版，先传一段音频或 MIDI。');
+    return;
+  }
+  if (!BACKEND_OK){
+    alert('打印用的是本地后端的专业排版，先把 server\\启动.bat 打开。');
+    return;
+  }
+  var btn = document.getElementById('btnPrint');
+  var old = btn.textContent;
+  btn.disabled = true; btn.textContent = '排版中…';
+  fetch(API_BASE + '/api/jianpu-print', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      notes: state.notes,
+      bpm: state.bpm || 100,
+      keyName: state.keyName || 'C',
+      timeSig: state.timeSig || { beats: 4, unit: 4 },
+      title: state.title || '曲谱'
+    })
+  }).then(function(r){
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    return r.text();
+  }).then(function(html){
+    var url = URL.createObjectURL(new Blob([html], { type: 'text/html' }));
+    var w = window.open(url, '_blank');
+    setTimeout(function(){ URL.revokeObjectURL(url) }, 60000);
+    if (!w) alert('浏览器拦了新窗口，允许弹窗后再点一次。');
+  }).catch(function(e){
+    alert('排版失败：' + (e.message || e));
+  }).then(function(){
+    btn.disabled = false; btn.textContent = old;
+  });
+}
+
 function exportMidi(){
   if (!state.notes.length) return;
   var ppq = 480, upq = ppq / 4;   // 一个十六分音符的 tick
@@ -1214,7 +1252,7 @@ function probeBackend(){
     .then(function(j){
       BACKEND_OK = !!(j && j.ok);
       var t = document.getElementById('verTag');
-      if (t) t.textContent = BACKEND_OK ? ('v' + (j.version || '0.4.0') + ' · 本地后端') : '静态模式';
+      if (t) t.textContent = BACKEND_OK ? ('v' + (j.version || '0.4.1') + ' · 本地后端') : '静态模式';
       return BACKEND_OK;
     })
     .catch(function(){ BACKEND_OK = false; return false });
@@ -1230,6 +1268,7 @@ function applyBackendResult(data, title){
   state.keyName = data.keyName || 'C';
   state.duration = data.totalUnits || 0;
   state.musicxml = data.musicxml || null;
+  state.timeSig = data.timeSig || { beats: 4, unit: 4 };
   state.jianpuSvg = data.jianpuSvg || null;      // 后端排好的专业简谱
 
   document.getElementById('resTitle').textContent = state.title;
@@ -1400,6 +1439,8 @@ function initUI(){
   // 工具栏
   document.getElementById('btnPlay').addEventListener('click', playNoteSequence);
   document.getElementById('btnSvg').addEventListener('click', exportSvg);
+  var bp = document.getElementById('btnPrint');
+  if (bp) bp.addEventListener('click', printJianpu);
   document.getElementById('btnMidi').addEventListener('click', exportMidi);
   document.getElementById('btnXml').addEventListener('click', function(){
     if (!state.musicxml){

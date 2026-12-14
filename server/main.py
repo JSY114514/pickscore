@@ -13,7 +13,7 @@ import contextlib, ipaddress, socket, re
 from urllib.parse import urlparse
 
 from fastapi import FastAPI, UploadFile, File, HTTPException
-from fastapi.responses import RedirectResponse, JSONResponse
+from fastapi.responses import RedirectResponse, JSONResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
@@ -1212,7 +1212,7 @@ def download_audio(url: str, outdir: pathlib.Path) -> pathlib.Path:
 def health():
     import importlib.util as _iu
     return {
-        "ok": True, "name": "pickscore", "version": "0.4.0",
+        "ok": True, "name": "pickscore", "version": "0.4.1",
         "engines": ["auto", "piano", "basic"],
         "separators": {
             "vocals": _iu.find_spec("audio_separator") is not None,
@@ -1221,10 +1221,62 @@ def health():
         "pianoReady": _PIANO["model"] is not None,
         "beatTracker": (importlib.util.find_spec("beat_this") is not None),
         "quantizer": "beat" if CFG.get("use_beat_tracker", True) else "ioi",
+        "jianpuPrint": True,
         "maxSeconds": MAX_SECONDS,
         "settings": {k: CFG[k] for k in ("max_seconds", "separator", "time_signature",
                                           "jianpu_width", "demucs_model")},
     }
+
+
+class PrintIn(BaseModel):
+    notes: list = []
+    bpm: float = 100
+    keyName: str = "C"
+    timeSig: dict = {"beats": 4, "unit": 4}
+    title: str = "曲谱"
+    width: int = 0
+
+
+@app.post("/api/jianpu-print")
+async def api_jianpu_print(body: PrintIn):
+    """把已经排好的音符重新排成 A4 分页简谱 HTML（浏览器 Ctrl+P 就能存 PDF）。
+    只做排版、不碰音频，所以很快，也不用排队。"""
+    try:
+        import jianpu as JI
+        width = int(body.width or CFG.get("jianpu_width", 1120))
+        ts = (int(body.timeSig.get("beats", 4)), int(body.timeSig.get("unit", 4)))
+        # 190mm 版心 ÷ 1120px → 277mm 版心高 ≈ 1630px
+        page_h = int(round(1630 * (1120.0 / width)))
+        notes = [{k: n[k] for k in ("start", "dur", "midi") if k in n} |
+                 {"vel": n.get("vel", 80)} for n in body.notes]
+        pages = JI.render_jianpu(notes, bpm=float(body.bpm), key_name=body.keyName,
+                                 time_sig=ts, width=width, title=body.title[:60],
+                                 page_height=page_h)
+        if isinstance(pages, str):
+            pages = [pages]
+        blocks = "\n".join(f'<div class="page">{p}</div>' for p in pages)
+        html = f"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<title>{body.title[:60]} · 简谱</title>
+<style>
+@page {{ size: A4 portrait; margin: 10mm; }}
+html,body {{ margin:0; padding:0; background:#fff; }}
+.page {{ width:190mm; margin:0 auto; page-break-after:always; break-after:page; }}
+.page:last-child {{ page-break-after:auto; break-after:auto; }}
+.page svg {{ width:100%; height:auto; display:block; }}
+@media screen {{
+  body {{ background:#eef1f6; padding:14px 0; }}
+  .page {{ background:#fff; box-shadow:0 2px 14px rgba(20,30,60,.14); margin-bottom:16px; }}
+}}
+</style></head><body>
+{blocks}
+<script>window.addEventListener('load',function(){{ setTimeout(function(){{ window.print(); }}, 350); }});</script>
+</body></html>"""
+        return HTMLResponse(html)
+    except HTTPException:
+        raise
+    except Exception as e:
+        traceback.print_exc()
+        raise HTTPException(status_code=500, detail=str(e))
 
 
 @app.post("/api/transcribe")

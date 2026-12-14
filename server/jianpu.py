@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """简谱渲染器：把量化后的音符排成一张能看的简谱（SVG）。
 
 按简谱的记谱规则来，不是"数字加横线"的草稿：
@@ -299,8 +299,9 @@ def _draw_item(it, y, ink, draw_under=True):
 
 
 def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
-                  title="", two_staff=True, split=58, theme=None):
-    """notes: [{'start':16分单位,'dur':16分单位,'midi':int,'vel':int}] → SVG 字符串。"""
+                  title="", two_staff=True, split=58, theme=None, page_height=0):
+    """notes: [{'start':16分单位,'dur':16分单位,'midi':int,'vel':int}] → SVG 字符串。
+    page_height > 0 时按该高度分页，返回 SVG 字符串列表（每页一张，A4 打印用）。"""
     theme = theme or {}
     ink = theme.get("ink", "#1A1D23")
     faint = theme.get("faint", "#A5A9B3")
@@ -369,115 +370,152 @@ def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
     line_h = [t + g + bot + 40 for (t, g, bot) in geo]
     total_h = header_h + sum(line_h) + 36
 
-    out = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{total_h:.0f}" '
-           f'viewBox="0 0 {width} {total_h:.0f}" font-family="Georgia,\'Times New Roman\',serif">',
-           f'<rect width="{width}" height="{total_h:.0f}" fill="{paper}"/>']
-    if title:
-        out.append(f'<text x="{ml}" y="38" font-size="20" font-weight="600" fill="{ink}">{_esc(title)}</text>')
-
     letters = "C C# D D# E E F F# G G# A A# B".split()
     sig = f'1={letters[tonic % 12]}　{beats}/{unit}　速度 {int(round(bpm))}'
-    out.append(f'<text x="{ml}" y="{header_h-22}" font-size="13.5" fill="{faint}">{_esc(sig)}</text>')
+    cont_top = 48                          # 续页顶部留白
 
-    y = header_h
-    for li, (a, b) in enumerate(lines):
-        top, gap, bot = geo[li]
-        yr = y + top
-        yl = yr + gap
-        if two_staff:
-            y0, y1 = yr - 30, yl + 26
-            mid = (y0 + y1) / 2
-            k = min(26, (y1 - y0) / 4)
-            out.append(
-                f'<path d="M{ml-9} {y0} C{ml-21} {y0+k*0.6}, {ml-23} {mid-k*0.5}, {ml-12} {mid} '
-                f'C{ml-23} {mid+k*0.5}, {ml-21} {y1-k*0.6}, {ml-9} {y1}" '
-                f'fill="none" stroke="{ink}" stroke-width="1.6"/>')
+    # ---- 分页：按行高累加，装不下就换页 ----
+    if page_height and page_height > 0:
+        pages, cur, acc = [], [], header_h
+        for li, h in enumerate(line_h):
+            if cur and acc + h > page_height - 26:
+                pages.append(cur)
+                cur, acc = [], cont_top
+            cur.append(li)
+            acc += h
+        if cur:
+            pages.append(cur)
+    else:
+        pages = [list(range(len(lines)))]
 
-        out.append(f'<text x="{ml-26}" y="{yr-40}" font-size="10.5" fill="{faint}" text-anchor="end">{a+1}</text>')
+    def emit(idxs, is_first):
+        """把若干行画进一张页里，返回元素列表。"""
+        buf = []
+        y = header_h if is_first else cont_top
+        if is_first and title:
+            buf.append(f'<text x="{ml}" y="38" font-size="20" font-weight="600" fill="{ink}">{_esc(title)}</text>')
+        if is_first:
+            buf.append(f'<text x="{ml}" y="{header_h-22}" font-size="13.5" fill="{faint}">{_esc(sig)}</text>')
+        else:
+            buf.append(f'<text x="{ml}" y="24" font-size="12.5" fill="{faint}">{_esc(title or "")}（续）</text>')
+        for li in idxs:
+            a, b = lines[li]
+            top, gap, bot = geo[li]
+            yr = y + top
+            yl = yr + gap
+            if two_staff:
+                y0, y1 = yr - 30, yl + 26
+                mid = (y0 + y1) / 2
+                k = min(26, (y1 - y0) / 4)
+                buf.append(
+                    f'<path d="M{ml-9} {y0} C{ml-21} {y0+k*0.6}, {ml-23} {mid-k*0.5}, {ml-12} {mid} '
+                    f'C{ml-23} {mid+k*0.5}, {ml-21} {y1-k*0.6}, {ml-9} {y1}" '
+                    f'fill="none" stroke="{ink}" stroke-width="1.6"/>')
 
-        for ms, yy in ((mR, yr), (mL, yl)):
-            if not two_staff and ms is mL:
-                continue
-            carry = {}
-            dyn_state = ""
-            for mi in range(a, min(b, len(ms))):
-                items = ms[mi]
-                if not items:
+            buf.append(f'<text x="{ml-26}" y="{yr-40}" font-size="10.5" fill="{faint}" text-anchor="end">{a+1}</text>')
+
+            for ms, yy in ((mR, yr), (mL, yl)):
+                if not two_staff and ms is mL:
                     continue
-                bar_x, bar_w = bar_geo[mi]
-                bar_start = mi * upb
-                _place_bar(items, bar_x, bar_w, bar_start, upb)
-                last_bar = mi == len(ms) - 1
-
-                d_now = _dyn_of(items)
-                if d_now and d_now != dyn_state:
-                    it0 = next((z for z in items if not z.rest), None)
-                    if it0 is not None:
-                        out.append(f'<text x="{it0.x:.1f}" y="{_dyn_y(it0, yy):.1f}" font-size="14.5" '
-                                   f'font-style="italic" font-weight="600" fill="{accent}" '
-                                   f'opacity=".92">{d_now}</text>')
-                    dyn_state = d_now
-
-                # 跨小节延音：上一小节末尾 → 本小节首音
-                first = items[0]
-                for m in first.tie_from:
-                    if m in carry and m in first.midi:
-                        x1, y1 = carry[m]
-                        a2 = first.midi.index(m)
-                        x2 = first.x + DIGIT_W / 2
-                        y2 = yy - a2 * CHORD_GAP - 22
-                        out.append(f'<path d="M{x1:.1f} {y1:.1f} C{x1+10:.1f} {y1-9:.1f}, '
-                                   f'{x2-10:.1f} {y2-9:.1f}, {x2:.1f} {y2:.1f}" fill="none" '
-                                   f'stroke="{accent}" stroke-width="1.2" opacity=".85"/>')
-
-                beams = {id(g[0]): g for g in _beam_groups(items)}
-                inbeam = {id(it) for g in beams.values() for it in g}
-                for it in items:
-                    out.extend(_draw_item(it, yy, ink, draw_under=id(it) not in inbeam))
-                for g in beams.values():
-                    x1, x2 = g[0].x, g[-1].x + DIGIT_W
-                    level = min(it.under for it in g)
-                    for l in range(level):
-                        yy2 = yy + 8 + l * 4.6
-                        out.append(f'<line x1="{x1:.1f}" y1="{yy2:.1f}" x2="{x2:.1f}" y2="{yy2:.1f}" '
-                                   f'stroke="{ink}" stroke-width="1.4"/>')
-
-                # 小节内相邻同音的延音弧
-                for i1 in range(1, len(items)):
-                    pv, cu = items[i1 - 1], items[i1]
-                    if pv.rest or cu.rest or pv.end != cu.start:
-                        continue
-                    for m in set(pv.midi) & set(cu.midi):
-                        a1 = pv.midi.index(m)
-                        a2 = cu.midi.index(m)
-                        x1 = pv.x + DIGIT_W / 2
-                        x2 = cu.x + DIGIT_W / 2
-                        y1 = yy - a1 * CHORD_GAP - 22
-                        y2 = yy - a2 * CHORD_GAP - 22
-                        out.append(f'<path d="M{x1:.1f} {y1:.1f} C{x1+7:.1f} {y1-8:.1f}, '
-                                   f'{x2-7:.1f} {y2-8:.1f}, {x2:.1f} {y2:.1f}" fill="none" '
-                                   f'stroke="{accent}" stroke-width="1.1" opacity=".8"/>')
-
                 carry = {}
-                last = items[-1]
-                if not last.rest:
-                    for m in last.tie_to:
-                        if m in last.midi:
-                            a1 = last.midi.index(m)
-                            carry[m] = (last.x + DIGIT_W - 2, yy - a1 * CHORD_GAP - 22)
+                dyn_state = ""
+                for mi in range(a, min(b, len(ms))):
+                    items = ms[mi]
+                    if not items:
+                        continue
+                    bar_x, bar_w = bar_geo[mi]
+                    bar_start = mi * upb
+                    _place_bar(items, bar_x, bar_w, bar_start, upb)
+                    last_bar = mi == len(ms) - 1
 
-                # 小节线
-                bx = bar_x + bar_w
-                h0, h1 = yy - 30, yy + 20
-                if last_bar:
-                    out.append(f'<line x1="{bx-6:.1f}" y1="{h0:.1f}" x2="{bx-6:.1f}" y2="{h1:.1f}" '
-                               f'stroke="{ink}" stroke-width="1.1"/>')
-                    out.append(f'<line x1="{bx-1:.1f}" y1="{h0:.1f}" x2="{bx-1:.1f}" y2="{h1:.1f}" '
-                               f'stroke="{ink}" stroke-width="3.2"/>')
-                else:
-                    out.append(f'<line x1="{bx:.1f}" y1="{h0:.1f}" x2="{bx:.1f}" y2="{h1:.1f}" '
-                               f'stroke="{ink}" stroke-width="1.1" opacity=".85"/>')
-        y += line_h[li]
+                    d_now = _dyn_of(items)
+                    if d_now and d_now != dyn_state:
+                        it0 = next((z for z in items if not z.rest), None)
+                        if it0 is not None:
+                            buf.append(f'<text x="{it0.x:.1f}" y="{_dyn_y(it0, yy):.1f}" font-size="14.5" '
+                                       f'font-style="italic" font-weight="600" fill="{accent}" '
+                                       f'opacity=".92">{d_now}</text>')
+                        dyn_state = d_now
 
-    out.append('</svg>')
-    return "\n".join(out)
+                    # 跨小节延音：上一小节末尾 → 本小节首音
+                    first = items[0]
+                    for m in first.tie_from:
+                        if m in carry and m in first.midi:
+                            x1, y1 = carry[m]
+                            a2 = first.midi.index(m)
+                            x2 = first.x + DIGIT_W / 2
+                            y2 = yy - a2 * CHORD_GAP - 22
+                            buf.append(f'<path d="M{x1:.1f} {y1:.1f} C{x1+10:.1f} {y1-9:.1f}, '
+                                       f'{x2-10:.1f} {y2-9:.1f}, {x2:.1f} {y2:.1f}" fill="none" '
+                                       f'stroke="{accent}" stroke-width="1.2" opacity=".85"/>')
+
+                    beams = {id(g[0]): g for g in _beam_groups(items)}
+                    inbeam = {id(it) for g in beams.values() for it in g}
+                    for it in items:
+                        buf.extend(_draw_item(it, yy, ink, draw_under=id(it) not in inbeam))
+                    for g in beams.values():
+                        x1, x2 = g[0].x, g[-1].x + DIGIT_W
+                        level = min(it.under for it in g)
+                        for l in range(level):
+                            yy2 = yy + 8 + l * 4.6
+                            buf.append(f'<line x1="{x1:.1f}" y1="{yy2:.1f}" x2="{x2:.1f}" y2="{yy2:.1f}" '
+                                       f'stroke="{ink}" stroke-width="1.4"/>')
+
+                    # 小节内相邻同音的延音弧
+                    for i1 in range(1, len(items)):
+                        pv, cu = items[i1 - 1], items[i1]
+                        if pv.rest or cu.rest or pv.end != cu.start:
+                            continue
+                        for m in set(pv.midi) & set(cu.midi):
+                            a1 = pv.midi.index(m)
+                            a2 = cu.midi.index(m)
+                            x1 = pv.x + DIGIT_W / 2
+                            x2 = cu.x + DIGIT_W / 2
+                            y1 = yy - a1 * CHORD_GAP - 22
+                            y2 = yy - a2 * CHORD_GAP - 22
+                            buf.append(f'<path d="M{x1:.1f} {y1:.1f} C{x1+7:.1f} {y1-8:.1f}, '
+                                       f'{x2-7:.1f} {y2-8:.1f}, {x2:.1f} {y2:.1f}" fill="none" '
+                                       f'stroke="{accent}" stroke-width="1.1" opacity=".8"/>')
+
+                    carry = {}
+                    last = items[-1]
+                    if not last.rest:
+                        for m in last.tie_to:
+                            if m in last.midi:
+                                a1 = last.midi.index(m)
+                                carry[m] = (last.x + DIGIT_W - 2, yy - a1 * CHORD_GAP - 22)
+
+                    # 小节线
+                    bx = bar_x + bar_w
+                    h0, h1 = yy - 30, yy + 20
+                    if last_bar:
+                        buf.append(f'<line x1="{bx-6:.1f}" y1="{h0:.1f}" x2="{bx-6:.1f}" y2="{h1:.1f}" '
+                                   f'stroke="{ink}" stroke-width="1.1"/>')
+                        buf.append(f'<line x1="{bx-1:.1f}" y1="{h0:.1f}" x2="{bx-1:.1f}" y2="{h1:.1f}" '
+                                   f'stroke="{ink}" stroke-width="3.2"/>')
+                    else:
+                        buf.append(f'<line x1="{bx:.1f}" y1="{h0:.1f}" x2="{bx:.1f}" y2="{h1:.1f}" '
+                                   f'stroke="{ink}" stroke-width="1.1" opacity=".85"/>')
+            y += line_h[li]
+        return buf
+
+    # ---- 组装每页 SVG ----
+    def wrap(buf, h):
+        head = (f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{h:.0f}" '
+                f'viewBox="0 0 {width} {h:.0f}" font-family="Georgia,\'Times New Roman\',serif">'
+                f'<rect width="{width}" height="{h:.0f}" fill="{paper}"/>')
+        return head + "\n".join(buf) + '</svg>'
+
+    if not (page_height and page_height > 0):
+        elements = emit(list(range(len(lines))), True)
+        body_h = cont_top + sum(line_h) if not lines else header_h + sum(line_h) + 36
+        return wrap(elements, max(body_h, total_h))
+
+    svgs = []
+    n = len(pages)
+    for pi, idxs in enumerate(pages):
+        buf = emit(idxs, pi == 0)
+        buf.append(f'<text x="{width - ml:.1f}" y="{page_height - 14:.1f}" font-size="10.5" '
+                   f'fill="{faint}" text-anchor="end">{pi + 1} / {n}</text>')
+        svgs.append(wrap(buf, page_height))
+    return svgs

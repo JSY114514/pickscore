@@ -1,4 +1,4 @@
-# 拾谱 PICKSCORE 后端 v0.4.0
+﻿# 拾谱 PICKSCORE 后端 v0.4.1
 
 声音 → 五线谱（MusicXML / ABC / MIDI）+ 专业简谱（SVG）。本地跑，不上传云端。
 
@@ -106,6 +106,16 @@ cd /d D:\拾谱\server
 
 整曲实测：1120 × 28858 画布、9553 个文本元素、**越界 0**、同行间距过窄 1 处（两个休止符 8.1 px，可接受）。
 
+### 6.1 A4 分页（v0.4.1）
+
+`render_jianpu(..., page_height=0)`：传 0 出单张长图（前端内联显示用），传正数返回 **SVG 列表**，每个元素一页。
+
+- 分页判据 `acc + 行高 > page_height - 26`，不切断行。
+- 续页顶部留 48 px（`cont_top`）并标「标题（续）」；末页右下角落页码 `i / n`。
+- A4 竖版换算：版心 190 mm 宽 → 画布 1120 px；277 mm 高 → `page_height ≈ 1630`。
+
+整曲实测：**20 页、逐页 0 越界**（y ≤ 1644、x ≤ 1120），接口响应 1.82 MB / 0.28 秒。
+
 已知取舍：不含歌词、反复/跳房子、圆滑线；需要这些走 MusicXML 那条路。
 
 ## 七、五线谱（MusicXML）
@@ -118,9 +128,10 @@ cd /d D:\拾谱\server
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/api/health` | 版本、引擎、分离、`beatTracker`、`quantizer`、`maxSeconds` |
+| GET | `/api/health` | 版本、引擎、分离、`beatTracker`、`quantizer`、`jianpuPrint`、`maxSeconds` |
 | POST | `/api/transcribe` | multipart：`file`、`engine`、`separate`；超上限 413，忙 409 |
 | POST | `/api/from-url` | JSON：`url`、`engine`、`separate`；只收 http/https，内网地址拦 |
+| POST | `/api/jianpu-print` | JSON：`notes`、`bpm`、`keyName`、`timeSig{beats,unit}`、`title`、`width` → A4 分页简谱 HTML（自动弹打印） |
 | GET | `/` | 跳到 `pickscore.html`（同端口静态托管） |
 
 安全相关（v0.4 加固）：上传按 1 MB 分块计数、超 `max_upload_mb` 直接 413；文件名只取字母数字后缀；链接下载限 scheme、限大小、`--no-exec --restrict-filenames --socket-timeout`；解析到内网/回环地址直接拒；同一时刻只跑一个重任务；启动清理超期 tmp。
@@ -184,6 +195,7 @@ cd /d D:\拾谱\server
 
 ## 十二、版本记录
 
+- **v0.4.1**：A4 分页排版（`render_jianpu(page_height=…)`，整曲 20 页、逐页 0 越界）；新增 `POST /api/jianpu-print` 与前端「打印 / 存 PDF」按钮；health 增 `jianpuPrint`。
 - **v0.4.0**：`beat_this` 拍点跟踪 + 拍网格量化（局部相位）；评测台 `bench_fast.py`；简谱整文件重写（休止符/跨小节延音/力度/密度-比例排版/记号避让）；MusicXML 加力度与拍号自适应踏板；接口加固（上传限额、SSRF 拦截、单任务锁、tmp 清理、CORS）；整曲 F1 0.9875、格位误差 8.1 ms。
 - **v0.3.0**：取消时长上限；`config.py` 参数集中 + 日志轮转；专业简谱；demucs 6-stem 分离；拍号自动推导。
 - **v0.2.3**：双手大谱表 + 踏板配对；人声分离跑通。

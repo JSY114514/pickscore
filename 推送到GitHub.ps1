@@ -37,8 +37,19 @@ $H = @{
 }
 function PostJson($uri, $obj) {
     $body = $obj | ConvertTo-Json -Depth 8 -Compress
-    Invoke-RestMethod -Method Post -Uri $uri -Headers $H -Body ([Text.Encoding]::UTF8.GetBytes($body)) `
-        -ContentType "application/json; charset=utf-8" -TimeoutSec 120
+    $bytes = [Text.Encoding]::UTF8.GetBytes($body)
+    $last = $null
+    for ($try = 1; $try -le 8; $try++) {
+        try {
+            return Invoke-RestMethod -Method Post -Uri $uri -Headers $H -Body $bytes `
+                -ContentType "application/json; charset=utf-8" -TimeoutSec 180
+        } catch {
+            $last = $_
+            Write-Host ("  第 $try 次失败（" + ($bytes.Length/1KB).ToString("0.0") + " KB）：" + $_.Exception.Message) -ForegroundColor Yellow
+            Start-Sleep -Seconds (2 * $try)
+        }
+    }
+    throw "POST $uri 连续 8 次失败：$($last.Exception.Message)"
 }
 
 # ---------- 2. 本地要管的文件 ----------
