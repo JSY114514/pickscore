@@ -53,7 +53,7 @@ function PostJson($uri, $obj) {
 }
 
 # ---------- 2. 本地要管的文件 ----------
-$skipDirs = @('.venv', 'tmp', 'logs', 'models', 'bin', '_debug', '曲谱', '__pycache__')
+$skipDirs = @('.venv', 'tmp', 'logs', 'models', 'bin', '_debug', '曲谱', '__pycache__', 'cache', '_ref', 'maestro')
 $local = @{}
 Get-ChildItem -LiteralPath $root -Recurse -File | ForEach-Object {
     $rel   = $_.FullName.Substring($root.Length).TrimStart('\') -replace '\\', '/'
@@ -63,7 +63,7 @@ Get-ChildItem -LiteralPath $root -Recurse -File | ForEach-Object {
         foreach ($d in $parts[0..($parts.Count - 2)]) { if ($skipDirs -contains $d) { $inSkip = $true } }
     }
     if ($inSkip) { return }
-    if ($_.Name -in @('.gh_token', 'tmp_jianpu.html', 'full_jianpu_preview.html', 'Thumbs.db', 'desktop.ini')) { return }
+    if ($_.Name -in @('.gh_token', 'tmp_jianpu.html', 'full_jianpu_preview.html', 'Thumbs.db', 'desktop.ini', 'settings.json')) { return }
     if ($_.Extension -in @('.pyc', '.onnx', '.pth', '.pt', '.log', '.err')) { return }
     $local[$rel] = $_.FullName
 }

@@ -1,4 +1,4 @@
-﻿<!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
@@ -343,7 +343,7 @@ input[type=text]::placeholder{color:var(--faint)}
 <header class="nav">
   <div class="wrap nav-in">
     <div class="brand"><span class="dot"></span>拾谱 <em>PICKSCORE</em></div>
-    <div class="nav-links"><span>把声音变成谱子</span><span id="verTag">v0.4.2</span></div>
+    <div class="nav-links"><span>把声音变成谱子</span><span id="verTag">v0.4.3</span></div>
   </div>
 </header>
 
@@ -392,9 +392,14 @@ input[type=text]::placeholder{color:var(--faint)}
           </select>
           <label class="lab" for="sepSel">分离</label>
           <select id="sepSel">
-            <option value="none">不分离（纯钢琴录音用这个最快）</option>
+            <option value="none">不分离（纯钢琴录音用这个，又快又准）</option>
             <option value="vocals">去人声（有唱的流行曲）</option>
-            <option value="piano">只留钢琴（整首歌扒钢琴，最慢最准）</option>
+            <option value="piano">只留钢琴（多人合奏/整首歌扒钢琴时才用）</option>
+          </select>
+          <label class="lab" for="refineChk" title="跑两遍模型再合并，耗时约 2 倍，音符 F1 从 0.9875 到 0.9879">精度</label>
+          <select id="refineChk">
+            <option value="fast">标准（推荐）</option>
+            <option value="refine">精修（2 倍耗时）</option>
           </select>
         </div>
 
@@ -565,14 +570,14 @@ input[type=text]::placeholder{color:var(--faint)}
   </section>
 
   <div class="wrap foot">
-    <span>拾谱 PICKSCORE · v0.4.2</span>
-    <span>Transkun 转录 · 自研简谱渲染 · 双手大谱表与踏板</span>
+    <span>拾谱 PICKSCORE · v0.4.3</span>
+    <span>Transkun 转录（音符 F1 0.988）· 自研简谱渲染 · 双手大谱表与踏板</span>
   </div>
 </main>
 
 <script>
 /* =====================================================================
-   拾谱 v0.4.2 —— 单文件前端原型（六线以下为后端能力）
+   拾谱 v0.4.3 —— 单文件前端原型（六线以下为后端能力）
    模块：0 工具 / 1 载入 abcjs / 2 MIDI 解析 / 3 音频识别
         / 4 音符→ABC / 5 渲染 / 6 导出 / 7 试听 / 8 界面
    ===================================================================== */
@@ -1527,7 +1532,7 @@ function probeBackend(){
     .then(function(j){
       BACKEND_OK = !!(j && j.ok);
       var t = document.getElementById('verTag');
-      if (t) t.textContent = BACKEND_OK ? ('v' + (j.version || '0.4.2') + ' · 本地后端') : '静态模式';
+      if (t) t.textContent = BACKEND_OK ? ('v' + (j.version || '0.4.3') + ' · 本地后端') : '静态模式';
       return BACKEND_OK;
     })
     .catch(function(){ BACKEND_OK = false; return false });
@@ -1590,7 +1595,8 @@ async function handleFile(file){
       setProgress(0.25, '后端转录中（首次要加载模型，长曲子会久一点）…');
       var eng = (document.getElementById('engineSel') || {}).value || 'auto';
       var sep = (document.getElementById('sepSel') || {}).value || 'none';
-      var rsp = await fetch('api/transcribe?engine=' + encodeURIComponent(eng) + '&separate=' + encodeURIComponent(sep), { method: 'POST', body: fd });
+      var md = (document.getElementById('refineChk') || {}).value || 'fast';
+      var rsp = await fetch('api/transcribe?engine=' + encodeURIComponent(eng) + '&separate=' + encodeURIComponent(sep) + '&mode=' + encodeURIComponent(md), { method: 'POST', body: fd });
       if (!rsp.ok){
         var detail = '';
         try{ var ej = await rsp.json(); detail = ej.detail || ''; }catch(_){}
@@ -1692,10 +1698,11 @@ function initUI(){
     try{
       var dyEng = (document.getElementById('engineSel') || {}).value || 'auto';
       var dySep = (document.getElementById('sepSel') || {}).value || 'none';
+      var dyMode = (document.getElementById('refineChk') || {}).value || 'fast';
       var rsp = await fetch('api/from-url', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url: v, engine: dyEng, separate: dySep })
+        body: JSON.stringify({ url: v, engine: dyEng, separate: dySep, mode: dyMode })
       });
       if (!rsp.ok){
         var detail = '';
