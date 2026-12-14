@@ -52,25 +52,192 @@ def available() -> bool:
     return _model() is not None
 
 
-def track(wav_path) -> dict | None:
-    """返回 {"beats", "downbeats", "bpm"} 或 None。"""
-    m = _model()
-    if m is None:
-        return None
+def _audio_dur(wav_path) -> float:
     try:
-        beats, downbeats = m(str(wav_path))
+        import soundfile as sf
+        i = sf.info(str(wav_path))
+        return float(i.frames) / float(i.samplerate)
+    except Exception:
+        return 0.0
+
+
+def _onsets(wav_path):
+    """真实的起音时刻，用来判断哪套拍点更贴合演奏。"""
+    try:
+        import librosa
+        import soundfile as sf
+        y, sr = sf.read(str(wav_path), dtype="float32", always_2d=False)
+        if getattr(y, "ndim", 1) > 1:
+            y = y.mean(axis=1)
+        yr = librosa.resample(y, orig_sr=sr, target_sr=22050)
+        oenv = librosa.onset.onset_strength(y=yr, sr=22050, hop_length=256)
+        on = librosa.onset.onset_detect(onset_envelope=oenv, sr=22050, hop_length=256,
+                                        backtrack=True)
+        return librosa.frames_to_time(on, sr=22050, hop_length=256), oenv
     except Exception as e:
-        LOG.warning("节拍跟踪失败：%s", e)
+        LOG.warning("起音检测失败：%s", e)
+        return np.array([]), None
+
+
+def _grid_err(beats, ot) -> float:
+    """起音到十六分网格的平均偏差（毫秒）。越小说明这套拍点越贴演奏。"""
+    b = np.asarray(beats, dtype=float)
+    if len(b) < 8 or len(ot) == 0:
+        return 9999.0
+    idx = np.clip(np.searchsorted(b, ot) - 1, 0, len(b) - 2)
+    span = b[idx + 1] - b[idx]
+    p = (idx + (ot - b[idx]) / np.maximum(span, 1e-6)) * 4.0
+    e = np.abs(p - np.round(p)) * (span / 4.0) * 1000.0
+    inside = (ot >= b[0]) & (ot <= b[-1])
+    return float(np.mean(e[inside])) if inside.any() else 9999.0
+
+
+def _quality(info, dur) -> float:
+    """拍点序列的可信度：覆盖到尾、间隔规律、少漏拍。0~1，越大越好。"""
+    b = np.array(info.get("beats") or [], dtype=float)
+    if len(b) < 8:
+        return -1.0
+    d = np.diff(b)
+    if len(d) == 0 or d.min() <= 0:
+        return -1.0
+    med = float(np.median(d))
+    leak = float(np.mean(d > med * 1.8))            # 漏拍比例（间隔突然拉大）
+    reg = 1.0 - min(1.0, float(np.std(d) / max(med, 1e-6)))
+    cover = min(1.0, b[-1] / max(dur, 1e-6)) if dur > 1 else 1.0
+    return 0.45 * cover + 0.30 * reg + 0.25 * (1.0 - leak)
+
+
+def _repair(beats, dur, tail_ok=True):
+    """把明显漏拍的大间隔按中位拍长补点，并把结尾补到音频结束。"""
+    beats = sorted(float(b) for b in beats)
+    if len(beats) < 4:
+        return beats
+    d = np.diff(beats)
+    med = float(np.median(d))
+    out = [beats[0]]
+    for i in range(1, len(beats)):
+        gap = beats[i] - out[-1]
+        if gap > med * 1.8:                         # 漏了拍，均分补上
+            n = int(round(gap / med))
+            for k in range(1, n):
+                out.append(out[-1] + gap / n)
+        out.append(beats[i])
+    if tail_ok and dur > out[-1] + med * 0.6:       # 结尾补到音频末端
+        t = out[-1] + med
+        while t < dur - med * 0.3:
+            out.append(t)
+            t += med
+    return out
+
+
+def _librosa_track(wav_path, dur=0.0):
+    """兜底方案：librosa 动态规划拍点跟踪。对手上这类“漏拍严重”的演奏更稳。"""
+    try:
+        import librosa
+        import soundfile as sf
+        y, sr = sf.read(str(wav_path), dtype="float32", always_2d=False)
+        if getattr(y, "ndim", 1) > 1:
+            y = y.mean(axis=1)
+        yr = librosa.resample(y, orig_sr=sr, target_sr=22050)
+        oenv = librosa.onset.onset_strength(y=yr, sr=22050, hop_length=256)
+        tempo, idx = librosa.beat.beat_track(onset_envelope=oenv, sr=22050,
+                                             hop_length=256, trim=False, tightness=100)
+        beats = librosa.frames_to_time(idx, sr=22050, hop_length=256)
+        beats = [float(b) for b in beats]
+        if len(beats) < 8:
+            return None
+        beats = _repair(beats, dur or _audio_dur(wav_path))
+        meter, phase = _meter_from_accent(beats, oenv, sr=22050, hop=256)
+        downbeats = beats[phase::meter] if meter else []
+        d = np.diff(np.array(beats))
+        return {"beats": beats, "downbeats": downbeats, "bpm": 60.0 / float(np.median(d)),
+                "source": "librosa"}
+    except Exception as e:
+        LOG.warning("librosa 拍点跟踪失败：%s", e)
         return None
-    beats = [float(b) for b in beats]
-    downbeats = [float(d) for d in downbeats]
-    if len(beats) < 8:
+
+
+def _meter_from_accent(beats, oenv, sr=22050, hop=256):
+    """没有强拍信息时，用起音强度在拍序列上的周期来判断 2/3/4/6 拍一小节。"""
+    if len(beats) < 12:
+        return 4, 0
+    vals = []
+    for t in beats:
+        f = int(round(t * sr / hop))
+        f = max(0, min(len(oenv) - 1, f))
+        vals.append(float(oenv[f]))
+    v = np.array(vals)
+    best = (4, -1.0, 0)
+    for m in (2, 3, 4, 6):
+        if len(v) < m * 3:
+            continue
+        scores = []
+        for p in range(m):
+            idx = np.arange(p, len(v), m)
+            scores.append(float(v[idx].mean()) if len(idx) >= 3 else -1.0)
+        p = int(np.argmax(scores))
+        others = [s for i, s in enumerate(scores) if i != p and s >= 0]
+        base = float(np.median(others)) if others else 0.0
+        contrast = (scores[p] - base) / max(1e-6, abs(base) + 1e-6)
+        if contrast > best[1]:
+            best = (m, contrast, p)
+    return best[0], best[2]
+
+
+def track(wav_path, dur=None) -> dict | None:
+    """返回 {"beats", "downbeats", "bpm", "source"} 或 None。
+
+    beat_this 在“演奏漏拍多、段落留白长”的录音上会给出稀疏拍点（实测某首
+    225 秒的曲子里有 7.3 秒的空档），量化会把整段压扁。这里同时跑一遍
+    librosa 的动态规划拍点，用 _quality 打分挑更可信的那套。
+    """
+    if dur is None:
+        dur = _audio_dur(wav_path)
+
+    cands = []
+    m = _model()
+    if m is not None:
+        try:
+            beats, downbeats = m(str(wav_path))
+            beats = [float(b) for b in beats]
+            downbeats = [float(d) for d in downbeats]
+            if len(beats) >= 8:
+                diffs = sorted(beats[i + 1] - beats[i] for i in range(len(beats) - 1))
+                med = diffs[len(diffs) // 2]
+                if 0.15 < med < 2.0:               # 明显不是拍就丢掉
+                    cands.append({"beats": beats, "downbeats": downbeats,
+                                  "bpm": 60.0 / med, "source": "beat_this"})
+        except Exception as e:
+            LOG.warning("beat_this 节拍跟踪失败：%s", e)
+
+    info_lib = _librosa_track(wav_path, dur)
+    if info_lib:
+        cands.append(info_lib)
+
+    if not cands:
         return None
-    diffs = sorted(beats[i + 1] - beats[i] for i in range(len(beats) - 1))
-    med = diffs[len(diffs) // 2]
-    if med <= 0.15 or med >= 2.0:       # 明显不是拍（模型抽风）
-        return None
-    return {"beats": beats, "downbeats": downbeats, "bpm": 60.0 / med}
+
+    ot, _oenv = _onsets(wav_path)
+    for c in cands:
+        c["errMs"] = _grid_err(c["beats"], ot) if len(ot) else 9999.0
+        c["cover"] = min(1.0, c["beats"][-1] / max(dur, 1e-6)) if dur > 1 else 1.0
+        c["score"] = c["errMs"] + 600.0 * (1.0 - c["cover"])     # 没覆盖到的尾巴也算偏差
+    cands.sort(key=lambda c: c["score"])
+    best = cands[0]
+    for c in cands:
+        LOG.info("候选 %s：平均偏差 %.0f ms，覆盖 %.0f%%，%d 拍，%.1f BPM",
+                 c["source"], c["errMs"], 100 * c["cover"], len(c["beats"]), c["bpm"])
+    LOG.info("采用 %s（%.0f ms，%d 拍，%.1f BPM）",
+             best["source"], best["errMs"], len(best["beats"]), best["bpm"])
+
+    # 选中的这套如果仍有漏拍（间隔突兀），补点后再交出去
+    if best["source"] == "beat_this":
+        best["beats"] = _repair(best["beats"], dur)
+        if not best["downbeats"]:
+            best["downbeats"] = best["beats"][::4]
+    return {"beats": best["beats"], "downbeats": best["downbeats"],
+            "bpm": best["bpm"], "source": best["source"],
+            "errMs": best["errMs"]}
 
 
 def _meter_from(downbeats, beats):

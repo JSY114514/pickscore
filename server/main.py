@@ -25,7 +25,7 @@ TMP = BASE_DIR / "tmp"
 TMP.mkdir(exist_ok=True)
 CACHE_DIR = BASE_DIR / "cache"          # 同一份音频 + 同一套参数，第二次直接秒出
 CACHE_DIR.mkdir(exist_ok=True)
-CACHE_VERSION = "0.4.7"
+CACHE_VERSION = "0.5.2"
 
 
 def _cache_key(audio_sha1: str, engine: str, separate: str, mode: str) -> str:
@@ -66,7 +66,7 @@ SEG_HOP = CFG["seg_hop"]                # 每段前进步长，8→12 可省 1/3
 SEP_MODEL = CFG["sep_model"]            # 人声/伴奏分离，2-stem，CPU 可跑
 DEMUCS_MODEL = CFG["demucs_model"]      # 6-stem，能单独把钢琴轨拿出来的就是它
 
-app = FastAPI(title="拾谱 API", version="0.4.0")
+app = FastAPI(title="拾谱 API", version="0.5.2")
 
 # 网页版（豆包托管 / 本地 html）要能跨域调本机后端；后端只监听 127.0.0.1，不对外
 app.add_middleware(
@@ -1267,7 +1267,7 @@ def transcribe(wav_path: pathlib.Path, title='未命名', engine='auto', separat
         _pg("beat", "跟踪拍点与强拍（beat_this）…")
         try:
             import beats as BEAT
-            info = BEAT.track(src)
+            info = BEAT.track(src, dur=dur)
             if info:
                 _pg("quantize", "按拍网格对齐 %d 个音…" % len(info["beats"]))
                 notes, bpm, time_sig = BEAT.quantize(raw, info)
@@ -1288,6 +1288,20 @@ def transcribe(wav_path: pathlib.Path, title='未命名', engine='auto', separat
     if not notes:
         raise RuntimeError("没识别出音符")
 
+    # 保护：如果拍网格把整首压缩了（谱面终点远早于音频结尾），改用按真实时间量化
+    try:
+        unit_s = 60.0 / float(bpm) / 4.0
+        span_s = max(n["start"] + n["dur"] for n in notes) * unit_s if notes else 0.0
+        if notes and dur > 20 and span_s < dur * 0.85:
+            LOG.warning("拍网格压缩：谱面 %.0fs vs 音频 %.0fs，回退到按真实时间量化",
+                        span_s, dur)
+            _pg("quantize", "拍网格和演奏对不上，改用真实时间量化…")
+            fb, tempo_map, fb_bpm = quantize_sections(raw, default_bpm=bpm)
+            if fb and len(fb) >= len(notes) * 0.8:
+                notes, bpm = fb, fb_bpm
+                quantizer = "ioi-fallback"
+    except Exception:
+        traceback.print_exc()
     _pg("quantize", "量化完成", notes=len(notes), bpm=round(bpm))
     _pg("theory", "判调性与拍号…")
 
@@ -1393,7 +1407,7 @@ def download_audio(url: str, outdir: pathlib.Path) -> pathlib.Path:
 def health():
     import importlib.util as _iu
     return {
-        "ok": True, "name": "pickscore", "version": "0.5.1",
+        "ok": True, "name": "pickscore", "version": "0.5.2",
         "engines": ["auto", "piano", "basic"],
         "modes": ["fast", "refine"],
         "separators": {
