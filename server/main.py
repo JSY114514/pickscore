@@ -1316,10 +1316,12 @@ def health():
         "benchmark": {
             "piece": "贝多芬 月光奏鸣曲 第三乐章",
             "notes": 6538,
-            "onsetF1": 0.9912,
+            "onsetF1": 0.9875,
             "onsetF1_refine": 0.9879,
             "noteF1_with_offset": 0.9735,
             "noteF1_refChecked": 0.9923,
+            # 三首 MAESTRO/实录验证集平均起音 F1（月光三 / 肖邦 Op.10 No.9 / 巴赫 BWV850）
+            "onsetF1_maestro3": 0.9912,
         },
         "settings": {k: CFG[k] for k in ("max_seconds", "separator", "time_signature",
                                           "jianpu_width", "demucs_model")},
