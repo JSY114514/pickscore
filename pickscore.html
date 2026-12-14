@@ -1571,8 +1571,13 @@ function playNoteSequence(){
     g.gain.setValueAtTime(0.0001, st);
     g.gain.linearRampToValueAtTime(peak, st + 0.006);
 
+    /* 余韵：按记谱时值保持一小段，再 0.22 s 指数衰减收尾。
+       既不掐断短音（点击声的来源），也不会让每秒十几个音糊成一片。 */
     var ring = Math.min(1.22, (buf.duration || 1.2));
-    var endT = st + Math.max(noteLen, ring);
+    var hold = Math.max(0.16, Math.min(ring, noteLen * 1.05));
+    var endT = st + hold;
+    g.gain.setValueAtTime(peak, endT);
+    g.gain.exponentialRampToValueAtTime(0.0001, endT + 0.22);
 
     /* 长音音色（弦乐/电钢）走整周期循环，长音不会半路没声 */
     if (buf._loopB > buf._loopA && noteLen > 1.1){
