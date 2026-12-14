@@ -343,7 +343,7 @@ input[type=text]::placeholder{color:var(--faint)}
 <header class="nav">
   <div class="wrap nav-in">
     <div class="brand"><span class="dot"></span>拾谱 <em>PICKSCORE</em></div>
-    <div class="nav-links"><span>把声音变成谱子</span><span id="verTag">v0.4.4</span></div>
+    <div class="nav-links"><span>把声音变成谱子</span><span id="verTag">v0.4.5</span></div>
   </div>
 </header>
 
@@ -570,14 +570,14 @@ input[type=text]::placeholder{color:var(--faint)}
   </section>
 
   <div class="wrap foot">
-    <span>拾谱 PICKSCORE · v0.4.4</span>
+    <span>拾谱 PICKSCORE · v0.4.5</span>
     <span>Transkun 转录（音符 F1 0.988）· 自研简谱渲染 · 双手大谱表与踏板</span>
   </div>
 </main>
 
 <script>
 /* =====================================================================
-   拾谱 v0.4.4 —— 单文件前端原型（六线以下为后端能力）
+   拾谱 v0.4.5 —— 单文件前端原型（六线以下为后端能力）
    模块：0 工具 / 1 载入 abcjs / 2 MIDI 解析 / 3 音频识别
         / 4 音符→ABC / 5 渲染 / 6 导出 / 7 试听 / 8 界面
    ===================================================================== */
@@ -1532,7 +1532,7 @@ function probeBackend(){
     .then(function(j){
       BACKEND_OK = !!(j && j.ok);
       var t = document.getElementById('verTag');
-      if (t) t.textContent = BACKEND_OK ? ('v' + (j.version || '0.4.4') + ' · 本地后端') : '静态模式';
+      if (t) t.textContent = BACKEND_OK ? ('v' + (j.version || '0.4.5') + ' · 本地后端') : '静态模式';
       return BACKEND_OK;
     })
     .catch(function(){ BACKEND_OK = false; return false });

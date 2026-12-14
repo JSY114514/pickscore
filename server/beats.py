@@ -180,6 +180,38 @@ def quantize(raw, info, subdiv=4):
         if units[k] <= units[k - 1]:
             units[k] = units[k - 1] + 1
 
+    # 2.5) 三连音识别：同一拍里正好三个起音，且更贴合 1/3 等分而不是十六分格。
+    #      判据用吸附前的连续位置（v - 相位），误差比「到最近整格」更小才算。
+    vals = []
+    for j, f, v in beat_pos:
+        vals.append((j, v))
+    per_beat = {}
+    for idx, (j, _val) in enumerate(vals):
+        per_beat.setdefault(j, []).append(idx)
+    trip_of, trip_rank = {}, {}
+    trip_id = 0
+    cands = []
+    for j, idxs in per_beat.items():
+        if len(idxs) != 3:
+            continue
+        vv = sorted(vals[i][1] for i in idxs)
+        tmpl = [0.0, subdiv / 3.0, 2 * subdiv / 3.0]
+        err_trip = sum(abs(vv[k] - tmpl[k]) for k in range(3))
+        err_dupl = sum(abs(x - round(x)) for x in vv)
+        even = abs((vv[1] - vv[0]) - (vv[2] - vv[1]))      # 三下要基本等距
+        if (vv[0] <= 0.55 and 2.05 <= vv[2] <= 3.35
+                and err_trip <= 0.55 and even <= 0.35 and err_trip < err_dupl):
+            cands.append(sorted(idxs, key=lambda i: vals[i][1]))
+
+    # 统计闸门：整曲只有零星一两组「像三连音」的，多半是十六分跑动里凑出来的，
+    # 一律不标；真有三连音节奏型的曲子会成批出现。
+    if len(cands) >= 3:
+        for order in cands:
+            trip_id += 1
+            for rank, i in enumerate(order):
+                trip_of[i] = trip_id
+                trip_rank[i] = rank
+
     # 3) 时值：按局部拍长换算成十六分，至少一格，不越过下一个起音
     notes, seen = [], set()
     for k, c in enumerate(clusters):
@@ -196,7 +228,10 @@ def quantize(raw, info, subdiv=4):
             if key in seen:
                 continue
             seen.add(key)
-            notes.append({"start": u, "dur": d, "midi": r["midi"],
-                          "vel": r.get("vel", 80)})
+            note = {"start": u, "dur": d, "midi": r["midi"], "vel": r.get("vel", 80)}
+            if k in trip_of:
+                note["trip"] = trip_of[k]
+                note["tpos"] = trip_rank[k]
+            notes.append(note)
 
     return notes, bpm, (meter_n, 4)

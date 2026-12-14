@@ -24,7 +24,7 @@ TMP = BASE_DIR / "tmp"
 TMP.mkdir(exist_ok=True)
 CACHE_DIR = BASE_DIR / "cache"          # 同一份音频 + 同一套参数，第二次直接秒出
 CACHE_DIR.mkdir(exist_ok=True)
-CACHE_VERSION = "0.4.4"
+CACHE_VERSION = "0.4.5"
 
 
 def _cache_key(audio_sha1: str, engine: str, separate: str, mode: str) -> str:
@@ -1249,7 +1249,7 @@ def transcribe(wav_path: pathlib.Path, title='未命名', engine='auto', separat
         "abc": abc,
         "jianpuSvg": jianpu_svg,
         "timeSig": {"beats": time_sig[0], "unit": time_sig[1]},
-        "notes": [{"start": n["start"], "dur": n["dur"], "midi": n["midi"]} for n in notes],
+        "notes": [{k: n[k] for k in ("start", "dur", "midi", "trip") if k in n} for n in notes],
         "bpm": round(bpm),
         "keyName": key_name,
         "keySig": key_sig,
@@ -1300,7 +1300,7 @@ def download_audio(url: str, outdir: pathlib.Path) -> pathlib.Path:
 def health():
     import importlib.util as _iu
     return {
-        "ok": True, "name": "pickscore", "version": "0.4.4",
+        "ok": True, "name": "pickscore", "version": "0.4.5",
         "engines": ["auto", "piano", "basic"],
         "modes": ["fast", "refine"],
         "separators": {
@@ -1316,7 +1316,7 @@ def health():
         "benchmark": {
             "piece": "贝多芬 月光奏鸣曲 第三乐章",
             "notes": 6538,
-            "onsetF1": 0.9875,
+            "onsetF1": 0.9912,
             "onsetF1_refine": 0.9879,
             "noteF1_with_offset": 0.9735,
             "noteF1_refChecked": 0.9923,

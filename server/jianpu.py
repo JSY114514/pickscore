@@ -73,7 +73,7 @@ def _dur_symbol(beats: float):
 class _Item:
     __slots__ = ("digits", "accs", "octs", "midi", "under", "dot", "dashes",
                  "x", "w", "start", "end", "beat", "rest", "tie_from", "tie_to",
-                 "vel")
+                 "vel", "trip")
 
     def __init__(self):
         self.digits = []
@@ -92,6 +92,7 @@ class _Item:
         self.tie_from = set()
         self.tie_to = set()
         self.vel = 80
+        self.trip = 0
 
 
 def _item_w(it):
@@ -132,7 +133,7 @@ def _layout(notes, units_per_bar, tonic, rest=True):
             bar = int(st // units_per_bar)
             seg_end = min(en, (bar + 1) * units_per_bar)
             key = (bar, st)
-            slots.setdefault(key, []).append((n["midi"], seg_end, n.get("vel", 80)))
+            slots.setdefault(key, []).append((n["midi"], seg_end, n.get("vel", 80), n.get("trip", 0)))
             if not first:
                 head.setdefault(key, set()).add(n["midi"])
             if seg_end < n["start"] + n["dur"]:
@@ -153,8 +154,8 @@ def _layout(notes, units_per_bar, tonic, rest=True):
             it = _Item()
             it.start = st
             it.beat = int(st // 4)
-            it.end = max(e for _, e, _v in grp)
-            for m, _e, _v in sorted(grp, key=lambda z: -z[0]):
+            it.end = max(e for _m, e, _v, _t in grp)
+            for m, _e, _v, _t in sorted(grp, key=lambda z: -z[0]):
                 d, acc, octv = _deg(m, tonic)
                 it.digits.append(d)
                 it.accs.append(acc)
@@ -164,7 +165,8 @@ def _layout(notes, units_per_bar, tonic, rest=True):
             it.w = _item_w(it)
             it.tie_from = head.get((bar, st), set())
             it.tie_to = tail.get((bar, st), set())
-            it.vel = int(sum(v for _m, _e, v in grp) / max(1, len(grp)))
+            it.trip = next((t for _m, _e, _v, t in grp if t), 0)
+            it.vel = int(sum(v for _m, _e, v, _t in grp) / max(1, len(grp)))
             items.append(it)
             cursor = max(cursor, it.end)
         if rest and bar_start + units_per_bar - cursor >= 1:
@@ -428,6 +430,22 @@ def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
                     _place_bar(items, bar_x, bar_w, bar_start, upb)
                     last_bar = mi == len(ms) - 1
 
+                    # 三连音：组内三个音等距排开，上方标一个小 3
+                    trips = {}
+                    for it in items:
+                        if it.trip:
+                            trips.setdefault(it.trip, []).append(it)
+                    trip_marks = []
+                    for g in trips.values():
+                        if len(g) < 3:
+                            continue
+                        g.sort(key=lambda z: z.x)
+                        x0, x1 = g[0].x, g[-1].x
+                        step = (x1 - x0) / (len(g) - 1)
+                        for k, it in enumerate(g):
+                            it.x = x0 + step * k
+                        trip_marks.append((x0, x1))
+
                     d_now = _dyn_of(items)
                     if d_now and d_now != dyn_state:
                         it0 = next((z for z in items if not z.rest), None)
@@ -460,6 +478,11 @@ def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
                             yy2 = yy + 8 + l * 4.6
                             buf.append(f'<line x1="{x1:.1f}" y1="{yy2:.1f}" x2="{x2:.1f}" y2="{yy2:.1f}" '
                                        f'stroke="{ink}" stroke-width="1.4"/>')
+
+                    for tx1, tx2 in trip_marks:
+                        mx = (tx1 + tx2) / 2 + DIGIT_W / 2
+                        buf.append(f'<text x="{mx:.1f}" y="{yy-27:.1f}" font-size="11" font-style="italic" '
+                                   f'fill="{accent}" text-anchor="middle" opacity=".9">3</text>')
 
                     # 小节内相邻同音的延音弧
                     for i1 in range(1, len(items)):
