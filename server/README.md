@@ -1,4 +1,4 @@
-﻿# 拾谱 PICKSCORE 后端 v0.4.1
+﻿# 拾谱 PICKSCORE 后端 v0.4.2
 
 声音 → 五线谱（MusicXML / ABC / MIDI）+ 专业简谱（SVG）。本地跑，不上传云端。
 
@@ -195,6 +195,7 @@ cd /d D:\拾谱\server
 
 ## 十二、版本记录
 
+- **v0.4.2**：试听重写为 Web Audio 合成器（5 音色 / 速度 0.4–1.2× / 节拍器 / 循环 / 程序化混响 / 复音自适应增益 + tanh 软限幅）；整曲 20 秒实渲染峰值 0.915 无削波。前端改动，后端仅同步版本号。
 - **v0.4.1**：A4 分页排版（`render_jianpu(page_height=…)`，整曲 20 页、逐页 0 越界）；新增 `POST /api/jianpu-print` 与前端「打印 / 存 PDF」按钮；health 增 `jianpuPrint`。
 - **v0.4.0**：`beat_this` 拍点跟踪 + 拍网格量化（局部相位）；评测台 `bench_fast.py`；简谱整文件重写（休止符/跨小节延音/力度/密度-比例排版/记号避让）；MusicXML 加力度与拍号自适应踏板；接口加固（上传限额、SSRF 拦截、单任务锁、tmp 清理、CORS）；整曲 F1 0.9875、格位误差 8.1 ms。
 - **v0.3.0**：取消时长上限；`config.py` 参数集中 + 日志轮转；专业简谱；demucs 6-stem 分离；拍号自动推导。

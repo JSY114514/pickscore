@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """
 拾谱后端 v0.2
 两条引擎，自动选路：
@@ -1212,7 +1212,7 @@ def download_audio(url: str, outdir: pathlib.Path) -> pathlib.Path:
 def health():
     import importlib.util as _iu
     return {
-        "ok": True, "name": "pickscore", "version": "0.4.1",
+        "ok": True, "name": "pickscore", "version": "0.4.2",
         "engines": ["auto", "piano", "basic"],
         "separators": {
             "vocals": _iu.find_spec("audio_separator") is not None,
