@@ -180,50 +180,95 @@ def quantize(raw, info, subdiv=4):
         if units[k] <= units[k - 1]:
             units[k] = units[k - 1] + 1
 
-    # 2.5) 三连音识别：同一拍里正好三个起音，且更贴合 1/3 等分而不是十六分格。
-    #      判据用吸附前的连续位置（v - 相位），误差比「到最近整格」更小才算。
-    vals = []
-    for j, f, v in beat_pos:
-        vals.append((j, v))
-    per_beat = {}
-    for idx, (j, _val) in enumerate(vals):
-        per_beat.setdefault(j, []).append(idx)
+    # 2.5) 三连音识别：一拍里正好三个起音，位置分别在拍头、1/3、2/3 上。
+    #      先扣掉「整拍的相位偏移」——拍点跟踪常把拍挪到离拍头 1/4~1/3 拍的位置，
+    #      不扣的话三连音会被整体平移，判据永远不成立。
+    beat_of = [j for j, f, v in beat_pos]
+    pos = [j * subdiv + v for j, f, v in beat_pos]     # 连续位置（未取整）
+
+    # 先把几乎同时的起音并成一簇（低音与旋律同一瞬间常被分成两个事件）
+    merged = []
+    for i, p in enumerate(pos):
+        if merged and p - pos[merged[-1][-1]] <= 0.25:
+            merged[-1].append(i)
+        else:
+            merged.append([i])
+    beat_cnt = {}
+    for grp in merged:
+        b = beat_of[grp[0]]
+        beat_cnt[b] = beat_cnt.get(b, 0) + 1
+
     trip_of, trip_rank = {}, {}
     trip_id = 0
-    cands = []
-    for j, idxs in per_beat.items():
-        if len(idxs) != 3:
+    cands = []      # [(beat, [idx...])]
+    used = set()
+    spans = [grid[j + 1] - grid[j] for j in range(len(grid) - 1)]
+    med_span = float(np.median(spans)) if spans else 0.0
+    for m in range(len(merged) - 2):
+        a, b_, c = merged[m], merged[m + 1], merged[m + 2]
+        bb = beat_of[a[0]]
+        if beat_cnt.get(bb, 0) != 3:      # 这一拍除了这三下还有别的，不判
             continue
-        vv = sorted(vals[i][1] for i in idxs)
-        tmpl = [0.0, subdiv / 3.0, 2 * subdiv / 3.0]
-        err_trip = sum(abs(vv[k] - tmpl[k]) for k in range(3))
-        err_dupl = sum(abs(x - round(x)) for x in vv)
-        even = abs((vv[1] - vv[0]) - (vv[2] - vv[1]))      # 三下要基本等距
-        if (vv[0] <= 0.55 and 2.05 <= vv[2] <= 3.35
-                and err_trip <= 0.55 and even <= 0.35 and err_trip < err_dupl):
-            cands.append(sorted(idxs, key=lambda i: vals[i][1]))
+        if a[0] in used or b_[0] in used or c[0] in used:
+            continue
+        if not (beat_of[b_[0]] == bb and beat_of[c[0]] in (bb, bb + 1)):
+            continue
+        # 拍点局部不可信（这一拍比全曲中位拍长差太多）时不做判断，
+        # 否则「拍被切错」会被误当成三连音。
+        if med_span > 0 and bb < len(spans) and abs(spans[bb] / med_span - 1) > 0.25:
+            continue
+        vv = sorted(pos[x] - bb * subdiv for x in (a[0], b_[0], c[0]))
+        tmpl = (0.0, subdiv / 3.0, 2 * subdiv / 3.0)
+        err = sum(abs(vv[k] - tmpl[k]) for k in range(3))
+        even = abs((vv[1] - vv[0]) - (vv[2] - vv[1]))
+        if (all(abs(vv[k] - tmpl[k]) <= 0.45 for k in range(3))
+                and err <= 0.55 and even <= 0.3):
+            cands.append((bb, [a[0], b_[0], c[0]]))
+            used.update((a[0], b_[0], c[0]))
+
+    # 跑动闸门：真三连音是成段出现的，孤零零一拍凑出来的不算。
+    # 只保留「附近 ±8 拍内还有别的候选」的组，再要求整曲至少 3 组。
+    keep = []
+    beats_c = [b for b, _g in cands]
+    for b, g in cands:
+        near = sum(1 for x in beats_c if abs(x - b) <= 8) - 1
+        if near >= 1:
+            keep.append((b, g))
+    cands = keep
 
     # 统计闸门：整曲只有零星一两组「像三连音」的，多半是十六分跑动里凑出来的，
     # 一律不标；真有三连音节奏型的曲子会成批出现。
     if len(cands) >= 3:
-        for order in cands:
+        for _b, order in cands:
             trip_id += 1
             for rank, i in enumerate(order):
                 trip_of[i] = trip_id
                 trip_rank[i] = rank
 
-    # 3) 时值：按局部拍长换算成十六分，至少一格，不越过下一个起音
+    # 3) 时值：按局部拍长换算成十六分，至少一格；
+    #    上限只由「同一个音高的下一次起音」和小节线决定——不能按全局下一个起音截断，
+    #    否则低音长音会被上方的快速跑动切成一格一格（整曲 95.7% 都成了十六分）。
+    same_pitch = {}
+    for k, c in enumerate(clusters):
+        for r in c["notes"]:
+            same_pitch.setdefault(r["midi"], []).append(units[k])
+    for v in same_pitch.values():
+        v.sort()
+
     notes, seen = [], set()
     for k, c in enumerate(clusters):
         u = units[k]
-        nxt = units[k + 1] if k + 1 < len(units) else None
+        bar_end = (u // bar_units + 1) * bar_units
         for r in c["notes"]:
             j = max(0, min(bisect.bisect_right(grid, r["s"]) - 1, len(grid) - 2))
             span = grid[j + 1] - grid[j]
             d = int(round((r["e"] - r["s"]) / span * subdiv)) if span > 0 else 1
             d = max(1, d)
-            if nxt is not None:
-                d = min(d, max(1, nxt - u))
+            lst = same_pitch[r["midi"]]
+            p = bisect.bisect_right(lst, u)
+            if p < len(lst):
+                d = min(d, max(1, lst[p] - u))   # 同音高被再次弹响
+            d = min(d, max(1, bar_end - u))      # 不跨小节（跨小节要靠延音线，尚未实现）
             key = (u, r["midi"])
             if key in seen:
                 continue

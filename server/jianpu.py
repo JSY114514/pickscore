@@ -317,13 +317,28 @@ def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
     upb = max(1, int(round(beats * 16 / unit)))
 
     if two_staff:
-        right, left = [], []
+        hand = {}
         prev = 60
         for n in sorted(notes, key=lambda z: (z["start"], z["midi"])):
             m = n["midi"]
             h = 1 if m >= 62 else (2 if m <= split else (1 if prev >= 62 else 2))
             prev = m
-            (right if h == 1 else left).append(n)
+            hand[id(n)] = h
+        # 同一组三连音的音必须落在同一只手，否则会被拆到两行、标不出「3」
+        tg = {}
+        for n in notes:
+            if n.get("trip"):
+                tg.setdefault(n["trip"], []).append(n)
+        for grp in tg.values():
+            hs = [hand[id(n)] for n in grp]
+            if len(set(hs)) > 1:
+                win = 1 if hs.count(1) * 2 >= len(hs) else 2
+                for n in grp:
+                    hand[id(n)] = win
+        right = [n for n in notes if hand[id(n)] == 1]
+        left = [n for n in notes if hand[id(n)] == 2]
+        right.sort(key=lambda z: (z["start"], z["midi"]))
+        left.sort(key=lambda z: (z["start"], z["midi"]))
     else:
         right, left = list(notes), []
 
