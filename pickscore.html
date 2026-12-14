@@ -206,6 +206,8 @@ input[type=text]::placeholder{color:var(--faint)}
 }
 .paper svg{display:block;margin:0 auto;max-width:100%;height:auto}
 .paper .abcjs-inline-audio{background:#EFEAE0 !important;border-radius:10px}
+.paper .score-page{width:100%;margin:0 0 16px}
+.paper .score-page svg{display:block;max-width:100%;height:auto}
 
 /* 谱面视图切换 */
 .viewseg{
@@ -343,7 +345,7 @@ input[type=text]::placeholder{color:var(--faint)}
 <header class="nav">
   <div class="wrap nav-in">
     <div class="brand"><span class="dot"></span>拾谱 <em>PICKSCORE</em></div>
-    <div class="nav-links"><span>把声音变成谱子</span><span id="verTag">v0.4.6</span></div>
+    <div class="nav-links"><span>把声音变成谱子</span><span id="verTag">v0.4.7</span></div>
   </div>
 </header>
 
@@ -570,14 +572,14 @@ input[type=text]::placeholder{color:var(--faint)}
   </section>
 
   <div class="wrap foot">
-    <span>拾谱 PICKSCORE · v0.4.6</span>
+    <span>拾谱 PICKSCORE · v0.4.7</span>
     <span>Transkun 转录（音符 F1 0.988）· 自研简谱渲染 · 双手大谱表与踏板</span>
   </div>
 </main>
 
 <script>
 /* =====================================================================
-   拾谱 v0.4.6 —— 单文件前端原型（六线以下为后端能力）
+   拾谱 v0.4.7 —— 单文件前端原型（六线以下为后端能力）
    模块：0 工具 / 1 载入 abcjs / 2 MIDI 解析 / 3 音频识别
         / 4 音符→ABC / 5 渲染 / 6 导出 / 7 试听 / 8 界面
    ===================================================================== */
@@ -1072,21 +1074,95 @@ function setView(v){
 }
 
 /* ---------- 5. 渲染 ---------- */
-function renderScore(abc){
-  var paper = document.getElementById('staffView');
-  paper.innerHTML = '';
-  if (!window.ABCJS) throw new Error('排版库没加载上，检查一下网络');
-  ABCJS.renderAbc(paper, abc, {
-    responsive: 'resize',
-    scale: 1.06,
-    staffwidth: 780,
-    paddingtop: 6,
-    paddingbottom: 6,
-    paddingleft: 0,
-    paddingright: 0,
-    add_classes: true
+/* 五线谱按「页」渲染：整首 300 多小节塞进一张 SVG，DOM 节点六七万，
+   滚动和播放都会卡，而且 780px 固定宽度会把音符挤成一片。
+   这里按小节切页、滚动到哪页排哪页，宽度跟着版面走。 */
+var scorePages = [], scoreObserver = null, scoreWidth = 0;
+
+function splitAbcPages(abc, barsPerPage){
+  var lines = abc.split(/\r?\n/), head = [], body = [], inBody = false;
+  lines.forEach(function(ln){
+    if (!inBody){ head.push(ln); if (/^K:/.test(ln)) inBody = true }
+    else body.push(ln);
   });
+  var text = body.join(' ').replace(/\s+/g, ' ').trim();
+  var bars = [];
+  text.split('|').forEach(function(s){ s = s.trim(); if (s) bars.push(s) });
+  if (!bars.length) return [abc];
+  var pages = [];
+  for (var i = 0; i < bars.length; i += barsPerPage){
+    pages.push(head.join('\n') + '\n' + bars.slice(i, i + barsPerPage).join(' | ') + ' |');
+  }
+  return pages;
 }
+
+function staffWidth(){
+  var host = document.getElementById('staffView');
+  var w = host ? host.clientWidth : 0;
+  if (!w){ w = document.querySelector('#paper') ? document.querySelector('#paper').clientWidth - 40 : 900 }
+  return Math.max(520, Math.min(1100, w - 16));
+}
+
+function paintPage(el){
+  if (!el || el._done) return;
+  el._done = true;
+  try {
+    ABCJS.renderAbc(el, el._abc, {
+      scale: 1.02,
+      staffwidth: staffWidth(),
+      paddingtop: 8,
+      paddingbottom: 8,
+      paddingleft: 0,
+      paddingright: 0,
+      add_classes: true
+    });
+  } catch(e){
+    el._done = false;
+    el.textContent = '这一页没排出来：' + (e.message || e);
+  }
+}
+
+function renderScore(abc){
+  var host = document.getElementById('staffView');
+  if (!host) return;
+  if (!window.ABCJS) throw new Error('排版库没加载上，检查一下网络');
+  state.abc = abc;
+  if (scoreObserver){ scoreObserver.disconnect(); scoreObserver = null }
+  host.innerHTML = '';
+  scorePages = splitAbcPages(abc, 8);
+  scoreWidth = staffWidth();
+
+  scorePages.forEach(function(txt, i){
+    var d = document.createElement('div');
+    d.className = 'score-page';
+    d._abc = txt;
+    d.style.minHeight = '300px';
+    host.appendChild(d);
+  });
+
+  if (!('IntersectionObserver' in window)){
+    scorePages.forEach(function(_t, i){ paintPage(host.children[i]) });
+    return;
+  }
+  scoreObserver = new IntersectionObserver(function(list){
+    list.forEach(function(en){
+      if (en.isIntersecting) paintPage(en.target);
+    });
+  }, { rootMargin: '700px 0px' });
+  for (var i = 0; i < host.children.length; i++) scoreObserver.observe(host.children[i]);
+  paintPage(host.children[0]);
+}
+
+var _resizeTimer = null, _lastW = 0;
+window.addEventListener('resize', function(){
+  if (_resizeTimer) clearTimeout(_resizeTimer);
+  _resizeTimer = setTimeout(function(){
+    var w = staffWidth();
+    if (!state.abc || Math.abs(w - _lastW) < 60) return;
+    _lastW = w;
+    try { renderScore(state.abc) } catch(e){}
+  }, 320);
+});
 
 /* ---------- 6. 导出 ---------- */
 function download(filename, blob){
@@ -1098,12 +1174,26 @@ function download(filename, blob){
 }
 
 function exportSvg(){
-  var svg = document.querySelector('#paper svg');
-  if (!svg) return;
-  var clone = svg.cloneNode(true);
-  clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
-  var text = new XMLSerializer().serializeToString(clone);
-  text = '<?xml version="1.0" encoding="UTF-8"?>\n' + text;
+  /* 五线谱现在是分页渲染的，导出时把已排好的页竖着拼成一张 SVG */
+  var pages = document.querySelectorAll('#staffView svg');
+  if (!pages.length) return;
+  var W = 0, totalH = 0, parts = [];
+  for (var i = 0; i < pages.length; i++){
+    var s = pages[i];
+    var w = parseFloat(s.getAttribute('width')) || s.getBoundingClientRect().width || 900;
+    var h = parseFloat(s.getAttribute('height')) || s.getBoundingClientRect().height || 200;
+    W = Math.max(W, w);
+    var inner = new XMLSerializer().serializeToString(s)
+      .replace(/^<\?xml[^>]*>/, '')
+      .replace(/^<svg[^>]*>/, '')
+      .replace(/<\/svg>\s*$/, '');
+    parts.push('<g transform="translate(0,' + totalH.toFixed(1) + ')">' + inner + '</g>');
+    totalH += h + 22;
+  }
+  var head = '<svg xmlns="http://www.w3.org/2000/svg" width="' + Math.round(W) + '" height="' + Math.round(totalH) + '"'
+           + ' viewBox="0 0 ' + Math.round(W) + ' ' + Math.round(totalH) + '">'
+           + '<rect width="100%" height="100%" fill="#FFFFFF"/>';
+  var text = '<?xml version="1.0" encoding="UTF-8"?>\n' + head + parts.join('') + '</svg>';
   download((state.title || 'score') + '.svg', new Blob([text], {type:'image/svg+xml'}));
 }
 
@@ -1184,11 +1274,11 @@ function exportMidi(){
   download((state.title || 'score') + '.mid', new Blob([new Uint8Array(bytes)], {type:'audio/midi'}));
 }
 
-/* ---------- 7. 试听：Web Audio 合成器（多音色 / 力度 / 击弦噪声 / 混响） ---------- */
+/* ---------- 7. 试听：预合成采样 + 三连音精确摆位 ---------- */
 var audioCtx = null;
+var bank = {};                 // "音色|采样率|midi" -> AudioBuffer
+var bankSig = "";
 
-/* 每个音色 = 一组谐波幅度 + 包络 + 亮度衰减 + 击弦噪声量。
-   spec[0] 是基频，spec[n] 是第 n+1 次谐波；bright/brightEnd 是低通滤波器的起止倍频。 */
 var TIMBRES = {
   piano:    { label:'钢琴',   spec:[1,.62,.34,.22,.14,.095,.065,.045,.032,.022], attack:.003, decay:.38, sustain:.22, release:.42, bright:9,   brightEnd:2.4, hammer:.55, oct:0,  detune:3 },
   epiano:   { label:'电钢琴', spec:[1,.34,.14,.07,.04,.02,.012],                   attack:.004, decay:.88, sustain:.34, release:.60, bright:7,   brightEnd:3.2, hammer:.14, oct:0,  detune:5 },
@@ -1202,16 +1292,8 @@ var synth = {
   timbre:'piano', speed:1, metronome:false, loop:false
 };
 
-function makeNoiseBuffer(ctx){
-  var len = Math.floor(ctx.sampleRate * 0.06);
-  var buf = ctx.createBuffer(1, len, ctx.sampleRate);
-  var d = buf.getChannelData(0);
-  for (var i = 0; i < len; i++){ d[i] = (Math.random()*2 - 1) * Math.pow(1 - i/len, 2.2) }
-  return buf;
-}
-
-/* 节拍器的"木鱼"：短促带噪声的正弦，做一次就复用 */
 function makeClickBuffer(ctx){
+  /* 节拍器的木鱼：短促带噪声的正弦，做一次就复用 */
   var len = Math.floor(ctx.sampleRate * 0.08);
   var buf = ctx.createBuffer(1, len, ctx.sampleRate);
   var d = buf.getChannelData(0);
@@ -1223,28 +1305,22 @@ function makeClickBuffer(ctx){
   return buf;
 }
 
-/* 程序化生成混响脉冲响应：指数衰减噪声，省得外挂外部音源文件 */
 function makeImpulse(ctx, seconds, curve){
+  /* 程序化生成混响脉冲响应：指数衰减噪声，省得外挂外部音源文件 */
   var rate = ctx.sampleRate, len = Math.floor(rate * seconds);
   var buf = ctx.createBuffer(2, len, rate);
   for (var ch = 0; ch < 2; ch++){
     var d = buf.getChannelData(ch);
     for (var i = 0; i < len; i++){
-      d[i] = (Math.random()*2 - 1) * Math.pow(1 - i/len, curve) * (i < rate*0.008 ? i/(rate*0.008) : 1);
+      var t = i / len;
+      d[i] = (Math.random()*2 - 1) * Math.pow(1 - t, curve);
     }
   }
   return buf;
 }
 
-function makeWave(ctx, spec){
-  var n = spec.length + 1;
-  var real = new Float32Array(n), imag = new Float32Array(n);
-  for (var i = 0; i < spec.length; i++) imag[i+1] = spec[i];
-  return ctx.createPeriodicWave(real, imag);
-}
-
-/* 软限幅：tanh 曲线，超过 0.7 之后逐渐压平，防止大和弦爆音 */
 function makeSoftClip(ctx){
+  /* 软限幅：tanh 曲线，超过 0.7 之后逐渐压平，防止大和弦爆音 */
   var n = 2048, curve = new Float32Array(n);
   for (var i = 0; i < n; i++){
     var x = (i / (n - 1)) * 2 - 1;
@@ -1265,24 +1341,147 @@ function syncPlayBtn(){
   b.classList.toggle('primary', synth.playing);
 }
 
+function ensureCtx(){
+  var AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) return null;
+  if (!audioCtx || audioCtx.state === 'closed'){ audioCtx = new AC(); bank = {}; bankSig = "" }
+  if (audioCtx.state === 'suspended'){ try { audioCtx.resume() } catch(e){} }
+  return audioCtx;
+}
+
 function stopAudio(){
   if (synth.timer){ clearInterval(synth.timer); synth.timer = null }
   var ctx = audioCtx, m = synth.master;
   synth.playing = false;
-  audioCtx = null;
   synth.master = null;
   syncPlayBtn();
-  if (!ctx) return;
-  /* 先淡出 120 ms 再关上下文，硬关会有爆音 */
+  if (!ctx || !m) return;
+  /* 先淡出 80 ms 再断开，硬切会有爆音 */
   try {
-    if (m){
-      var now = ctx.currentTime;
-      m.gain.cancelScheduledValues(now);
-      m.gain.setValueAtTime(Math.max(0.0001, m.gain.value || 0.0001), now);
-      m.gain.exponentialRampToValueAtTime(0.0001, now + 0.12);
-    }
+    var now = ctx.currentTime;
+    m.gain.cancelScheduledValues(now);
+    m.gain.setValueAtTime(Math.max(0.0001, m.gain.value || 0.0001), now);
+    m.gain.linearRampToValueAtTime(0.0001, now + 0.08);
   } catch(e){}
-  setTimeout(function(){ try { if (ctx.state !== 'closed') ctx.close() } catch(e){} }, 220);
+  setTimeout(function(){ try { m.disconnect() } catch(e){} }, 150);
+}
+
+/* 单音采样：加性合成，每阶谐波各自衰减、越高衰减越快——钢琴"亮起再变暗"的成因就在这里。
+   每个谐波用复数递推代替 Math.sin（快好几倍），采样做一次缓存；
+   播放时一个音只要 BufferSource + Gain 两个节点。
+   原来每个音六个节点、密集十六分每秒十几个音，弱机器上必然卡。 */
+function buildSample(ctx, T, midi){
+  var sr = ctx.sampleRate;
+  var f0 = 440 * Math.pow(2, (midi - 69) / 12) * Math.pow(2, (T.oct || 0) / 12);
+  var secs = 1.25;
+  var len = Math.max(512, Math.floor(sr * secs));
+  var buf = ctx.createBuffer(1, len, sr);
+  var d = buf.getChannelData(0);
+  var spec = T.spec || [1];
+
+  var B = 0.00018;                    // 弦的非谐性：高次谐波被拉高一点点，钢琴味来自这里
+  var wr = [], wi = [], ap = [], dp = [];
+  for (var h = 1; h <= spec.length; h++){
+    if (spec[h - 1] < 0.035) break;   // 幅度小到听不出来的谐波直接不做
+    var fh = f0 * h * Math.sqrt(1 + B * h * h);
+    if (fh > sr * 0.45) break;
+    var w = 2 * Math.PI * fh / sr;
+    wr.push(Math.cos(w)); wi.push(Math.sin(w));
+    ap.push(spec[h - 1]);
+    var tau = Math.max(0.03, (T.decay || .4) * Math.pow(h, -0.62) * 1.7);
+    dp.push(Math.exp(-1 / (tau * sr)));
+  }
+  var nh = wr.length;
+  if (!nh){ d[0] = 0; return buf }
+
+  /* 弦乐/电钢这类长音音色：在平段做整周期循环，长音不会半路没声 */
+  var flatA = 0, flatB = 0;
+  if ((T.sustain || 0) >= 0.6){
+    var period = 1 / f0;
+    var loops = Math.max(1, Math.round(0.45 / period));
+    flatA = Math.floor(sr * 0.42);
+    flatB = flatA + Math.floor(loops * period * sr);
+    if (flatB > len - Math.floor(sr * 0.25)) flatB = 0;
+  }
+
+  var ak = ap.slice();
+  var cr = new Float64Array(nh), ci = new Float64Array(nh);
+  for (var q = 0; q < nh; q++){ cr[q] = 1; ci[q] = 0 }
+  var atkLen = Math.max(1, Math.floor(Math.max(0.0012, T.attack || .003) * sr));
+  var fadeLen = Math.max(64, Math.floor(sr * 0.10));
+  var peak = 0;
+  for (var i = 0; i < len; i++){
+    var hold = (flatB > flatA && i >= flatA && i < flatB);
+    var s = 0;
+    for (var k = 0; k < nh; k++){
+      s += ak[k] * ci[k];
+      var nr = cr[k] * wr[k] - ci[k] * wi[k];
+      ci[k] = cr[k] * wi[k] + ci[k] * wr[k];
+      cr[k] = nr;
+      if (!hold) ak[k] *= dp[k];
+    }
+    var g = i < atkLen ? (i / atkLen) : 1;
+    if (i > len - fadeLen){ g *= (len - i) / fadeLen }
+    var v = s * g;
+    d[i] = v;
+    if (v > peak) peak = v; else if (-v > peak) peak = -v;
+  }
+
+  /* 击弦噪声：一阶低通滤过的白噪，铺在音头 60 ms 内 */
+  if ((T.hammer || 0) > 0.01){
+    var cut = Math.min(0.92, Math.max(0.12, (f0 * 5.5) / sr));
+    var z = 0, hl = Math.floor(sr * 0.06), hk = T.hammer * 0.32;
+    for (var j = 0; j < hl && j < len; j++){
+      z += cut * ((Math.random()*2 - 1) - z);
+      d[j] += z * hk * Math.exp(-j / (sr * 0.018));
+    }
+  }
+
+  if (peak > 0.0001){ var sc = 0.85 / peak; for (var q2 = 0; q2 < len; q2++) d[q2] *= sc }
+  buf._loopA = flatA; buf._loopB = flatB;
+  return buf;
+}
+
+function getSample(ctx, T, midi){
+  var sig = (T.label || 'x') + '|' + ctx.sampleRate;
+  if (sig !== bankSig){ bank = {}; bankSig = sig }
+  var key = sig + '|' + midi;
+  var b = bank[key];
+  if (!b){ b = buildSample(ctx, T, midi); bank[key] = b }
+  return b;
+}
+
+function velGain(v){
+  var x = (v == null ? 80 : v);
+  if (x > 1.5) x = x / 127;          // 后端给的是 0–127
+  return Math.max(0.28, Math.min(1.20, 0.28 + x * 1.05));
+}
+
+/* 把量化网格换成真实播放时刻。三连音在网格里是 1/1/2 的近似，
+   直接用会听成"前赶后拖"的摇摆感，这里按 1/3 拍精确摆位。 */
+function buildEvents(notes, unit){
+  var beatUn = 4;                              // 一拍 = 4 个十六分格
+  var trips = {}, out = [], used = [];
+  for (var i = 0; i < notes.length; i++){
+    var n = notes[i];
+    if (n.trip){ (trips[n.trip] = trips[n.trip] || []).push(n) }
+  }
+  Object.keys(trips).forEach(function(k){
+    var g = trips[k].slice().sort(function(a,b){ return a.start - b.start });
+    if (g.length !== 3) return;
+    var base = g[0].start, step = beatUn / 3;
+    for (var j = 0; j < 3; j++){
+      used.push(g[j]);
+      out.push({ t: (base + j * step) * unit, dur: step * unit, midi: g[j].midi, vel: g[j].vel });
+    }
+  });
+  for (var q = 0; q < notes.length; q++){
+    var n2 = notes[q];
+    if (used.indexOf(n2) >= 0) continue;
+    out.push({ t: n2.start * unit, dur: Math.max(0.05, n2.dur * unit), midi: n2.midi, vel: n2.vel });
+  }
+  out.sort(function(a,b){ return a.t - b.t || a.midi - b.midi });
+  return out;
 }
 
 function playNoteSequence(){
@@ -1292,54 +1491,55 @@ function playNoteSequence(){
   }
   if (synth.playing){ stopAudio(); return; }
 
-  var AC = window.AudioContext || window.webkitAudioContext;
-  if (!AC){ alert('这个浏览器不支持 Web Audio，试听用不了。'); return }
-
-  var ctx = new AC();
-  audioCtx = ctx;
-  if (ctx.state === 'suspended') ctx.resume();
+  var ctx = ensureCtx();
+  if (!ctx){ alert('这个浏览器不支持 Web Audio，试听用不了。'); return }
 
   var T = TIMBRES[synth.timbre] || TIMBRES.piano;
-  var wave   = makeWave(ctx, T.spec);
-  var noise  = makeNoiseBuffer(ctx);
+  var unit = (60 / (state.bpm || 100)) / 4 / (synth.speed || 1);
+  var evs = buildEvents(state.notes, unit);
+  if (!evs.length){ alert('没有可发声的音符。'); return }
+
+  /* 先把用到的音高采样合成好，播放期间就不会有生成采样造成的顿挫 */
+  var need = {}, nl = [];
+  evs.forEach(function(e){ if (!need[e.midi]){ need[e.midi] = 1; nl.push(e.midi) } });
+  nl.forEach(function(m){ getSample(ctx, T, m) });
+
   var master = ctx.createGain();
   master.gain.setValueAtTime(0.0001, ctx.currentTime);
-  master.gain.exponentialRampToValueAtTime(0.9, ctx.currentTime + 0.25);
+  master.gain.linearRampToValueAtTime(0.92, ctx.currentTime + 0.16);
 
   var comp = ctx.createDynamicsCompressor();
   comp.threshold.value = -15; comp.knee.value = 24; comp.ratio.value = 3.4;
   comp.attack.value = 0.006;  comp.release.value = 0.24;
 
   var dry = ctx.createGain(); dry.gain.value = 0.94;
-  var wet = ctx.createGain(); wet.gain.value = 0.17;
-  var conv = ctx.createConvolver(); conv.buffer = makeImpulse(ctx, 2.4, 2.7);
+  var wet = ctx.createGain(); wet.gain.value = 0.16;
+  var conv = ctx.createConvolver(); conv.buffer = makeImpulse(ctx, 2.2, 2.7);
 
   master.connect(dry); dry.connect(comp);
   master.connect(wet); wet.connect(conv); conv.connect(comp);
   var clip = makeSoftClip(ctx);
   comp.connect(clip); clip.connect(ctx.destination);
 
-  var unit  = (60 / (state.bpm || 100)) / 4 / (synth.speed || 1);
-  var t0    = ctx.currentTime + 0.18;
-  var notes = state.notes.slice().sort(function(a,b){ return a.start - b.start });
-  var idx = 0, endAt = t0 + 0.5;
-  var beatDur = unit * 4;                                   // 一拍 = 4 个十六分
-  var perBar  = (state.timeSig && state.timeSig.beats) || 4;
-  var beatIdx = 0, beatEnd = t0 + (state.duration || 0) * unit;
+  var t0 = ctx.currentTime + 0.20;
   var clickBuf = makeClickBuffer(ctx);
+  var perBar = (state.timeSig && state.timeSig.beats) || 4;
+  var beatDur = unit * 4;
 
-  /* 同时发声最多几个音：和弦越密，单音就压得越轻，否则十指全下必然爆音 */
+  /* 同时发声的音越多，单音越轻，否则十指全下必然爆音 */
   var maxPoly = (function(){
     var ev = [];
-    notes.forEach(function(n){ ev.push([n.start, 1]); ev.push([n.start + n.dur, -1]) });
+    evs.forEach(function(n){ ev.push([n.t, 1]); ev.push([n.t + n.dur, -1]) });
     ev.sort(function(a,b){ return a[0] - b[0] || a[1] - b[1] });
     var cur = 0, mx = 0;
     ev.forEach(function(e){ cur += e[1]; if (cur > mx) mx = cur });
     return Math.max(1, mx);
   })();
-  var polyScale = Math.min(1, 2.4 / Math.pow(maxPoly, 0.75));
+  var polyScale = Math.min(1, 2.2 / Math.pow(maxPoly, 0.7));
 
-  /* 节拍器：木鱼声，每小节第一拍重音 */
+  var endAt = 0;
+  evs.forEach(function(e){ if (e.t + e.dur > endAt) endAt = e.t + e.dur });
+
   function click(t, accented){
     var src = ctx.createBufferSource();
     src.buffer = clickBuf;
@@ -1348,91 +1548,70 @@ function playNoteSequence(){
     bp.frequency.value = accented ? 1150 : 950;
     bp.Q.value = 1.5;
     var cg = ctx.createGain();
-    cg.gain.setValueAtTime(accented ? 0.62 : 0.34, t);
+    cg.gain.setValueAtTime(accented ? 0.55 : 0.30, t);
     cg.gain.exponentialRampToValueAtTime(0.0001, t + 0.075);
     src.connect(bp); bp.connect(cg); cg.connect(comp);
     src.start(t); src.stop(t + 0.09);
   }
 
-  function voice(n){
-    var st  = t0 + n.start * unit;
-    var dur = Math.max(0.10, n.dur * unit);
-    /* 音高越高越轻，模拟真实琴键的响度分布 */
-    var peak = 0.30 * polyScale * (0.78 + Math.random()*0.30) * Math.pow(200 / Math.max(80, 440*Math.pow(2,(n.midi-69)/12)), 0.22);
-    var f = 440 * Math.pow(2, (n.midi - 69) / 12) * Math.pow(2, (T.oct || 0) / 12);
-
-    var osc = ctx.createOscillator();
-    osc.setPeriodicWave(wave);
-    osc.frequency.value = f;
-    osc.detune.value = (Math.random()*2 - 1) * (T.detune || 3);
-
-    var lp = ctx.createBiquadFilter();
-    lp.type = 'lowpass';
-    lp.Q.value = 0.72;
-    var b0 = Math.min(18000, f * T.bright);
-    var b1 = Math.min(18000, Math.max(f * 1.1, f * T.brightEnd));
-    lp.frequency.setValueAtTime(b0, st);
-    lp.frequency.exponentialRampToValueAtTime(Math.max(240, b1), st + Math.max(0.22, T.decay * 1.8));
-
+  function voice(e){
+    var buf = getSample(ctx, T, e.midi);
+    var src = ctx.createBufferSource();
+    src.buffer = buf;
     var g = ctx.createGain();
-    var susT = st + T.attack + Math.max(0.04, T.decay);
-    var sus  = Math.max(0.0004, peak * T.sustain);
-    var off  = Math.max(susT + 0.01, st + dur);
+    var st = t0 + e.t;
+    var noteLen = Math.max(0.06, e.dur);
+    var f = 440 * Math.pow(2, (e.midi - 69) / 12);
+    var peak = 0.30 * polyScale * velGain(e.vel) * Math.pow(200 / Math.max(80, f), 0.20);
+    peak = Math.min(0.55, Math.max(0.05, peak));
+
+    /* 采样自己带着衰减曲线，这里不再按时值硬切。
+       以前一切到十六分（90 ms）就掐断，密集跑动听起来是一串"嗒嗒"的点击，
+       既闷又像节奏不稳；让音自然衰减（有踏板的感觉）才像琴。 */
     g.gain.setValueAtTime(0.0001, st);
-    g.gain.exponentialRampToValueAtTime(Math.max(0.001, peak), st + T.attack);
-    g.gain.exponentialRampToValueAtTime(sus, susT);
-    /* 长音在余下时间继续缓慢衰减，接近真钢琴/真弦的"余韵"，不是电子管风琴那种死平 */
-    if (off > susT + 0.12) g.gain.exponentialRampToValueAtTime(Math.max(0.0004, sus * 0.35), off);
-    else g.gain.setValueAtTime(sus, off);
-    g.gain.exponentialRampToValueAtTime(0.0001, off + T.release);
+    g.gain.linearRampToValueAtTime(peak, st + 0.006);
 
-    osc.connect(lp); lp.connect(g); g.connect(master);
-    osc.start(st);
-    osc.stop(off + T.release + 0.06);
+    var ring = Math.min(1.22, (buf.duration || 1.2));
+    var endT = st + Math.max(noteLen, ring);
 
-    /* 击弦 / 拨弦的瞬态噪声，缺了它听起来就只是电子音 */
-    if (T.hammer > 0.01){
-      var nb = ctx.createBufferSource();
-      nb.buffer = noise;
-      var bp = ctx.createBiquadFilter();
-      bp.type = 'bandpass';
-      bp.frequency.value = Math.min(7000, Math.max(500, f * 5.5));
-      bp.Q.value = 1.1;
-      var ng = ctx.createGain();
-      ng.gain.setValueAtTime(Math.max(0.0008, peak * T.hammer * 0.55), st);
-      ng.gain.exponentialRampToValueAtTime(0.0001, st + 0.045);
-      nb.connect(bp); bp.connect(ng); ng.connect(master);
-      nb.start(st); nb.stop(st + 0.06);
+    /* 长音音色（弦乐/电钢）走整周期循环，长音不会半路没声 */
+    if (buf._loopB > buf._loopA && noteLen > 1.1){
+      src.loop = true;
+      src.loopStart = buf._loopA / ctx.sampleRate;
+      src.loopEnd = buf._loopB / ctx.sampleRate;
     }
-
-    endAt = Math.max(endAt, off + T.release + 0.1);
+    src.connect(g); g.connect(master);
+    src.start(st);
+    src.stop(Math.min(st + 6.0, endT + 0.05));
   }
 
   synth.master = master;
   synth.playing = true;
   syncPlayBtn();
 
-  /* 分窗调度：只提前 2 秒铺节点，长曲也不会一次建上万个振荡器 */
+  var idx = 0, beatIdx = 0;
+  /* 分窗调度：只提前 0.9 秒铺节点，长曲也不会一次建上万个源 */
   function pump(){
-    if (!synth.playing || !audioCtx) return;
-    var horizon = ctx.currentTime + 2.2;
-    while (idx < notes.length && t0 + notes[idx].start * unit < horizon){
-      voice(notes[idx]); idx++;
+    if (!synth.playing) return;
+    var horizon = ctx.currentTime + 0.9 - t0;
+    var guard = 0;
+    while (idx < evs.length && evs[idx].t < horizon && guard++ < 400){
+      voice(evs[idx]); idx++;
     }
     if (synth.metronome){
-      while (beatIdx * beatDur < (horizon - t0) && t0 + beatIdx * beatDur <= beatEnd){
+      while (beatIdx * beatDur < horizon && beatIdx * beatDur <= endAt + 0.1){
         click(t0 + beatIdx * beatDur, beatIdx % perBar === 0);
         beatIdx++;
       }
     }
-    if (idx >= notes.length && ctx.currentTime > endAt){
+    if (idx >= evs.length && ctx.currentTime > t0 + endAt + 0.6){
       if (synth.timer){ clearInterval(synth.timer); synth.timer = null }
       if (synth.loop){ stopAudio(); setTimeout(playNoteSequence, 160); return }
       stopAudio();
     }
   }
   pump();
-  synth.timer = setInterval(pump, 220);
+  synth.timer = setInterval(pump, 100);
 }
 
 /* ---------- 8. 波形绘制 ---------- */

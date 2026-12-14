@@ -24,7 +24,7 @@ TMP = BASE_DIR / "tmp"
 TMP.mkdir(exist_ok=True)
 CACHE_DIR = BASE_DIR / "cache"          # 同一份音频 + 同一套参数，第二次直接秒出
 CACHE_DIR.mkdir(exist_ok=True)
-CACHE_VERSION = "0.4.6"
+CACHE_VERSION = "0.4.7"
 
 
 def _cache_key(audio_sha1: str, engine: str, separate: str, mode: str) -> str:
@@ -1249,7 +1249,7 @@ def transcribe(wav_path: pathlib.Path, title='未命名', engine='auto', separat
         "abc": abc,
         "jianpuSvg": jianpu_svg,
         "timeSig": {"beats": time_sig[0], "unit": time_sig[1]},
-        "notes": [{k: n[k] for k in ("start", "dur", "midi", "trip") if k in n} for n in notes],
+        "notes": [{k: n[k] for k in ("start", "dur", "midi", "vel", "trip", "tpos") if k in n} for n in notes],
         "bpm": round(bpm),
         "keyName": key_name,
         "keySig": key_sig,
@@ -1300,7 +1300,7 @@ def download_audio(url: str, outdir: pathlib.Path) -> pathlib.Path:
 def health():
     import importlib.util as _iu
     return {
-        "ok": True, "name": "pickscore", "version": "0.4.6",
+        "ok": True, "name": "pickscore", "version": "0.4.7",
         "engines": ["auto", "piano", "basic"],
         "modes": ["fast", "refine"],
         "separators": {
@@ -1347,8 +1347,7 @@ async def api_jianpu_print(body: PrintIn):
         ts = (int(body.timeSig.get("beats", 4)), int(body.timeSig.get("unit", 4)))
         # 190mm 版心 ÷ 1120px → 277mm 版心高 ≈ 1630px
         page_h = int(round(1630 * (1120.0 / width)))
-        notes = [{k: n[k] for k in ("start", "dur", "midi") if k in n} |
-                 {"vel": n.get("vel", 80)} for n in body.notes]
+        notes = [{k: n[k] for k in ("start", "dur", "midi", "vel", "trip", "tpos") if k in n} for n in body.notes]
         pages = JI.render_jianpu(notes, bpm=float(body.bpm), key_name=body.keyName,
                                  time_sig=ts, width=width, title=body.title[:60],
                                  page_height=page_h)

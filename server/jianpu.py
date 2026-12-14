@@ -1,4 +1,4 @@
-﻿# -*- coding: utf-8 -*-
+# -*- coding: utf-8 -*-
 """简谱渲染器：把量化后的音符排成一张能看的简谱（SVG）。
 
 按简谱的记谱规则来，不是"数字加横线"的草稿：
@@ -25,10 +25,11 @@ KEY_TONIC = {"C": 0, "C#": 1, "Db": 1, "D": 2, "D#": 3, "Eb": 3, "E": 4, "F": 5,
              "F#": 6, "Gb": 6, "G": 7, "G#": 8, "Ab": 8, "A": 9, "A#": 10,
              "Bb": 10, "B": 11}
 
-DIGIT_W = 18.0
+DIGIT_W = 15.0
+ACC_W = 7.5
 DASH_W = 21.0
 DOT_W = 8.0
-GAP = 7.0
+GAP = 4.5
 CHORD_GAP = 26.0
 ROW_GAP = 64.0
 PAD = 9.0
@@ -96,7 +97,13 @@ class _Item:
 
 
 def _item_w(it):
-    return DIGIT_W + (DOT_W if it.dot else 0) + it.dashes * DASH_W
+    """一个 item 的横向占地。变音记号画在数字左边，必须计入宽度，
+    否则密集段落里 ♭6 会压到前一个音上。"""
+    acc = getattr(it, "accs", None) or []
+    w = DIGIT_W + (DOT_W if it.dot else 0) + it.dashes * DASH_W
+    if any(a for a in acc):
+        w += ACC_W
+    return w
 
 
 def _rest_item(start, end):
@@ -184,25 +191,60 @@ def _bar_min_w(items):
     return w + GAP * max(0, len(items) - 1)
 
 
-def _pack_lines(min_ws, avail, max_bars=6):
-    """按最小宽度贪心装行，保证每行至少一小节。"""
-    lines, cur, cur_w = [], 0, 0.0
-    for i, w in enumerate(min_ws):
-        if i > cur and (cur_w + w > avail or i - cur >= max_bars):
-            lines.append((cur, i))
-            cur, cur_w = i, 0.0
-        cur_w += w
-    if cur < len(min_ws):
-        lines.append((cur, len(min_ws)))
+def _pack_lines(min_ws, avail, max_bars=6, min_bars=2):
+    """把小节分行。
+
+    以前是贪心：能塞就塞，结果一行挤 6 小节、下一行只剩 1 小节，版面参差。
+    现在用动态规划，代价 = 行宽与版心的相对留白的平方和（末行不计），
+    再给"只有 1 小节的行"加罚，行长就均匀了。"""
+    n = len(min_ws)
+    if n == 0:
+        return []
+    INF = float("inf")
+    best = [INF] * (n + 1)
+    back = [0] * (n + 1)
+    best[0] = 0.0
+    for i in range(n):
+        if best[i] == INF:
+            continue
+        w = 0.0
+        for j in range(i, min(n, i + max_bars)):
+            w += min_ws[j]
+            if w > avail and j > i:
+                break
+            cnt = j - i + 1
+            last = (j + 1 == n)
+            slack = max(0.0, avail - w) / max(1.0, avail)
+            cost = 0.0 if last else slack * slack
+            if cnt < min_bars and not last:
+                cost += 0.65
+            if w > avail:
+                cost += 3.0
+            cost += 0.03                       # 行数少一点更紧凑
+            if best[i] + cost < best[j + 1]:
+                best[j + 1] = best[i] + cost
+                back[j + 1] = i
+    lines, k = [], n
+    while k > 0:
+        i = back[k]
+        lines.append((i, k))
+        k = i
+    lines.reverse()
     return lines
 
 
-def _place_bar(items, bar_x, bar_w, bar_start, upb):
-    """小节内按时间比例落字，再从左到右压住最小间距。"""
+def _place_bar(items, bar_x, bar_w, bar_start, upb, beat=4, beat_gap=0.62):
+    """小节内落字：按时间比例排，跨拍时多给一点空隙。
+
+    简谱讲究"按拍分组"，一拍四个十六分如果不分组，整小节就是一串等距的点，
+    眼睛没法分拍。这里把每跨一拍当作多算 beat_gap 格宽度，拍内自然收紧、拍间自然分开。"""
     inner = max(1.0, bar_w - 2 * PAD)
+    beats = max(1, int(round(upb / float(beat))))
+    extra = beat_gap * (beats - 1)
     for it in items:
         off = max(0.0, min(upb, it.start - bar_start))
-        it.x = bar_x + PAD + inner * off / upb
+        b = int(off // beat)
+        it.x = bar_x + PAD + inner * (off + beat_gap * b) / (upb + extra)
     prev = None
     for it in items:
         if prev is not None:
@@ -210,12 +252,23 @@ def _place_bar(items, bar_x, bar_w, bar_start, upb):
             if it.x < need:
                 it.x = need
         prev = it
-    # 万一压到了右边的小节线，整小节整体左移
+    # 万一压到了右边的小节线：先按比例回压，再不行才整块左移，
+    # 左移不许越过本小节左边界，否则会压到上一小节的数字上。
     last = items[-1]
     over = (last.x + last.w) - (bar_x + bar_w - PAD)
     if over > 0:
+        span = (items[-1].x - items[0].x) or 1.0
+        squeeze = min(0.22, over / span)
         for it in items:
-            it.x -= over
+            it.x -= (it.x - items[0].x) * squeeze
+        last = items[-1]
+        over = (last.x + last.w) - (bar_x + bar_w - PAD)
+        if over > 0:
+            for it in items:
+                it.x -= over
+            if items[0].x < bar_x + 2:
+                for it in items:
+                    it.x = max(bar_x + 2, it.x)
     return items
 
 
@@ -260,7 +313,8 @@ def _dyn_y(it0, yy):
         if it0.accs[i]:
             busy.append(cy - 6)
         if it0.octs[i] > 0:
-            busy.append(cy - 17)
+            for k in range(min(it0.octs[i], 3)):
+                busy.append(cy - 17 - 7 * k)
     for dy in (-32.0, -46.0, -60.0, -74.0):
         y = yy + dy
         if all(abs(y - b) > 14 for b in busy):
@@ -283,9 +337,9 @@ def _draw_item(it, y, ink, draw_under=True):
             for k in range(min(octv, 3)):
                 p.append(f'<circle cx="{x+DIGIT_W/2:.1f}" cy="{cy-17-k*7:.1f}" r="1.7" fill="{ink}"/>')
         elif octv < 0:
-            base = cy + 22 + (it.under * 4.5 if draw_under else 9)
+            base = cy + 26 + (it.under * 4.8 if draw_under else 10)
             for k in range(min(-octv, 3)):
-                p.append(f'<circle cx="{x+DIGIT_W/2:.1f}" cy="{base+k*6.5:.1f}" r="1.7" fill="{ink}"/>')
+                p.append(f'<circle cx="{x+DIGIT_W/2:.1f}" cy="{base+k*7.0:.1f}" r="1.7" fill="{ink}"/>')
     if draw_under:
         for l in range(it.under):
             yy = y + 8 + l * 4.6
@@ -379,12 +433,12 @@ def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
     for a, b in lines:
         hR = max([stack(mR[i]) if i < len(mR) else 1 for i in range(a, b)] or [1])
         hL = max([stack(mL[i]) if i < len(mL) else 1 for i in range(a, b)] or [1])
-        top = (hR - 1) * CHORD_GAP + 34
-        gap = max(40, ROW_GAP - 24 + (hL - 1) * CHORD_GAP) if two_staff else 0
+        top = (hR - 1) * CHORD_GAP + 40          # 上加点、延音弧、力度记号都要地方
+        gap = max(52, 44 + (hL - 1) * CHORD_GAP) if two_staff else 0
         geo.append((top, gap, (hL - 1) * CHORD_GAP))
 
     header_h = 96 if title else 68
-    line_h = [t + g + bot + 40 for (t, g, bot) in geo]
+    line_h = [t + g + bot + 30 for (t, g, bot) in geo]
     total_h = header_h + sum(line_h) + 36
 
     letters = "C C# D D# E E F F# G G# A A# B".split()
@@ -429,7 +483,7 @@ def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
                     f'C{ml-23} {mid+k*0.5}, {ml-21} {y1-k*0.6}, {ml-9} {y1}" '
                     f'fill="none" stroke="{ink}" stroke-width="1.6"/>')
 
-            buf.append(f'<text x="{ml-26}" y="{yr-40}" font-size="10.5" fill="{faint}" text-anchor="end">{a+1}</text>')
+            buf.append(f'<text x="{ml-34}" y="{((yr-30)+(yl+22))/2+4:.1f}" font-size="10.5" fill="{faint}" text-anchor="end">{a+1}</text>')
 
             for ms, yy in ((mR, yr), (mL, yl)):
                 if not two_staff and ms is mL:
