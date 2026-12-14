@@ -29,6 +29,7 @@ DEFAULTS = {
     "quantize_block": 8.0,     # 量化分块（秒），块内一个局部速度，块间重锚
     "min_density_piano": 0.25, # 音符密度低于这个就判为"不像钢琴"，回退通用引擎
     "use_beat_tracker": True,  # 用 beat_this 的拍点/强拍做量化与小节线；关掉就退回起音间隔估速
+    "sustain_k": 1.0,          # 音尾校正系数。1.0 = 关闭。实测调到 0.6 只让最松的 offset_ratio=1.0 好看，0.2/0.5 口径反而掉到 0.70/0.81（见 精度审计.md），保持关闭
 
     # 分离
     "separator": "auto",       # auto | piano | vocals | none
@@ -100,3 +101,5 @@ def setup_logging():
     fh.setFormatter(fmt)
     root.addHandler(fh)
     return root
+
+
