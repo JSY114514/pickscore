@@ -438,6 +438,75 @@ def quantize(raw, info, subdiv=4):
                 trip_of[i] = trip_id
                 trip_rank[i] = rank
 
+    # 2.7) 装饰音：颤音 / 上波音 / 下波音 / 回音
+    #      判据全部落在「真实的音高序列 + 真实的秒数」上，不信量化后的格子——
+    #      装饰音本来就短到一格装不下，只看格子必然全糊成十六分。
+    single = []                            # 单音簇：(簇号, 音高, 起点, 终点)
+    for k, c in enumerate(clusters):
+        if len(c["notes"]) == 1 and k not in trip_of:
+            r = c["notes"][0]
+            if (r["e"] - r["s"]) <= 0.30:
+                single.append((k, r["midi"], r["s"], r["e"]))
+
+    orn_head = {}      # 簇号 → 种类；被它吃掉的簇进 orn_skip
+    orn_skip = set()
+
+    def _adj(i, k):
+        """第 i 个与第 i+k 个单音簇的簇号真的相邻（中间没被和弦切开）。"""
+        return (i + k) < len(single) and single[i + k][0] == single[i][0] + k
+
+    def _trill_len(i):
+        """从第 i 个音起，两音交替（主-上-主-上…）连续多少个，附带检查间隔。"""
+        p, q = single[i][1], single[i + 1][1]
+        if q <= p or not (1 <= q - p <= 2):
+            return 0
+        run = 1
+        while _adj(i, run):
+            want = q if run % 2 else p
+            if single[i + run][1] != want:
+                break
+            if single[i + run][2] - single[i + run - 1][2] > 0.13:
+                break
+            if single[i + run][3] - single[i][2] > 1.6:
+                break
+            run += 1
+        return run
+
+    i = 0
+    while i < len(single):
+        # —— 颤音：一对相邻音反复交替，至少 5 个音 ——
+        run = _trill_len(i) if i + 1 < len(single) else 0
+        if run >= 5:
+            orn_head[single[i][0]] = "trill"
+            for d in range(1, run):
+                orn_skip.add(single[i + d][0])
+            i += run
+            continue
+
+        # —— 回音：高-主-低-主 四个音，总时长不超过 0.5 秒 ——
+        if i + 3 < len(single) and _adj(i, 1) and _adj(i, 2) and _adj(i, 3):
+            a1, p1, b1, p2 = (single[i][1], single[i + 1][1],
+                              single[i + 2][1], single[i + 3][1])
+            if ((a1 - p1) in (1, 2) and (p1 - b1) in (1, 2) and p2 == p1
+                    and single[i + 3][3] - single[i][2] <= 0.50
+                    and single[i + 3][2] - single[i][2] <= 0.42):
+                orn_head[single[i + 1][0]] = "turn"
+                orn_skip.update((single[i][0], single[i + 2][0], single[i + 3][0]))
+                i += 4
+                continue
+
+        # —— 波音：主-邻音-主 三个音，总时长不超过 0.35 秒 ——
+        if i + 2 < len(single) and _adj(i, 1) and _adj(i, 2):
+            p1, q1, p2 = single[i][1], single[i + 1][1], single[i + 2][1]
+            if (p2 == p1 and 1 <= abs(q1 - p1) <= 2
+                    and single[i + 2][3] - single[i][2] <= 0.35
+                    and single[i + 2][2] - single[i][2] <= 0.28):
+                orn_head[single[i][0]] = "umordent" if q1 > p1 else "mordent"
+                orn_skip.update((single[i + 1][0], single[i + 2][0]))
+                i += 3
+                continue
+        i += 1
+
     # 3) 时值：按局部拍长换算成十六分，至少一格；
     #    上限只由「同一个音高的下一次起音」和小节线决定——不能按全局下一个起音截断，
     #    否则低音长音会被上方的快速跑动切成一格一格（整曲 95.7% 都成了十六分）。
@@ -450,13 +519,36 @@ def quantize(raw, info, subdiv=4):
 
     notes, seen = [], set()
     grace_pend = []          # 待挂到下一个主音上的装饰音
+    orn_tail = {}            # 装饰音头簇号 → 它最后一个音的簇号（时值补到这里）
+    for j, (k0, _q) in enumerate(orn_head.items()):
+        end = k0
+        while (end + 1) < len(clusters) and (end + 1) in orn_skip:
+            end += 1
+        orn_tail[k0] = end
     for k, c in enumerate(clusters):
         u = units[k]
         bar_end = (u // bar_units + 1) * bar_units
+        if k in orn_skip:
+            continue
 
         # 装饰音（倚音/回音里的单音）：单个音、真实时值极短、且紧贴下一个起音。
         # 它不该占一个十六分格——占了话谱面上主音前会多出一个十六分休止，
         # 所以这里不生成音符，只记下音高，挂到下一个主音的 "gr" 上。
+        if k in orn_head:
+            kind = orn_head[k]
+            tail = orn_tail.get(k, k)
+            nxt = units[tail + 1] if tail + 1 < len(clusters) else None
+            d = max(1, (nxt - u)) if nxt is not None else max(1, int(c["notes"][0]["dur"]))
+            note = {"start": u, "dur": d, "midi": c["notes"][0]["midi"],
+                    "vel": c["notes"][0].get("vel", 80), "orn": kind}
+            if grace_pend:
+                note["gr"] = list(grace_pend)
+                grace_pend = []
+            if (u, note["midi"]) not in seen:
+                seen.add((u, note["midi"]))
+                notes.append(note)
+            continue
+
         if len(c["notes"]) == 1 and k not in trip_of:
             r0 = c["notes"][0]
             nxt = clusters[k + 1]["t"] if k + 1 < len(clusters) else None

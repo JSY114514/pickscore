@@ -25,7 +25,7 @@ TMP = BASE_DIR / "tmp"
 TMP.mkdir(exist_ok=True)
 CACHE_DIR = BASE_DIR / "cache"          # 同一份音频 + 同一套参数，第二次直接秒出
 CACHE_DIR.mkdir(exist_ok=True)
-CACHE_VERSION = "0.6.0"          # 0.6.0：返回体多了 tempos/graceCount，旧缓存不能复用
+CACHE_VERSION = "0.7.0"          # 0.7.0：调性表改 24 调 + 装饰音分类，旧缓存不能复用
 
 
 def _cache_key(audio_sha1: str, engine: str, separate: str, mode: str) -> str:
@@ -398,16 +398,47 @@ def transcribe_basic(wav_path: pathlib.Path):
 # ============================================================
 PC_NAME = ['C', '^C', 'D', '^D', 'E', 'F', '^F', 'G', '^G', 'A', '^A', 'B']
 PC_NAME_ALL = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B']
+PC_NAME_FLAT = ['C', '_D', 'D', '_E', 'E', 'F', '_G', 'G', '_A', 'A', '_B', 'B']
+_DEG = {'C': 0, 'D': 2, 'E': 4, 'F': 5, 'G': 7, 'A': 9, 'B': 11}
 
-SHARP_KEYS = {
-    0:  ('C',  []),
-    7:  ('G',  ['F']),
-    2:  ('D',  ['F', 'C']),
-    9:  ('A',  ['F', 'C', 'G']),
-    4:  ('E',  ['F', 'C', 'G', 'D']),
-    11: ('B',  ['F', 'C', 'G', 'D', 'A']),
-    6:  ('F#', ['F', 'C', 'G', 'D', 'A', 'E']),
+# 装饰音 → ABC 装饰记号（abcjs 都能画）。区分上下波音：
+# 上波音（主-高-主）是 !uppermordent!，下波音（主-低-主）是 !mordent!。
+ORN_TAG = {'trill': '!trill!', 'umordent': '!uppermordent!',
+           'mordent': '!mordent!', 'turn': '!turn!'}
+
+# 24 个调全部枚举：主音音级 → (调名, 五度数)。五度数为负是降号调。
+# 以前只有 7 个升号调，F / Bb / Eb / Ab / Db 这些降号调一律落回 C 大调，
+# 于是这些曲子谱头看着是 C、每个降号音还得单独写临时记号；小调的调号也
+# 取的是关系大调，降号小调（Cm / Gm / Fm / Bbm / Ebm）同样全错。
+MAJOR_KEYS = {
+    0: ('C', 0),   7: ('G', 1),   2: ('D', 2),   9: ('A', 3),
+    4: ('E', 4),   11: ('B', 5),  6: ('F#', 6),
+    5: ('F', -1),  10: ('Bb', -2), 3: ('Eb', -3), 8: ('Ab', -4), 1: ('Db', -5),
 }
+MINOR_KEYS = {
+    9: ('Am', 0),  4: ('Em', 1),  11: ('Bm', 2),  6: ('F#m', 3),
+    1: ('C#m', 4), 8: ('G#m', 5),
+    2: ('Dm', -1), 7: ('Gm', -2),  0: ('Cm', -3),  5: ('Fm', -4),
+    10: ('Bbm', -5), 3: ('Ebm', -6),
+}
+_SHARP_ORDER = ['F', 'C', 'G', 'D', 'A', 'E', 'B']
+_FLAT_ORDER = ['B', 'E', 'A', 'D', 'G', 'C', 'F']
+
+
+def sig_letters(fifths):
+    """调号里的升降音字母：五度数为正取升号序，为负取降号序。"""
+    n = int(fifths)
+    if n >= 0:
+        return _SHARP_ORDER[:n]
+    return _FLAT_ORDER[:-n]
+
+
+def key_of(root, is_minor):
+    """(调名, 五度数) —— 24 个调都在这两张表里，查不到退回 C。"""
+    return (MINOR_KEYS if is_minor else MAJOR_KEYS).get(int(root) % 12,
+                                                      ('Cm' if is_minor else 'C',
+                                                       -3 if is_minor else 0))
+
 
 MAJ_PROFILE = [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88]
 MIN_PROFILE = [6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17]
@@ -482,12 +513,21 @@ def key_from_music21(notes, bpm):
         return None
 
 
-def midi_to_abc(midi: int, key_sig: dict) -> str:
+def midi_to_abc(midi: int, key_sig: dict, flat=False) -> str:
+    """音高 → ABC 音名。flat=True（降号调）时用降号拼法，
+    否则 Eb 会被写成 D#、Bb 写成 A#，谱面一看就不是人写的。"""
     pc = midi % 12
-    name = PC_NAME[pc]
+    name = (PC_NAME_FLAT if flat else PC_NAME)[pc]
     letter = name[-1]
-    if name.startswith('^') and key_sig.get(letter):
-        name = letter
+    if name.startswith(('^', '_')) and key_sig.get(letter):
+        name = letter               # 调号里已经带了这个升降，音名写本位
+    # 调号里的升降音要写成「本位字母」：F# 大调的 E#（=F）、Ebm 的 Cb（=B）
+    # 这类音，以前会被写成 F 加临时升号、或直接写成 B，音高对但谱面不通。
+    for _l in key_sig:
+        _d = _DEG[_l]
+        if (_d + 1) % 12 == pc or (_d - 1) % 12 == pc:
+            name = _l
+            break
     octave = midi // 12 - 1
     s = name
     if octave >= 5:
@@ -497,7 +537,7 @@ def midi_to_abc(midi: int, key_sig: dict) -> str:
     return s
 
 
-def build_abc(notes, title='未命名', key_name='C', key_sig=None, bpm=100, time_sig=(4, 4)):
+def build_abc(notes, title='未命名', key_name='C', key_sig=None, bpm=100, time_sig=(4, 4), flat=False):
     """按制谱规矩出 ABC 谱。
 
     以前这里写死 M:4/4、每小节 16 格，所有音符用空格隔开 —— 于是 3/4 的曲子
@@ -522,12 +562,14 @@ def build_abc(notes, title='未命名', key_name='C', key_sig=None, bpm=100, tim
         if st not in index:
             index[st] = len(grouped)
             grouped.append({"start": st, "dur": max(1, int(n["dur"])),
-                            "midis": [n["midi"]], "gr": gr})
+                            "midis": [n["midi"]], "gr": gr, "orn": n.get("orn")})
         else:
             g = grouped[index[st]]
             if n["midi"] not in g["midis"]:
                 g["midis"].append(n["midi"])
             g["dur"] = max(g["dur"], int(n["dur"]))
+            if n.get("orn") and not g.get("orn"):
+                g["orn"] = n["orn"]
             for m in gr:
                 if m not in g["gr"]:
                     g["gr"].append(m)
@@ -549,11 +591,13 @@ def build_abc(notes, title='未命名', key_name='C', key_sig=None, bpm=100, tim
 
     def token_of(g):
         if len(g["midis"]) == 1:
-            tok = midi_to_abc(g["midis"][0], key_sig)
+            tok = midi_to_abc(g["midis"][0], key_sig, flat)
         else:
-            tok = "[" + "".join(midi_to_abc(m, key_sig) for m in sorted(g["midis"])) + "]"
+            tok = "[" + "".join(midi_to_abc(m, key_sig, flat) for m in sorted(g["midis"])) + "]"
         if g.get("gr"):                       # 倚音：无时值，写在主音前面
-            tok = "{" + "".join(midi_to_abc(m, key_sig) for m in g["gr"]) + "}" + tok
+            tok = "{" + "".join(midi_to_abc(m, key_sig, flat) for m in g["gr"]) + "}" + tok
+        if g.get("orn"):                      # 颤音 / 波音 / 回音：记在音符上方
+            tok = ORN_TAG.get(g["orn"], "") + tok
         return tok
 
     def dstr(d):
@@ -1388,12 +1432,10 @@ def transcribe(wav_path: pathlib.Path, title='未命名', engine='auto', separat
         kk = key_from_music21(notes, bpm)
         if kk:
             root, is_minor = kk
-    if is_minor:                                   # 小调调号 = 关系大调的调号
-        key_name = PC_NAME_ALL[root] + 'm'
-        sig_list = SHARP_KEYS.get((root + 3) % 12, ('C', []))[1]
-    else:
-        key_name, sig_list = SHARP_KEYS.get(root, ('C', []))
+    key_name, fifths = key_of(root, is_minor)       # 24 个调，含 6 个降号调
+    sig_list = sig_letters(fifths)
     key_sig = {l: 1 for l in sig_list}
+    key_flat = fifths < 0
 
     total = max(n["start"] + n["dur"] for n in notes)
 
@@ -1407,7 +1449,7 @@ def transcribe(wav_path: pathlib.Path, title='未命名', engine='auto', separat
     time_sig = (int(time_sig[0]), int(time_sig[1]))
 
     abc = build_abc(notes, title=title, key_name=key_name, key_sig=key_sig, bpm=bpm,
-                    time_sig=time_sig)
+                    time_sig=time_sig, flat=key_flat)
 
     _pg("theory", "调性 %s · %d/%d" % (key_name, time_sig[0], time_sig[1]))
 
@@ -1425,7 +1467,7 @@ def transcribe(wav_path: pathlib.Path, title='未命名', engine='auto', separat
     musicxml = None
     try:
         musicxml = build_musicxml(notes, bpm, wav_path.with_suffix(""), pedals=pedals,
-                                  fifths=len(sig_list), time_sig=time_sig)
+                                  fifths=fifths, time_sig=time_sig)
     except Exception:
         traceback.print_exc()
         musicxml = None
@@ -1437,13 +1479,16 @@ def transcribe(wav_path: pathlib.Path, title='未命名', engine='auto', separat
         "abc": abc,
         "jianpuSvg": jianpu_svg,
         "timeSig": {"beats": time_sig[0], "unit": time_sig[1]},
-        "notes": [{k: n[k] for k in ("start", "dur", "midi", "vel", "trip", "tpos", "gr") if k in n} for n in notes],
+        "notes": [{k: n[k] for k in ("start", "dur", "midi", "vel", "trip", "tpos", "gr", "orn") if k in n} for n in notes],
         "tempos": tempos,
         "graceCount": sum(len(n.get("gr") or []) for n in notes),
+        "ornCount": {k: sum(1 for n in notes if n.get("orn") == k)
+                     for k in ("trill", "umordent", "mordent", "turn")},
         "tempoSpread": (round(max(tempos) - min(tempos), 1) if len(tempos) > 1 else 0),
         "bpm": round(bpm),
         "keyName": key_name,
         "keySig": key_sig,
+        "keyFifths": fifths,
         "totalUnits": int(total),
         "musicxml": musicxml,
         "pedals": [{"s": round(p["s"], 2), "e": round(p["e"], 2)} for p in pedals][:600],
@@ -1491,7 +1536,7 @@ def download_audio(url: str, outdir: pathlib.Path) -> pathlib.Path:
 def health():
     import importlib.util as _iu
     return {
-        "ok": True, "name": "pickscore", "version": "0.7.0",
+        "ok": True, "name": "pickscore", "version": "0.7.1",
         "engines": ["auto", "piano", "basic"],
         "modes": ["fast", "refine"],
         "separators": {
