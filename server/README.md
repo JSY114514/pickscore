@@ -1,11 +1,12 @@
-# 拾谱 PICKSCORE v0.9.0
+# 拾谱 PICKSCORE v0.10.0
 
-声音 → 五线谱（MusicXML / ABC / MIDI）+ 专业简谱（SVG）。本地跑，不上传云端。
+声音 → 五线谱（MusicXML / ABC / MIDI）+ 专业简谱（SVG）+ 出版级印刷谱（Verovio，A4 分页）。本地跑，不上传云端。
 
-v0.9 的主线：**跟谱试听** —— 谱面跟着声音走（当前小节高亮 + 播放头 + 自动翻页 + 点谱跳转），且 1.00× 与原曲同速。
+v0.10 的主线：**出版级排版**（Verovio WASM，浏览器端，A4 分页）+ **圆滑线** + **逐音符高亮与左右手音量**。旧版主线：跟谱试听 —— 谱面跟着声音走（当前小节高亮 + 播放头 + 自动翻页 + 点谱跳转），且 1.00× 与原曲同速。
 
 ## 版本记录
 
+- **v0.10.0**：往第一梯队靠的三件事。① 出版级排版：Python 版 Verovio wheel 在 Windows 上没有字体二进制（setResourcePath 恒 False，补 Bravura/Leipzig/Tinos 五轮全无效），官方也无 Windows 二进制，MuseScore/LilyPond 未装且无管理员 —— 改走浏览器端 web/vendor/verovio-toolkit-wasm.js（7.4 MB 单文件，wasm 内嵌），新增「专业谱面」视图：A4 分页、真符杠、大括号连谱、系统左侧小节号、Ped./*、力度与圆滑线，可缩放、翻页、整篇 A4 打印；② 圆滑线：判据「同一只手 + 相邻起点 ≤6 格 + 音高跨度 ≤5 半音 + 链长 3–8 + 不跨多小节线 + 和弦不参与」，ABC 出 ( )（61 对），MusicXML 出 <slur>（48 对，Verovio 0 warning、8 页 48 条全画出）；关键教训是 **MusicXML 的 <note> 书写顺序不等于时值顺序**，按「第几次出现」配对会错 15 对，最终改成在该文件自身序列上算；③ 逐音符高亮 + 左右手音量：	k.getElementsAtTime(ms) 取当前音符、getTimeForElement(id) 反查跳转，谱面时间（恒定 148 BPM）与真实演奏时间经 gridTimes 双向折换，实测 201/217 秒能亮；左右手各接一路增益（HAND_SPLIT=58），拖滑块时正在响的音即刻变化，另有「只右 / 只左」；④ 顺手修 POST /api/rebuild 不重出 MusicXML 的 bug（改完谱印刷稿还是旧的），速度记号从 Verovio 的方块改成 ♩ = 148 文字。
 - **v0.9.0**：跟谱试听 + 1.00× 真原速。① 时间轴：`makeTimeMap` 原来按「逐小节实测 BPM」累加，133 个小节的抹平误差会累积（真实曲算出 216.6 s，网格真值 217.0 s，常量 BPM 215.4 s）；现在 `beats.quantize` 多返回 `grid`（每个十六分格的拍点真实秒数），payload 增 `gridTimes`（551 点，相对首点）与 `gridSubdiv:4`，前端按相邻拍点分段线性插值再除倍速，1.00× 谱面终点 **217.0 s**（音频 223.8 s，尾部约 7 s 静音）、1.50× 144.7 s；② 跟播：往每张页面 SVG 插 `<g class="ps-follow">`，坐标用谱面用户单位，缩放/翻页/改谱重排都不用重算；小节横坐标取 `el_type==='bar'` 的 `abselem.x`（行首小节线 abcjs 不发射，用该行最左非 bar 元素补边，每页稳定 4 段），纵坐标从 `g.abcjs-staff path` 的 `d` 里取 y 的 min/max（`abselem.top/bottom` 是音级偏移不是像素），实测 rect `y=104.74 h=126.7` 正好盖住两行大谱表；③ 配色用带 alpha 的十六进制内联属性（`rgba()` 在 sharp/librsvg 与打印里不渲染）；④ 交互：播放中点谱=跳该小节（`seekPlaybackBar`）、停止时点谱=改该音，换速度/换音色按小节接着放（按秒会在新倍速下跳偏），`#playPos` 显示「第 N/133 小节 · 0:42 / 3:37」；⑤ 顺手补 `API_BASE` 缺失后的回归与 `node --check`、函数重名检查。**遗留**：`bench_fast.py:124` 仍是 3 元组解包，单独跑会崩（不影响服务）。
 - **v0.8.0**：钢琴大谱表 + 在线改谱。① 双声部：`%%score {1 2}` + 高/低音谱号，按 `hand_of()` 分左右手（≥62 右、≤54 左、55–61 跟随上一只手），两轨各自单声部化、借格给倚音、补休止，133 小节两轨格数错 0；② 力度：每小节平均 velocity 落六档 `pp…ff`，只在变档的小节头标，统一写在低音谱表下方一行；③ 踏板：abcjs 6.4.4 的 `!ped!`/`!pedal!` **不渲染**（实测与无记号渲染长度一致），改用 `"_Ped."` 文本注解，每个踩下都标、松开只在空满整小节时标 `*`（97 + 1）；④ 装饰音上谱：MusicXML 注入 `<ornaments>`（trill-mark / mordent / inverted-mordent / turn），简谱在数字上方画 `tr ∿ ∼ ∽`；⑤ 在线改谱：`POST /api/rebuild` 收 notes+bpm+调性+拍号+踏板重排整谱（几十毫秒），前端点谱面音符弹浮层改 `♭/♯/八度/时值/删除/撤销`，靠后端 `trace=True` 输出的 `abcMap` 定位（覆盖 852/852）；⑥ 顺手修了 `API_BASE` 从未定义导致改谱与「打印简谱」都抛 `ReferenceError` 的老 bug。**未做：圆滑线自动标注**——量化后单声部化让相邻音几乎全连，自动画弧满篇都是、比不画更难读，专业做法是人工标。
 - **v0.7.1**：调性补全 + 装饰音四类。① 调性：以前 `SHARP_KEYS` 只有 7 个升号调，F / Bb / Eb / Ab / Db 一律落回 C 大调（谱头错、降号音写成升号、MusicXML 的 `<fifths>` 连符号都丢），现在 24 个调枚举成 `MAJOR_KEYS` / `MINOR_KEYS`，`sig_letters()` 推调号字母，`midi_to_abc(flat=)` 走降号拼法，调号内的异名音（F# 的 E#、Ebm 的 Cb）回写本位字母；24 调自检全通过。② 装饰音：从只有倚音扩到**颤音 / 上波音 / 下波音 / 回音**四类，判据看真实秒数与音高序列（颤音 ≥5 个交替音、间隔 ≤0.13 s；波音三音 ≤0.35 s；回音四音 ≤0.50 s），识别到就合成一个主音并标 `!trill!` / `!uppermordent!` / `!mordent!` / `!turn!`，payload 给 `ornCount`。真实曲重转：852 音符 / A 大调 / 倚音 38 / 上波音 1 / 133 小节全对齐。

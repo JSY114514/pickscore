@@ -25,7 +25,7 @@ TMP = BASE_DIR / "tmp"
 TMP.mkdir(exist_ok=True)
 CACHE_DIR = BASE_DIR / "cache"          # 同一份音频 + 同一套参数，第二次直接秒出
 CACHE_DIR.mkdir(exist_ok=True)
-CACHE_VERSION = "0.9.0"           # 0.9.0：payload 加 gridTimes（拍点真实秒数），旧缓存不能复用
+CACHE_VERSION = "0.10.0"           # 0.9.0：payload 加 gridTimes（拍点真实秒数），旧缓存不能复用
 
 
 def _cache_key(audio_sha1: str, engine: str, separate: str, mode: str) -> str:
@@ -66,7 +66,7 @@ SEG_HOP = CFG["seg_hop"]                # 每段前进步长，8→12 可省 1/3
 SEP_MODEL = CFG["sep_model"]            # 人声/伴奏分离，2-stem，CPU 可跑
 DEMUCS_MODEL = CFG["demucs_model"]      # 6-stem，能单独把钢琴轨拿出来的就是它
 
-app = FastAPI(title="拾谱 API", version="0.9.0")
+app = FastAPI(title="拾谱 API", version="0.10.0")
 
 # 网页版（豆包托管 / 本地 html）要能跨域调本机后端；后端只监听 127.0.0.1，不对外
 app.add_middleware(
@@ -567,6 +567,9 @@ def build_abc(notes, title='未命名', key_name='C', key_sig=None, bpm=100,
             prev = hand_of(n["midi"], prev)
             hands.append(prev)
 
+    # 圆滑线：按乐句判据自动标（v0.10.0），不认识的段落就不标，不做满篇弧线
+    slur_open, slur_close = slur_sets(notes, order, hands, bar_len)
+
     # 小节力度：小节内起音的平均力度 → 六档
     DYN = ((30, 'pp'), (45, 'p'), (58, 'mp'), (72, 'mf'), (92, 'f'), (10 ** 6, 'ff'))
 
@@ -720,8 +723,10 @@ def build_abc(notes, title='未命名', key_name='C', key_sig=None, bpm=100,
                         and st["last"][3] <= 2 and piece <= 2)
                 if out and not beam:
                     out.append(" ")
-                out.append(ped_prefix(s0 // bar_len) + dyn_prefix(s0 // bar_len) + tok
-                           + dstr(piece) + ("-" if tie else ""))
+                sl_open = "(" if (first and any(x in slur_open for x in g["idxs"])) else ""
+                sl_close = ")" if ((not tie) and any(x in slur_close for x in g["idxs"])) else ""
+                out.append(ped_prefix(s0 // bar_len) + dyn_prefix(s0 // bar_len) + sl_open + tok
+                           + dstr(piece) + ("-" if tie else "") + sl_close)
                 if trace:
                     trail.append({"v": voice, "b": s0 // bar_len,
                                   "t": next_tok(s0 // bar_len), "n": list(g["idxs"]),
@@ -1044,6 +1049,211 @@ def hand_of(midi, prev=None):
     return prev or (1 if midi >= 58 else 2)
 
 
+
+
+_NAME2PC = {"C": 0, "D": 2, "E": 4, "F": 5, "G": 7, "A": 9, "B": 11}
+
+
+def xml_midi_of(block):
+    """从 <note> 块里还原 MIDI 音高。"""
+    import re
+    m = re.search(r"<step>([A-G])</step>", block)
+    if not m:
+        return None
+    pc = _NAME2PC[m.group(1)]
+    a = re.search(r"<alter>(-?\d+)</alter>", block)
+    if a:
+        pc += int(a.group(1))
+    o = re.search(r"<octave>(\d+)</octave>", block)
+    if not o:
+        return None
+    return (int(o.group(1)) + 1) * 12 + pc
+
+
+def xml_note_index(xml_text):
+    """扫一遍 MusicXML，给出 {note 块在文中的起始偏移: (十六分格起点, MIDI)}。
+
+    连奏链是在「音符数组」上算的，而 <note> 块的书写顺序可能和时值顺序不同
+    （music21 会按声部/和弦重排），所以不能靠「同一音高第几次出现」对照 ——
+    那样会出现「slur 1 无法结束」的错配。这里自己累加小节内位置 + 处理
+    <chord/> / <backup> / <forward>，得到每个块真正的起点。
+    """
+    import re
+    out = {}
+    div = 1
+    mbase = 0.0          # 已过小节的累计长度（十六分格），否则每小节都会从 0 重算
+    for mm in re.finditer(r"<measure\b[^>]*>(.*?)</measure>", xml_text, re.S):
+        body = mm.group(1)
+        base = mm.start(1)
+        pos = 0
+        prev = 0
+        pmax = 0
+        for tok in re.finditer(
+                r"<divisions>(\d+)</divisions>"
+                r"|<backup>.*?<duration>(\d+)</duration>.*?</backup>"
+                r"|<forward>.*?<duration>(\d+)</duration>.*?</forward>"
+                r"|<note\b.*?</note>", body, re.S):
+            if tok.group(1):
+                div = max(1, int(tok.group(1)))
+                continue
+            if tok.group(2):
+                pos -= int(tok.group(2))
+                continue
+            if tok.group(3):
+                pos += int(tok.group(3))
+                continue
+            blk = tok.group(0)
+            if "<grace" in blk:
+                continue
+            dm = re.search(r"<duration>(\d+)</duration>", blk)
+            dur = int(dm.group(1)) if dm else 0
+            chord = "<chord" in blk
+            onset = prev if chord else pos
+            mi = xml_midi_of(blk)
+            if mi is not None:
+                out[base + tok.start()] = (mbase + onset * 4.0 / div, mi)
+            prev = onset
+            if not chord:
+                pos += dur
+                if pos > pmax:
+                    pmax = pos
+        mbase += pmax * 4.0 / div
+    return out
+
+
+def slur_tags_from_xml(xml_text, split=58, max_gap=6, max_step=5, max_len=8, min_len=3):
+    """直接从 MusicXML 自身的音符序列算圆滑线，返回 {note 块偏移: [<slur/>...]}。
+
+    为什么不在「音符数组」上算完再对照：MusicXML 里同一音高会出现多次，
+    music21 还会按声部/延音拆分重排，靠音高+次数对照必然错配（Verovio 会报
+    slur 无法结束）。这里用文件自己的顺序，开闭天然成对。
+    """
+    idx = xml_note_index(xml_text)
+    items = []
+    for off, (st, mi) in idx.items():
+        blk = None
+        items.append([st, mi, off])
+    items.sort(key=lambda x: (x[0], x[1], x[2]))
+    # 同一起点视为和弦，整体跳过（和弦不参与连奏，避免满篇弧线）
+    seq, i, n = [], 0, len(items)
+    while i < n:
+        j = i
+        while j + 1 < n and abs(items[j + 1][0] - items[i][0]) < 0.6:
+            j += 1
+        if j == i:
+            seq.append(items[i])
+        i = j + 1
+    hands = [1 if it[1] >= split else 0 for it in seq]
+    tags = {}
+    k, N = 0, len(seq)
+    while k < N:
+        run = [k]
+        while len(run) < max_len and run[-1] + 1 < N:
+            a, b = seq[run[-1]], seq[run[-1] + 1]
+            if hands[run[-1]] != hands[run[-1] + 1]:
+                break
+            if b[0] - a[0] > max_gap or abs(b[1] - a[1]) > max_step:
+                break
+            run.append(run[-1] + 1)
+        if len(run) >= min_len:
+            tags.setdefault(seq[run[0]][2], []).append('<slur type="start" number="1"/>')
+            tags.setdefault(seq[run[-1]][2], []).append('<slur type="stop" number="1"/>')
+            k = run[-1] + 1
+        else:
+            k += 1
+    return tags
+
+def hands_of(notes):
+    """按时间顺序给每个音定左右手（和 build_abc 同一套规则）。"""
+    order = sorted(range(len(notes)), key=lambda i: (notes[i]["start"], notes[i]["midi"]))
+    hs = [0] * len(notes)
+    prev = None
+    for i in order:
+        prev = hand_of(notes[i]["midi"], prev)
+        hs[i] = prev
+    return order, hs
+
+
+def legato_chains(notes, order, hands, bar_len, max_gap=6, max_step=5, max_len=8, min_len=3):
+    """从「同一只手、音高相近、时值相接」的走向里推圆滑线（phrase slur）。
+
+    为什么不给每个相邻音都画弧：量化 + 单声部化之后相邻音几乎全连，
+    那样满篇弧线，比不画更难读（v0.8.0 的结论）。这里的判据是
+      · 相邻两音起点间隔 ≤ max_gap 个十六分格（约 0.6 s）
+      · 音高跨度 ≤ max_step 个半音（级进或小跳，大跳换弓）
+      · 一条链 3–8 个音，最多跨一条小节线
+      · 和弦不参与（同一时刻多个音，画弧会穿过符头）
+    够得上这几条的一段，就是一个乐句，画一条弧不会错。
+    """
+    chains = []
+    for h in (1, 2):
+        seq = [(i, notes[i]) for i in order if hands[i] == h]
+        seq.sort(key=lambda t: (t[1]["start"], t[1]["midi"]))
+        starts = [t[1]["start"] for t in seq]
+        i = 0
+        while i < len(seq) - 1:
+            cur_idx, cur = seq[i]
+            # 和弦（同一起点有别的音）直接跳过，链从单音起
+            chord = False
+            for j in range(max(0, i - 3), min(len(seq), i + 4)):
+                if j != i and abs(seq[j][1]["start"] - cur["start"]) < 1:
+                    chord = True
+                    break
+            if chord:
+                i += 1
+                continue
+            chain = [seq[i]]
+            j = i + 1
+            while j < len(seq) and len(chain) < max_len:
+                a = chain[-1][1]
+                b = seq[j][1]
+                if b["start"] <= a["start"]:
+                    break
+                if b["start"] - a["start"] > max_gap:
+                    break
+                if abs(b["midi"] - a["midi"]) > max_step:
+                    break
+                if b["start"] // bar_len > chain[0][1]["start"] // bar_len + 1:
+                    break
+                chain.append(seq[j])
+                j += 1
+            if len(chain) >= min_len:
+                chains.append([t[0] for t in chain])
+                i = j
+            else:
+                i += 1
+    return chains
+
+
+def slur_sets(notes, order, hands, bar_len):
+    """把连奏链换成「这几号音符开头画 ( 」「那几号收 )」两个集合。"""
+    opens, closes = set(), set()
+    for ch in legato_chains(notes, order, hands, bar_len):
+        opens.add(ch[0])
+        closes.add(ch[-1])
+    return opens, closes
+
+
+def fix_metronome(xml_text, bpm=None):
+    """把 <metronome> 换成 "♩ = 148" 的文字记号。
+
+    Verovio 渲染 <metronome> 时符头字形会掉成方框，用 Bravura 的四分音符字符
+    （U+1D15F）写进 <words> 反而稳定，MuseScore 也认。
+    """
+    import re
+
+    def rep(m):
+        blk = m.group(0)
+        pm = re.search(r"<per-minute>([\d.]+)</per-minute>", blk)
+        v = pm.group(1) if pm else (str(int(bpm)) if bpm else "")
+        if not v:
+            return ""
+        v = ("%.0f" % float(v))
+        return ('<direction-type><words font-weight="bold">&#119135; = %s</words></direction-type>' % v)
+
+    return re.sub(r"<direction-type>\s*<metronome[^>]*>.*?</metronome>\s*</direction-type>",
+                  rep, xml_text, flags=re.S)
+
 def to_grand_staff(xml_text, notes, pedals, bpm, split=58, fifths=None, upb=16):
     """把单谱表 MusicXML 改成钢琴大谱表，并写入踏板记号。
 
@@ -1060,8 +1270,10 @@ def to_grand_staff(xml_text, notes, pedals, bpm, split=58, fifths=None, upb=16):
         staff_of.setdefault(n["midi"], s)
         prev = s
 
-    # 1.5) 装饰音：MusicXML 用 <ornaments>，和 ABC 的 !trill! 一一对应。
-    # 按「同一音高的第几次出现」配对 —— 文件里的块顺序会变，出现次序不会变。
+    # 1.4) 圆滑线：直接从 MusicXML 自身序列生成，开闭天然成对
+    slur_at = slur_tags_from_xml(xml_text, split=split) if xml_text else {}
+
+    # 1.5) 装饰音：MusicXML 用 <ornaments>
     orn_plan, _cnt = {}, {}
     for n in sorted(notes, key=lambda x: (x["start"], x["midi"])):
         k = _cnt.get(n["midi"], 0)
@@ -1069,15 +1281,15 @@ def to_grand_staff(xml_text, notes, pedals, bpm, split=58, fifths=None, upb=16):
         if n.get("orn"):
             orn_plan[(n["midi"], k)] = n["orn"]
 
-    # 2) 逐音插入 <staff>。先按出现顺序切块，音高从 <pitch><step>/<octave>/<alter> 还原
-    name2pc = {"C": 0, "D": 2, "E": 4, "F": 5, "G": 7, "A": 9, "B": 11}
+    # 2) 逐音插入 <staff>
     note_re = re.compile(r"<note\b.*?</note>", re.S)
+    orn_seen = {}
 
     def midi_of(block):
         m = re.search(r"<step>([A-G])</step>", block)
         if not m:
             return None
-        pc = name2pc[m.group(1)]
+        pc = _NAME2PC[m.group(1)]
         a = re.search(r"<alter>(-?\d+)</alter>", block)
         if a:
             pc += int(a.group(1))
@@ -1094,7 +1306,6 @@ def to_grand_staff(xml_text, notes, pedals, bpm, split=58, fifths=None, upb=16):
         tag = "<staff>%d</staff>" % s
         if "<staff>" in block:
             return block
-        # staff 必须排在 stem/notehead 之后、beam/notations 之前
         for anchor in ("<beam", "<notations", "<lyric", "<play"):
             i = block.find(anchor)
             if i > 0:
@@ -1106,7 +1317,6 @@ def to_grand_staff(xml_text, notes, pedals, bpm, split=58, fifths=None, upb=16):
         blk = m.group(0)
         if "<staves>" in blk:
             return blk
-        # 调号：music21 从 MIDI 转谱时不写 <key>，谱面会把所有升号都画出来
         if fifths is not None and "<key>" not in blk:
             blk = re.sub(r"(</divisions>)",
                          r"\1<key><fifths>%d</fifths></key>" % int(fifths), blk, count=1)
@@ -1114,20 +1324,27 @@ def to_grand_staff(xml_text, notes, pedals, bpm, split=58, fifths=None, upb=16):
         blk = re.sub(r"<clef>.*?</clef>", "", blk, flags=re.S)
         clefs = ('<clef number="1"><sign>G</sign><line>2</line></clef>'
                  '<clef number="2"><sign>F</sign><line>4</line></clef>')
-        # MusicXML 顺序要求 staves 在 clef 之前
         return blk.replace("<staves>2</staves>", "<staves>2</staves>" + clefs)
 
     ORN_XML = {"trill": "trill-mark", "umordent": "inverted-mordent",
                "mordent": "mordent", "turn": "turn"}
-    orn_seen = {}
 
-    def add_note(block):
+    def add_note(block, slur_tags=None):
         block = add_staff(block)
         midi = midi_of(block)
         if midi is None:
             return block
         k = orn_seen.get(midi, 0)
         orn_seen[midi] = k + 1
+        # 圆滑线要排在 <ornaments> 前面（MusicXML 的 notations 子元素有顺序要求）
+        sl = list(slur_tags or [])
+        if sl:
+            frag0 = "".join(sl)
+            if "<notations" in block:
+                block = re.sub(r"<notations([^>]*)>", lambda m: "<notations%s>%s" % (m.group(1), frag0),
+                               block, count=1)
+            else:
+                block = block.replace("</note>", "<notations>%s</notations></note>" % frag0)
         tag = ORN_XML.get(orn_plan.get((midi, k)))
         if not tag or "<ornaments>" in block:
             return block
@@ -1137,12 +1354,15 @@ def to_grand_staff(xml_text, notes, pedals, bpm, split=58, fifths=None, upb=16):
                           block, count=1)
         return block.replace("</note>", "<notations>%s</notations></note>" % frag)
 
-    out = re.sub(r"<attributes>.*?</attributes>", fix_attrs, xml_text, count=1, flags=re.S)
-    out = note_re.sub(lambda m: add_note(m.group(0)), out)
+    # 先动 <note>（slur 的偏移是按原文算的），再改 <attributes>
+    out = note_re.sub(lambda m: add_note(m.group(0), slur_at.get(m.start())), xml_text)
+    out = re.sub(r"<attributes>.*?</attributes>", fix_attrs, out, count=1, flags=re.S)
 
     # 4) 踏板：按时间找到所在小节，在该小节开头插入 direction（精度到小节，够看）
     if pedals:
         out = insert_pedals(out, pedals, bpm, upb=upb)
+    # 4.5) 速度记号换成文字版四分音符，避免 Verovio 把符头画成方框
+    out = fix_metronome(out, bpm)
     # 5) 力度：按小节平均力度插 p/mp/mf/f，和简谱同一套阈值
     try:
         out = insert_dynamics(out, notes, bpm, upb=upb)
@@ -1652,7 +1872,7 @@ def download_audio(url: str, outdir: pathlib.Path) -> pathlib.Path:
 def health():
     import importlib.util as _iu
     return {
-        "ok": True, "name": "pickscore", "version": "0.9.0",
+        "ok": True, "name": "pickscore", "version": "0.10.0",
         "engines": ["auto", "piano", "basic"],
         "modes": ["fast", "refine"],
         "separators": {
@@ -1810,15 +2030,16 @@ async def api_rebuild(body: RebuildIn):
                                          title=title))
         except Exception:
             traceback.print_exc()
+        # 改完谱一定要重出 MusicXML：专业谱面视图（Verovio）和导出都读它，
+        # 不重出的话改完的音只有五线谱/简谱是新的，印刷稿还是老样子。
         xml = None
-        if body.musicxml:
-            try:
-                tmp = pathlib.Path(tempfile.mkdtemp(dir=TMP)) / "edit"
-                xml = await run_in_threadpool(
-                    lambda: build_musicxml(notes, bpm, tmp, pedals=body.pedals or [],
-                                           fifths=fifths, time_sig=ts))
-            except Exception:
-                traceback.print_exc()
+        try:
+            tmp = pathlib.Path(tempfile.mkdtemp(dir=TMP)) / "edit"
+            xml = await run_in_threadpool(
+                lambda: build_musicxml(notes, bpm, tmp, pedals=body.pedals or [],
+                                       fifths=fifths, time_sig=ts))
+        except Exception:
+            traceback.print_exc()
         return {"ok": True, "abc": abc, "abcMap": abc_map, "jianpuSvg": svg, "musicxml": xml,
                 "notes": notes, "bpm": round(bpm),
                 "totalUnits": max(n["start"] + n["dur"] for n in notes)}

@@ -268,6 +268,50 @@ input[type=text]::placeholder{color:var(--faint)}
   .jp-line{gap:10px}
 }
 
+/* 专业谱面（Verovio 出版级排版） */
+.pro{display:block}
+.probar{
+  display:flex;align-items:center;gap:8px;flex-wrap:wrap;
+  padding:0 0 12px;margin-bottom:6px;border-bottom:1px solid rgba(255,255,255,.07);
+}
+.pbtn{
+  min-width:34px;height:30px;padding:0 10px;border-radius:9px;cursor:pointer;
+  background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.10);
+  color:#D6E2EA;font-size:13px;font-family:inherit;line-height:1;
+}
+.pbtn:hover{background:rgba(111,227,196,.14);border-color:rgba(111,227,196,.35);color:#fff}
+.pbtn.wide{padding:0 14px}
+.ppage{font-size:12.5px;color:#8FA6B4;min-width:52px;text-align:center;font-variant-numeric:tabular-nums}
+.psep{width:1px;height:18px;background:rgba(255,255,255,.09);margin:0 3px}
+.pnote{font-style:normal;font-size:11.5px;color:#607585;margin-left:auto}
+.propaper{
+  display:flex;justify-content:center;padding:6px 0 2px;
+}
+.propaper .pro-page{
+  width:100%;max-width:880px;background:#fff;border-radius:6px;
+  box-shadow:0 18px 44px rgba(0,0,0,.34);overflow:hidden;
+}
+.propaper .pro-page svg{display:block;width:100%;height:auto}
+/* 逐音符高亮：符头走 <use>，符干是 <path stroke>，两边都要染 */
+.propaper svg .ps-hl path,
+.propaper svg .ps-hl rect,
+.propaper svg .ps-hl polygon,
+.propaper svg .ps-hl use{fill:#12B886 !important;stroke:#12B886 !important}
+.propaper svg .ps-hl{opacity:1}
+.propaper svg .ps-hl{opacity:1}
+.pro-empty,.pro-loading{
+  padding:44px 14px;text-align:center;color:#7C8B99;font-size:13.5px;line-height:1.9;
+}
+.pro-loading i{display:inline-block;width:14px;height:14px;margin-right:8px;vertical-align:-3px;
+  border:2px solid rgba(111,227,196,.25);border-top-color:#6FE3C4;border-radius:50%;
+  animation:psSpin .8s linear infinite}
+@keyframes psSpin{to{transform:rotate(360deg)}}
+
+/* 左右手音量 */
+.volbox{display:flex;align-items:center;gap:6px;font-size:12px;color:#9FB3C1}
+.volbox input[type=range]{width:76px;height:3px}
+.volbox b{font-weight:400;color:#6FE3C4;min-width:26px;font-variant-numeric:tabular-nums}
+
 /* 工具栏 */
 /* 工具栏：试听一组、导出一组，不再十几个按钮挤成一排 */
 .tools{display:flex;flex-direction:column;gap:12px;margin-top:20px}

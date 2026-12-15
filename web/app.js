@@ -1,8 +1,9 @@
 /* =====================================================================
-   拾谱 v0.9.0 —— 前端（五线谱 / 简谱 / 试听 / 跟播 / 在线改谱）
+   拾谱 v0.10.0 —— 前端（五线谱 / 简谱 / 专业谱面 / 试听 / 跟播 / 在线改谱）
    模块：0 工具 / 1 载入 abcjs / 2 MIDI 解析 / 3 音频识别
         / 4 音符→ABC / 5 渲染 / 6 导出 / 7 试听 / 8 界面
         / 9 跟播（当前小节高亮 + 播放头 + 自动翻页 + 点谱跳转）
+        / 10 专业谱面（Verovio 出版级排版 + 逐音符高亮 + 左右手音量）
    ===================================================================== */
 
 /* ---------- 0. 全局状态与工具 ---------- */
@@ -493,11 +494,188 @@ function renderJianpuView(){
 
 function setView(v){
   state.view = v;
-  var s = document.getElementById('staffView'), j = document.getElementById('jpView');
+  var s = document.getElementById('staffView'), j = document.getElementById('jpView'),
+      p = document.getElementById('proView'), tip = document.getElementById('editTip');
   if (!s || !j) return;
-  s.style.display = (v === 'jianpu') ? 'none' : '';
+  s.style.display = (v === 'jianpu' || v === 'pro') ? 'none' : '';
   j.style.display = (v === 'jianpu') ? '' : 'none';
+  if (p) p.style.display = (v === 'pro') ? '' : 'none';
+  // 专业谱面是排好版的印刷稿，不能点音符改；提示跟着换
+  if (tip) tip.style.display = (v === 'pro') ? 'none' : '';
   if (v === 'jianpu') renderJianpuView();
+  if (v === 'pro') renderPro();
+}
+
+/* ---------- 4.5 专业谱面：Verovio（和 MuseScore / LilyPond 同级的开源排版内核） ----------
+   交互谱面仍用 abcjs（点音符改谱、跟播都靠它的元素坐标），
+   这里另开一个「印刷稿」视图：A4 分页、真符杠、真圆滑线、踏板与力度都在版面上，
+   播放时按 Verovio 自己的时间轴取当前音符做逐音高亮。 */
+var proState = { loading: null, tk: null, pages: 0, page: 0, scale: 55,
+                 ms: 0, hl: [], on: false, scrollAt: 0 };
+
+function loadVerovio(){
+  if (proState.tk) return Promise.resolve(proState.tk);
+  if (proState.loading) return proState.loading;
+  proState.loading = new Promise(function(res, rej){
+    var done = false;
+    function fail(e){ if (!done){ done = true; rej(e) } }
+    function boot(){
+      var V = window.verovio;
+      if (!V || !V.module) return fail(new Error('排版内核没挂上'));
+      var m = V.module, tries = 0;
+      // 不同构建里 module 就绪的判定方式不一样（calledRun 可能压根没有），
+      // 直接试着造 toolkit，成功了就算好，失败就等下一轮 —— 最稳。
+      function go(){
+        if (done) return;
+        try{
+          var tk = new V.toolkit(m);
+          tk.setOptions({ pageWidth: 2100, pageHeight: 2970, adjustPageHeight: false,
+                          footer: 'none', header: 'none', scale: proState.scale,
+                          spacingStaff: 12, spacingSystem: 18, svgViewBox: true });
+          done = true; proState.tk = tk; res(tk);
+        }catch(e){
+          if (++tries > 200) return fail(e);
+          setTimeout(go, 150);
+        }
+      }
+      if (typeof m.onRuntimeInitialized !== 'undefined') m.onRuntimeInitialized = go;
+      go();
+    }
+    if (window.verovio) return boot();
+    var sc = document.createElement('script');
+    sc.src = 'vendor/verovio-toolkit-wasm.js';
+    sc.onload = boot;
+    sc.onerror = function(){ fail(new Error('下载排版内核失败')) };
+    document.head.appendChild(sc);
+  });
+  return proState.loading;
+}
+
+function proMsg(html){
+  var box = document.getElementById('proPaper');
+  if (box) box.innerHTML = html;
+}
+
+function renderPro(){
+  if (!document.getElementById('proPaper')) return;
+  if (!state.musicxml){
+    proMsg('<div class="pro-empty">这份示例没有 MusicXML，专业谱面排不出来。<br>传一段音频或 MIDI，后端会同时给出 MusicXML，这里就能按出版规格排。</div>');
+    return;
+  }
+  proMsg('<div class="pro-loading"><i></i>正在排出版级谱面…</div>');
+  loadVerovio().then(function(tk){
+    tk.setOptions({ scale: proState.scale });
+    var ok = tk.loadData(state.musicxml);
+    if (!ok){ proMsg('<div class="pro-empty">MusicXML 解析失败，换回五线谱视图先看看。</div>'); return }
+    proState.pages = tk.getPageCount();
+    proState.page = 0;
+    showProPage(0);
+  }).catch(function(e){
+    proMsg('<div class="pro-empty">排版内核没起来：' + (e && e.message ? e.message : e) +
+           '<br>文件在 <code>web/vendor/verovio-toolkit-wasm.js</code>，确认没被删。</div>');
+  });
+}
+
+function showProPage(i){
+  var tk = proState.tk;
+  if (!tk) return;
+  i = Math.max(0, Math.min(proState.pages - 1, i));
+  proState.page = i;
+  var svg = tk.renderToSVG(i + 1);
+  proMsg('<div class="pro-page">' + svg + '</div>');
+  var pn = document.getElementById('proPage');
+  if (pn) pn.textContent = (i + 1) + ' / ' + proState.pages;
+  proState.hl = [];
+  bindProClick();
+}
+
+/* 点谱面任意音符 → 换算成秒接着放。Verovio 的 ms 是「谱面时间」，
+   要再经拍点网格折回真实演奏秒数，否则和原曲对不上。 */
+function proMsToSec(ms){
+  var g = state.gridTimes, bpm = state.bpm || 100;
+  var beats = ms / (60000 / bpm);
+  if (g && g.length > 2){
+    var j = Math.floor(beats), f = beats - j;
+    if (j < 0) return 0;
+    if (j >= g.length - 1) return g[g.length - 1] + f * 0.5;
+    return g[j] + (g[j + 1] - g[j]) * f;
+  }
+  return beats * 60 / bpm;
+}
+function proSecToMs(t){
+  var g = state.gridTimes, bpm = state.bpm || 100;
+  var beats;
+  if (g && g.length > 2 && t > 0){
+    var lo = 0, hi = g.length - 1;
+    if (t >= g[hi]) beats = hi;
+    else {
+      while (hi - lo > 1){ var mid = (lo + hi) >> 1; if (g[mid] <= t) lo = mid; else hi = mid }
+      beats = lo + (t - g[lo]) / Math.max(1e-6, g[hi] - g[lo]);
+    }
+  } else beats = t * bpm / 60;
+  return beats * (60000 / bpm);
+}
+
+function bindProClick(){
+  var box = document.getElementById('proPaper');
+  if (!box || box._bound) return;
+  box._bound = true;
+  box.addEventListener('click', function(ev){
+    var g = ev.target.closest ? ev.target.closest('g[id]') : null;
+    if (!g || !proState.tk) return;
+    var ms = proState.tk.getTimeForElement(g.id);
+    if (!ms && ms !== 0) return;
+    var sec = proMsToSec(ms);
+    if (state.notes && state.notes.length) seekPlayback(sec);
+  });
+}
+
+function proClear(){
+  proState.on = false;
+  var box = document.getElementById('proPaper');
+  if (!box) return;
+  (proState.hl || []).forEach(function(id){
+    var el = box.querySelector('[id="' + id + '"]');
+    if (el) el.classList.remove('ps-hl');
+  });
+  proState.hl = [];
+}
+
+/* 播放中：按当前秒数取「这一时刻正在响的音符」，逐音高亮 */
+function proHighlight(t){
+  var tk = proState.tk;
+  if (!tk || !proState.pages || state.view !== 'pro') { proClear(); return }
+  var now = Date.now();
+  if (now - proState.ms < 55) return;      // 20ms 太密，取元素够用就行
+  proState.ms = now;
+  var r;
+  try { r = tk.getElementsAtTime(Math.round(proSecToMs(t))) } catch(e){ return }
+  if (!r) return;
+  var box = document.getElementById('proPaper');
+  if (!box) return;
+  if (r.page && r.page - 1 !== proState.page){
+    showProPage(r.page - 1);
+    box = document.getElementById('proPaper');
+  }
+  (proState.hl || []).forEach(function(id){
+    var el = box.querySelector('[id="' + id + '"]');
+    if (el) el.classList.remove('ps-hl');
+  });
+  var ids = (r.notes || []).concat(r.chords || []).concat(r.rests || []);
+  var first = null;
+  ids.forEach(function(id){
+    var el = box.querySelector('[id="' + id + '"]');
+    if (el){ el.classList.add('ps-hl'); if (!first) first = el }
+  });
+  proState.hl = ids;
+  // 高亮跑出可视区就滚一下
+  if (first && first.scrollIntoView && Date.now() - proState.scrollAt > 420){
+    var rc = first.getBoundingClientRect(), wr = box.getBoundingClientRect();
+    if (rc.top < wr.top + 40 || rc.bottom > wr.bottom - 40){
+      proState.scrollAt = Date.now();
+      first.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    }
+  }
 }
 
 /* ---------- 5. 渲染 ---------- */
@@ -852,6 +1030,7 @@ function followStop(){
     for (var i = 0; i < host.children.length; i++) hideOverlay(host.children[i]);
   }
   follow.bar = -1; follow.page = -1;
+  proClear();
   setPlayPos(0, 0);
 }
 
@@ -872,6 +1051,7 @@ function followStart(ctx, t0, base){
     if (bar >= 0 && st[bar + 1] > st[bar]) frac = (t - st[bar]) / (st[bar + 1] - st[bar]);
     followPaint(bar, frac);
     setPlayPos(bar, t);
+    proHighlight(t);
     follow.raf = raf(tick);
   }
   tick();
@@ -1005,9 +1185,11 @@ function rebuildScore(msg){
     state.abc = j.abc;
     state.abcMap = j.abcMap;
     state.jianpuSvg = j.jianpuSvg || state.jianpuSvg;
+    if (j.musicxml) state.musicxml = j.musicxml;
     state.duration = j.totalUnits || state.duration;
     renderScore(state.abc);
     renderJianpuView();
+    if (state.view === 'pro') renderPro();
     var mn = document.getElementById('mNotes');
     if (mn) mn.textContent = state.notes.length;
     var sec = (state.duration || 0) * (60 / (state.bpm || 100)) / 4;
@@ -1069,6 +1251,28 @@ function vlq(v){
   v >>= 7;
   while (v > 0){ bytes.unshift((v & 0x7f) | 0x80); v >>= 7; }
   return bytes;
+}
+
+/* 专业谱面整篇打印：A4、一页一张、矢量，能直接存成 PDF */
+function printPro(){
+  if (!proState.tk || !proState.pages){
+    alert('先等专业谱面排出来再打印。');
+    return;
+  }
+  var win = window.open('', '_blank');
+  if (!win){ alert('浏览器把新窗口拦了，允许弹出窗口后再试。'); return }
+  var title = (state.title || '拾谱') + ' · 专业谱面';
+  var css = '@page{size:A4;margin:9mm}body{margin:0;background:#fff}' +
+            '.pg{page-break-after:always;text-align:center}.pg svg{width:100%;height:auto}' +
+            '.pg:last-child{page-break-after:auto}';
+  win.document.write('<!doctype html><html><head><meta charset="utf-8"><title>' + title +
+                     '</title><style>' + css + '</style></head><body>');
+  for (var i = 1; i <= proState.pages; i++){
+    win.document.write('<div class="pg">' + proState.tk.renderToSVG(i) + '</div>');
+  }
+  win.document.write('</body></html>');
+  win.document.close();
+  setTimeout(function(){ win.focus(); win.print() }, 500);
 }
 
 function printJianpu(){
@@ -1538,6 +1742,33 @@ function buildEvents(notes, tm){
   return out;
 }
 
+/* 左右手分界：和后端 to_grand_staff 的 split 是同一个数（58 = 降 B3） */
+var HAND_SPLIT = 58;
+
+function handLevels(){
+  var er = document.getElementById('volR'), el = document.getElementById('volL');
+  var rv = er ? +er.value : 100, lv = el ? +el.value : 100;
+  var sr = document.getElementById('soloR'), sl = document.getElementById('soloL');
+  var onlyR = !!(sr && sr.checked), onlyL = !!(sl && sl.checked);
+  var R = rv / 100, L = lv / 100;
+  if (onlyR && !onlyL) L = 0;
+  else if (onlyL && !onlyR) R = 0;
+  return { R: R, L: L };
+}
+
+/* 拖滑块 / 勾独奏都走这里：正在响的音也跟着变，不用重新起播 */
+function applyHandVolume(){
+  var v = handLevels();
+  var tr = document.getElementById('volRVal'), tl = document.getElementById('volLVal');
+  if (tr) tr.textContent = Math.round(v.R * 100);
+  if (tl) tl.textContent = Math.round(v.L * 100);
+  if (synth.gR && synth.gR.context){
+    var now = synth.gR.context.currentTime;
+    synth.gR.gain.setTargetAtTime(v.R, now, 0.02);
+    synth.gL.gain.setTargetAtTime(v.L, now, 0.02);
+  }
+}
+
 function playNoteSequence(opt){
   opt = opt || {};
   if (!state.notes || !state.notes.length){
@@ -1619,6 +1850,13 @@ function playNoteSequence(opt){
   var clip = makeSoftClip(ctx);
   comp.connect(clip); clip.connect(ctx.destination);
 
+  /* 左右手各一路音量：练琴时常常要只听一只手，或把左手压下去。
+     走增益节点而不是乘在单音音量上，拖滑块时正在响的音也会立刻跟着变。 */
+  var gR = ctx.createGain(), gL = ctx.createGain();
+  gR.connect(master); gL.connect(master);
+  synth.gR = gR; synth.gL = gL;
+  applyHandVolume();
+
   var t0 = ctx.currentTime + 0.20;
   var clickBuf = makeClickBuffer(ctx);
   var perBar = (state.timeSig && state.timeSig.beats) || 4;
@@ -1697,7 +1935,7 @@ function playNoteSequence(opt){
     g.gain.setValueAtTime(peak, st + hold);
     g.gain.exponentialRampToValueAtTime(0.0001, st + hold + rel);
 
-    src.connect(g); g.connect(master);
+    src.connect(g); g.connect(e.midi >= HAND_SPLIT ? gR : gL);
     src.start(st);
     src.stop(Math.min(st + 9.0, st + hold + rel + 0.06));
   }
@@ -2144,6 +2382,39 @@ function initUI(){
       setView(b.dataset.view);
     });
   });
+
+  // 左右手音量 / 独奏
+  ['volR','volL'].forEach(function(id){
+    var el = document.getElementById(id);
+    if (el) el.addEventListener('input', applyHandVolume);
+  });
+  ['soloR','soloL'].forEach(function(id){
+    var el = document.getElementById(id);
+    if (el) el.addEventListener('change', function(){
+      if (el.checked){                     // 两个独奏互斥，点一个就把另一个放开
+        var other = document.getElementById(id === 'soloR' ? 'soloL' : 'soloR');
+        if (other) other.checked = false;
+      }
+      applyHandVolume();
+    });
+  });
+  applyHandVolume();
+
+  // 专业谱面工具条
+  var pPrev = document.getElementById('proPrev'), pNext = document.getElementById('proNext');
+  if (pPrev) pPrev.addEventListener('click', function(){ showProPage(proState.page - 1) });
+  if (pNext) pNext.addEventListener('click', function(){ showProPage(proState.page + 1) });
+  function setZoom(d){
+    var s = proState.scale = Math.max(25, Math.min(90, proState.scale + d));
+    var lab = document.getElementById('proZoom');
+    if (lab) lab.textContent = Math.round(s / 55 * 100) + '%';
+    if (proState.tk){ proState.tk.setOptions({ scale: s }); showProPage(proState.page) }
+  }
+  var zi = document.getElementById('proZoomIn'), zo = document.getElementById('proZoomOut');
+  if (zi) zi.addEventListener('click', function(){ setZoom(6) });
+  if (zo) zo.addEventListener('click', function(){ setZoom(-6) });
+  var pp = document.getElementById('proPrint');
+  if (pp) pp.addEventListener('click', printPro);
 
   // 上传
   var drop = document.getElementById('drop');

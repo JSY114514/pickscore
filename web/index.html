@@ -5,14 +5,14 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>拾谱 · 把声音变成谱子</title>
 <link rel="stylesheet" href="https://miaoda.feishu.cn/fonts/css2?family=Noto+Serif+SC:wght@500;700;900&family=Noto+Sans+SC:wght@300;400;500;700&display=swap">
-<link rel="stylesheet" href="./style.css">
+<link rel="stylesheet" href="./style.css?v=0.10.0">
 </head>
 
 <body>
 <header class="nav">
   <div class="wrap nav-in">
     <div class="brand"><span class="dot"></span>拾谱 <em>PICKSCORE</em></div>
-    <div class="nav-links"><span>把声音变成谱子</span><span id="verTag">v0.7.0</span></div>
+    <div class="nav-links"><span>把声音变成谱子</span><span id="verTag">v0.10.0</span></div>
   </div>
 </header>
 
@@ -188,11 +188,27 @@
       <div class="viewseg" id="viewSeg">
         <button class="on" data-view="staff">五线谱</button>
         <button data-view="jianpu">简谱</button>
+        <button data-view="pro">专业谱面</button>
       </div>
       <div class="edithint" id="editTip">点谱面上的音符可以直接改：升降半音、八度、时值、删除</div>
       <div class="paper" id="paper">
         <div id="staffView"></div>
         <div class="jp" id="jpView" style="display:none"></div>
+        <div class="pro" id="proView" style="display:none">
+          <div class="probar">
+            <button class="pbtn" id="proPrev" title="上一页">‹</button>
+            <span class="ppage" id="proPage">1 / 1</span>
+            <button class="pbtn" id="proNext" title="下一页">›</button>
+            <span class="psep"></span>
+            <button class="pbtn" id="proZoomOut" title="缩小">−</button>
+            <span class="ppage" id="proZoom">100%</span>
+            <button class="pbtn" id="proZoomIn" title="放大">+</button>
+            <span class="psep"></span>
+            <button class="pbtn wide" id="proPrint" title="按出版排版打印 / 存 PDF">打印</button>
+            <em class="pnote" id="proNote">Verovio 排版内核 · A4 出版级</em>
+          </div>
+          <div class="propaper" id="proPaper"></div>
+        </div>
       </div>
       <div class="tools">
         <div class="tgroup first">
@@ -215,6 +231,17 @@
           <label class="chip" title="播完自动从头再来"><input type="checkbox" id="loopChk"><span>循环</span></label>
           <span class="playpos" id="playPos" title="当前小节 / 总小节 · 已播 / 全长；播放中点谱面任意音符可从那里接着放"></span>
           <em id="loadTip" style="font-style:normal;font-size:12px;color:#7C8B99;margin-left:2px"></em>
+        </div>
+        <div class="tgroup">
+          <span class="tlab">左右手</span>
+          <label class="volbox" title="右手音量，拖到 0 就是静音">
+            <span>右</span><input type="range" id="volR" min="0" max="120" value="100"><b id="volRVal">100</b>
+          </label>
+          <label class="volbox" title="左手音量，拖到 0 就是静音">
+            <span>左</span><input type="range" id="volL" min="0" max="120" value="100"><b id="volLVal">100</b>
+          </label>
+          <label class="chip" title="只听右手"><input type="checkbox" id="soloR"><span>只右</span></label>
+          <label class="chip" title="只听左手"><input type="checkbox" id="soloL"><span>只左</span></label>
         </div>
         <div class="tgroup">
           <span class="tlab">导出</span>
@@ -266,11 +293,11 @@
   </section>
 
   <div class="wrap foot">
-    <span>拾谱 PICKSCORE · v0.7.0</span>
+    <span>拾谱 PICKSCORE · v0.10.0</span>
     <span>Transkun 转录（音符 F1 0.988）· 自研简谱渲染 · 双手大谱表与踏板</span>
   </div>
 </main>
 
-<script src="./app.js"></script>
+<script src="./app.js?v=0.10.0"></script>
 </body>
 </html>
