@@ -395,9 +395,15 @@ def _quantize_once(raw, info, subdiv=4, force_meter=None):
         if span > 0:
             _res.append(abs(v - d - round(v - d)) * span / subdiv)   # 吸附残差（秒）
     snap_err_ms = 1000.0 * float(np.mean(_res)) if _res else 9999.0
+    # 只压「倒退」，不再强推「至少 +1 格」。
+    # 以前写成 units[k] <= units[k-1] 就 +1，遇到 32 分音符密度的曲子（CPE 巴赫、
+    # 舒伯特艺术歌曲这类一秒 13 个起音）时，同一格里挤进的簇会被逐个往后推，
+    # 推挤还会一级级累积——实测整首被拉长 14%，最后 583 格超过网格总量（只有 547 格），
+    # 谱面越到后面越对不上原曲。时间本身是单调的，取整只会相等不会倒退，
+    # 相等就让它们落在同一格（谱面上就是一串和弦 / 一格装不下的快速音）。
     for k in range(1, len(units)):
-        if units[k] <= units[k - 1]:
-            units[k] = units[k - 1] + 1
+        if units[k] < units[k - 1]:
+            units[k] = units[k - 1]
 
     # 2.5) 三连音识别：一拍里正好三个起音，位置分别在拍头、1/3、2/3 上。
     #      先扣掉「整拍的相位偏移」——拍点跟踪常把拍挪到离拍头 1/4~1/3 拍的位置，

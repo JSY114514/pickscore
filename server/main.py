@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-拾谱后端 v0.13.1
+拾谱后端 v0.14.0
 两条引擎，自动选路：
   piano  —— Transkun v2（半 CRF 事件级钢琴转录，MAESTRO v3 onset+offset F1 0.983）
   basic  —— basic-pitch（通用单声部 / 轻复音，兜底）
@@ -25,7 +25,7 @@ TMP = BASE_DIR / "tmp"
 TMP.mkdir(exist_ok=True)
 CACHE_DIR = BASE_DIR / "cache"          # 同一份音频 + 同一套参数，第二次直接秒出
 CACHE_DIR.mkdir(exist_ok=True)
-CACHE_VERSION = "0.13.1"           # 0.11.0：MusicXML 改为按格自建，旧缓存里的谱面时间轴是错的，必须重算
+CACHE_VERSION = "0.14.0"           # 0.11.0：MusicXML 改为按格自建，旧缓存里的谱面时间轴是错的，必须重算
 
 
 def _code_stamp() -> str:
@@ -87,7 +87,7 @@ SEG_HOP = CFG["seg_hop"]                # 每段前进步长，8→12 可省 1/3
 SEP_MODEL = CFG["sep_model"]            # 人声/伴奏分离，2-stem，CPU 可跑
 DEMUCS_MODEL = CFG["demucs_model"]      # 6-stem，能单独把钢琴轨拿出来的就是它
 
-app = FastAPI(title="拾谱 API", version="0.13.1")
+app = FastAPI(title="拾谱 API", version="0.14.0")
 
 # 网页版（豆包托管 / 本地 html）要能跨域调本机后端；后端只监听 127.0.0.1，不对外
 app.add_middleware(
@@ -219,7 +219,7 @@ def _cleanup_old_tmp(days=None):
 
 @app.on_event("startup")
 def _on_start():
-    _LOG.info("拾谱后端 0.13.1 启动，tmp=%s", TMP)
+    _LOG.info("拾谱后端 0.14.0 启动，tmp=%s", TMP)
     _cleanup_old_tmp()
 
 
@@ -1922,6 +1922,10 @@ def transcribe(wav_path: pathlib.Path, title='未命名', engine='auto', separat
         "notes": [{k: n[k] for k in ("start", "dur", "midi", "vel", "trip", "tpos", "tb", "gr", "orn") if k in n} for n in notes],
         "tempos": tempos,
         "gridTimes": ([round(x - grid[0], 3) for x in grid] if grid else []),
+        # 网格是相对「第一拍」给的（谱面从第一拍开始，前置的静音不要），
+        # 所以得把第一拍的绝对秒数单独交代出去 —— 试听要对齐原音轨、
+        # 评测要还原绝对时间，都得加回这个偏移量，否则整首系统性偏半拍。
+        "gridStart": (round(grid[0], 3) if grid else 0.0),
         "gridSubdiv": 4,
         "graceCount": sum(len(n.get("gr") or []) for n in notes),
         "ornCount": {k: sum(1 for n in notes if n.get("orn") == k)
@@ -1978,7 +1982,7 @@ def download_audio(url: str, outdir: pathlib.Path) -> pathlib.Path:
 def health():
     import importlib.util as _iu
     return {
-        "ok": True, "name": "pickscore", "version": "0.13.1",
+        "ok": True, "name": "pickscore", "version": "0.14.0",
         "engines": ["auto", "piano", "basic"],
         "modes": ["fast", "refine"],
         "separators": {
@@ -2107,6 +2111,14 @@ async def api_rebuild(body: RebuildIn):
                 du = int(round((s1 - s0) / unit_s))
             item = {"start": max(0, st), "dur": max(1, du), "midi": mi,
                     "vel": int(n.get("vel", n.get("velocity", 80)) or 80)}
+            # 三连音的三个字段必须原样带回去：谱面靠 tb/tpos 决定它落在拍内哪一格、
+            # build_abc / MusicXML / 简谱 三处都靠 trip 决定要不要画「3」。
+            # 以前不透传，改一个无关的音就把整首的三连音抹平了。
+            if n.get("trip"):
+                item["trip"] = True
+                for k in ("tpos", "tb"):
+                    if n.get(k) is not None:
+                        item[k] = int(n[k])
             if n.get("orn"):
                 item["orn"] = n["orn"]
             if n.get("gr"):
