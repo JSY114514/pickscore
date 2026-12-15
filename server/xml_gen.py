@@ -1,0 +1,467 @@
+"""直接从「已量化音符」生成钢琴大谱表 MusicXML（v0.11.0 起）。
+
+不再走 MIDI → music21 → MusicXML 那条链。原因是 music21 把同一声部里同时发声的音
+写成前后串行：既不加 <chord/>，也不加 <backup>，于是整小节时值被撑长。实测这首曲子
+133 小节里有 12 节超出四拍（第 4 小节写到 16 拍、第 5 小节 14.5 拍……），整份谱面的
+时间轴比真实演奏长 36%。
+
+后果不止是印出来难看：前端要靠「谱面毫秒 → 真实秒」换算来定位高亮，谱面时间一虚长，
+换算系数就系统性偏错，而且是逐小节不均匀的 —— 表现出来就是「显示弹到哪里的和试听
+对不上，有时候快有时候慢」。
+
+这里按音符数组的十六分格自己排时间：每个小节严格等于 bar_len，跨小节用延音线拆，
+同起点成和弦，三连音按 1/3 拍精确写，圆滑线、装饰音、倚音、力度、踏板全部自己生成。
+"""
+
+TPQ = 24                       # 每四分音符的 ticks；16 分 = 6，三连八分 = 8，都整除
+_UNIT = TPQ // 4               # 一个十六分格 = 6 ticks
+
+PC_NAME = ['C', '^C', 'D', '^D', 'E', 'F', '^F', 'G', '^G', 'A', '^A', 'B']
+PC_NAME_FLAT = ['C', '_D', 'D', '_E', 'E', 'F', '_G', 'G', '_A', 'A', '_B', 'B']
+_DEG = {'C': 0, 'D': 2, 'E': 4, 'F': 5, 'G': 7, 'A': 9, 'B': 11}
+
+ORN_XML = {'trill': 'trill-mark', 'umordent': 'inverted-mordent',
+           'mordent': 'mordent', 'turn': 'turn'}
+
+DYN = ((30, 'pp'), (45, 'p'), (58, 'mp'), (72, 'mf'), (92, 'f'), (10 ** 6, 'ff'))
+
+# 时值表：ticks -> (type, dots, tuplet)；tuplet=3 表示三连音（3 个占 2 个的位置）
+_TH = {96: ('whole', 0, 0), 72: ('half', 1, 0), 48: ('half', 0, 0),
+       36: ('quarter', 1, 0), 32: ('half', 0, 3), 24: ('quarter', 0, 0),
+       18: ('eighth', 1, 0), 16: ('quarter', 0, 3), 12: ('eighth', 0, 0),
+       9: ('16th', 1, 0), 8: ('eighth', 0, 3), 6: ('16th', 0, 0),
+       4: ('16th', 0, 3), 3: ('32nd', 0, 0), 2: ('32nd', 0, 3)}
+
+
+def units_per_bar(time_sig):
+    beats, unit = (time_sig or (4, 4))
+    beats = max(1, int(beats))
+    unit = 8 if int(unit) == 8 else 4
+    return max(4, int(round(beats * 16.0 / unit)))
+
+
+def spell(midi, key_sig=None, flat=False):
+    """MIDI → (step, alter, octave)。和 ABC 那边同一套拼法，调号里的升降写本位字母。"""
+    key_sig = key_sig or {}
+    midi = int(midi)
+    pc = midi % 12
+    name = (PC_NAME_FLAT if flat else PC_NAME)[pc]
+    letter = name[-1]
+    if name.startswith(('^', '_')) and key_sig.get(letter):
+        name = letter
+    for l in key_sig:
+        d = _DEG[l]
+        if (d + 1) % 12 == pc or (d - 1) % 12 == pc:
+            name = l
+            break
+    alter = 1 if name.startswith('^') else (-1 if name.startswith('_') else 0)
+    step = name[-1]
+    octave = (midi - alter - _DEG[step]) // 12 - 1
+    return step, alter, octave
+
+
+# 合法时值（ticks）：整、附点。注意这个 Verovio 构建是**按 <type>+<dot/> 算长度**的，
+# 不看 <duration>，也不认 <time-modification>（三连音会被当成普通八分）。
+# 所以这里只允许「能被 type 精确表达」的时值：6 的倍数（外加 3）。
+_LEGAL = [96, 72, 48, 36, 24, 18, 12, 9, 6, 3]
+_COINS = _LEGAL
+
+
+def _type_info(ticks):
+    ticks = max(1, int(ticks))
+    if ticks in _TH:
+        return _TH[ticks]
+    best = min(_TH, key=lambda k: abs(k - ticks))
+    return _TH[best]
+
+
+_COINS = [96, 72, 48, 36, 32, 24, 18, 16, 12, 9, 8, 6, 4, 3, 2]
+
+
+def decompose(ticks):
+    """把任意 tick 数拆成若干合法时值，按顺序连（延音线）起来。
+
+    贪心会漏：7 = 6 + 1 就拆不出来，所以这里用最小张数的动态规划。
+    拆不准会让小节时值差一两 tick，而 Verovio 是按 type 累计时间的，
+    差一点就逐节漂 —— 宁可多一条延音线，也不能让时间轴歪。
+    """
+    ticks = max(0, int(round(ticks)))
+    if ticks <= 0:
+        return []
+    ticks = max(3, (ticks // 3) * 3)          # 只往下取，绝不把时值撑大
+    if ticks in _TH:
+        return [ticks]
+    INF = 10 ** 9
+    dp = [INF] * (ticks + 1)
+    back = [0] * (ticks + 1)
+    dp[0] = 0
+    for t in range(2, ticks + 1):
+        for c in _COINS:
+            if c <= t and dp[t - c] + 1 < dp[t]:
+                dp[t] = dp[t - c] + 1
+                back[t] = c
+    if dp[ticks] >= INF:                      # 理论上到不了这
+        return [ticks]
+    out, t = [], ticks
+    while t > 0:
+        out.append(back[t])
+        t -= back[t]
+    out.sort(reverse=True)
+    return out
+
+
+def _accidental_tag(step, alter, key_sig):
+    """临时记号：调号已给出的升降，本位字母上不写记号。"""
+    key_alter = 1 if key_sig.get(step) else 0
+    if alter == key_alter:
+        return ''
+    tag = {2: 'double-sharp', 1: 'sharp', 0: 'natural',
+           -1: 'flat', -2: 'flat-flat'}.get(alter)
+    return '<accidental>%s</accidental>' % tag if tag else ''
+
+
+def _dybucket(v):
+    for lim, tag in DYN:
+        if v < lim:
+            return tag
+    return 'ff'
+
+
+def _sec_to_units(sec, bpm, grid_times):
+    """真实秒 → 十六分格。有拍点网格就按网格插值（自由速度也准），否则按恒定 BPM。"""
+    if grid_times and len(grid_times) > 2:
+        import bisect
+        g = grid_times
+        if sec <= g[0]:
+            return 0.0
+        if sec >= g[-1]:
+            return 4.0 * (len(g) - 1)
+        i = bisect.bisect_left(g, sec)
+        if i <= 0:
+            return 0.0
+        t0, t1 = g[i - 1], g[i]
+        f = (sec - t0) / max(1e-6, t1 - t0)
+        return 4.0 * (i - 1 + f)
+    return sec / max(1e-6, 60.0 / bpm / 4.0)
+
+
+def _group_events(notes, hands):
+    """按手分轨，同一格上同时起的音并成和弦。
+
+    三连音不写成 <time-modification>：这个 Verovio 构建不认，会当成普通八分，
+    整首的时间轴就歪了。网格本来就是 1/1/2 的近似，直接按格写即可（听感由播放器
+    那边按 1/3 拍精确摆位，谱面是给人看的近似）。
+    """
+    ev = {1: {}, 2: {}}
+    for i, n in enumerate(notes):
+        h = int(hands[i] or 1)
+        st = float(n['start'])
+        du = float(max(1, n['dur']))
+        key = int(round(st * _UNIT))
+        end = key + max(_UNIT, int(round(du * _UNIT)))
+        e = ev[h].get(key)
+        if e is None:
+            ev[h][key] = {'tick': key, 'end': end,
+                          'midis': [int(n['midi'])],
+                          'vel': [int(n.get('vel', 80))],
+                          'orn': n.get('orn') or None,
+                          'gr': [int(x) for x in (n.get('gr') or [])[:4]]}
+        else:
+            if int(n['midi']) not in e['midis']:
+                e['midis'].append(int(n['midi']))
+            e['vel'].append(int(n.get('vel', 80)))
+            e['end'] = max(e['end'], end)
+            if n.get('orn') and not e['orn']:
+                e['orn'] = n['orn']
+            for m in (n.get('gr') or [])[:4]:
+                if int(m) not in e['gr']:
+                    e['gr'].append(int(m))
+    for h in (1, 2):
+        seq = [ev[h][k] for k in sorted(ev[h])]
+        for i, e in enumerate(seq):
+            if i + 1 < len(seq):                 # 单声部化：同轨不许叠
+                e['end'] = min(e['end'], seq[i + 1]['tick'])
+            e['end'] = max(e['tick'] + _UNIT, min(e['end'], e['tick'] + 96))
+        ev[h] = seq
+    return ev
+
+
+def _slur_chains(seq, max_gap=None, max_step=5, max_len=8, min_len=3):
+    """和 ABC 那边同一套乐句判据：级进、相接、3–8 个音；和弦不参与。"""
+    if max_gap is None:
+        max_gap = 6 * _UNIT
+    chains, i, n = [], 0, len(seq)
+    while i < n:
+        e = seq[i]
+        if len(e['midis']) > 1:
+            i += 1
+            continue
+        ch = [i]
+        j = i + 1
+        while j < n and len(ch) < max_len:
+            a, b = seq[ch[-1]], seq[j]
+            if len(b['midis']) > 1:
+                break
+            if b['tick'] <= a['tick'] or b['tick'] - a['tick'] > max_gap:
+                break
+            if abs(b['midis'][0] - a['midis'][0]) > max_step:
+                break
+            ch.append(j)
+            j += 1
+        if len(ch) >= min_len:
+            chains.append(ch)
+            i = j
+        else:
+            i += 1
+    return chains
+
+
+def _rest_xml(ticks, staff):
+    t, dots, tup = _type_info(ticks)
+    body = ['<rest/>', '<duration>%d</duration>' % int(ticks), '<voice>1</voice>',
+            '<type>%s</type>' % t]
+    if dots:
+        body.append('<dot/>' * dots)
+    if tup:
+        body.append('<time-modification><actual-notes>%d</actual-notes>'
+                    '<normal-notes>2</normal-notes></time-modification>' % tup)
+    body.append('<staff>%d</staff>' % staff)
+    return '<note>' + ''.join(body) + '</note>'
+
+
+def _note_xml(step, alter, octave, ticks, staff, tie_stop=False, tie_start=False,
+              notations='', grace=False, chord=False, acc=''):
+    t, dots, tup = _type_info(ticks)
+    body = []
+    if grace:
+        body.append('<grace slash="yes"/>')
+    if chord:
+        body.append('<chord/>')
+    body.append('<pitch><step>%s</step>%s<octave>%d</octave></pitch>'
+                % (step, '<alter>%d</alter>' % alter if alter else '', octave))
+    if not grace:
+        body.append('<duration>%d</duration>' % int(ticks))
+    if tie_stop:
+        body.append('<tie type="stop"/>')
+    if tie_start:
+        body.append('<tie type="start"/>')
+    body.append('<voice>1</voice>')
+    body.append('<type>%s</type>' % t)
+    if dots:
+        body.append('<dot/>' * dots)
+    if acc:
+        body.append(acc)
+    if tup:
+        body.append('<time-modification><actual-notes>%d</actual-notes>'
+                    '<normal-notes>2</normal-notes></time-modification>' % tup)
+    body.append('<staff>%d</staff>' % staff)
+    if notations:
+        body.append('<notations>%s</notations>' % notations)
+    return '<note>' + ''.join(body) + '</note>'
+
+
+def build_score_xml(notes, time_sig=(4, 4), fifths=0, bpm=148, pedals=None,
+                    grid_times=None, title='', flat=False, hands=None,
+                    dyn=True, pedal_marks=True):
+    """音符数组 → 一份时间轴严格的钢琴大谱表 MusicXML（字符串）。"""
+    if not notes:
+        return ''
+    from main import sig_letters, hand_of        # 延迟导入，避免循环引用
+
+    key_sig = {l: True for l in sig_letters(fifths)}
+    bpb = units_per_bar(time_sig)
+    bar_ticks = bpb * _UNIT
+
+    if hands is None:
+        order = sorted(range(len(notes)), key=lambda i: (notes[i]['start'], notes[i]['midi']))
+        hands = [0] * len(notes)
+        prev = None
+        for i in order:
+            prev = hand_of(notes[i]['midi'], prev)
+            hands[i] = prev
+
+    ev = _group_events(notes, hands)
+    end_unit = 0.0
+    for h in (1, 2):
+        for e in ev[h]:
+            end_unit = max(end_unit, e['end'] / float(_UNIT))
+    for n in notes:
+        end_unit = max(end_unit, float(n['start']) + float(n['dur']))
+    bars = max(1, int((end_unit + bpb - 1) // bpb))
+
+    # 圆滑线：逐手算乐句链，开闭成对；号数全曲唯一，两手同号会配错
+    num = 1
+    for h in (1, 2):
+        for ch in _slur_chains(ev[h]):
+            ev[h][ch[0]]['slur_s'] = num
+            ev[h][ch[-1]]['slur_e'] = num
+            num += 1
+
+    # 踏板：秒 → 格 → (小节, 小节内 tick)
+    ped_at = {}
+    if pedal_marks and pedals:
+        for p in pedals:
+            for typ, sec in (('start', p.get('s')), ('stop', p.get('e'))):
+                if sec is None:
+                    continue
+                u = _sec_to_units(float(sec), bpm, grid_times)
+                b = int(u // bpb)
+                # 踏板位置对齐到十六分格：记号差几毫秒看不出来，但故意落在
+                # 非整格上会把小节里的空隙切碎，休止符时值凑不整，时间轴就漂了
+                off = int(round((u - b * bpb) * _UNIT / float(_UNIT))) * _UNIT
+                if b < 0:
+                    continue
+                if b >= bars:
+                    b, off = bars - 1, bar_ticks - _UNIT
+                if off >= bar_ticks:
+                    off = bar_ticks - _UNIT
+                ped_at.setdefault(b, {}).setdefault(off, []).append(typ)
+
+    def pedal_dir(types):
+        out = ''
+        for t in types:
+            out += ('<direction placement="below"><direction-type>'
+                    '<pedal type="%s" line="yes"/></direction-type>'
+                    '<staff>2</staff></direction>' % t)
+        return out
+
+    # 每小节每轨的「已切好」段，跨小节自动带延音线
+    seg = {1: {}, 2: {}}
+    for h in (1, 2):
+        for e in ev[h]:
+            rem = e['end'] - e['tick']
+            t = e['tick']
+            first = True
+            while rem > 0:
+                b = t // bar_ticks
+                off = t - b * bar_ticks
+                take = min(rem, bar_ticks - off) or (bar_ticks - off)
+                seg[h].setdefault(b, {}).setdefault(off, []).append({
+                    'ticks': take, 'ev': e, 'first': first,
+                    'last': rem - take <= 0,
+                    'tie_s': rem - take > 0, 'tie_e': not first})
+                t += take
+                rem -= take
+                first = False
+
+    out = ['<?xml version="1.0" encoding="utf-8"?>',
+           '<!DOCTYPE score-partwise PUBLIC "-//Recordare//DTD MusicXML 4.0 Partwise//EN" '
+           '"http://www.musicxml.org/dtds/partwise.dtd">',
+           '<score-partwise version="4.0">',
+           '<work><work-title>%s</work-title></work>' % _esc(title or '未命名'),
+           '<identification><encoding><software>拾谱 PICKSCORE</software>'
+           '</encoding></identification>',
+           '<part-list><score-part id="P1"><part-name>Piano</part-name></score-part>'
+           '</part-list>',
+           '<part id="P1">']
+
+    last_dyn = None
+    for b in range(bars):
+        out.append('<measure number="%d">' % (b + 1))
+        if b == 0:
+            beats, unit = (time_sig or (4, 4))
+            unit = 8 if int(unit) == 8 else 4
+            out.append('<attributes><divisions>%d</divisions>'
+                       '<key><fifths>%d</fifths></key>'
+                       '<time><beats>%d</beats><beat-type>%d</beat-type></time>'
+                       '<staves>2</staves>'
+                       '<clef number="1"><sign>G</sign><line>2</line></clef>'
+                       '<clef number="2"><sign>F</sign><line>4</line></clef>'
+                       '</attributes>' % (TPQ, int(fifths), int(beats), int(unit)))
+            out.append('<direction placement="above"><direction-type>'
+                       '<words font-weight="bold">&#119135; = %d</words>'
+                       '</direction-type></direction>' % int(bpm))
+
+        # 力度：第 1 轨，小节头按平均力度分六档，档位变了才写
+        if dyn:
+            vels = [it['ev']['vel'][0] for off in sorted(seg[1].get(b, {}))
+                    for it in seg[1].get(b, {})[off]]
+            if vels:
+                d = _dybucket(sum(vels) / len(vels))
+                if d != last_dyn:
+                    last_dyn = d
+                    out.append('<direction placement="below"><direction-type>'
+                               '<dynamics><%s/></dynamics></direction-type>'
+                               '<staff>1</staff></direction>' % d)
+
+        for h in (1, 2):
+            items = seg[h].get(b, {})
+            if h == 2 and not items:
+                out.append('<note><rest measure="yes"/><duration>%d</duration>'
+                           '<voice>1</voice><type>whole</type><staff>2</staff></note>'
+                           % bar_ticks)
+                continue
+            offs = set(items)
+            if h == 1:
+                offs |= set(ped_at.get(b, {}))
+            cursor = 0
+            for off in sorted(offs):
+                if __import__('os').environ.get('PS_XML_DEBUG') and b == 15 and h == 1:
+                    print('[dbg] bar16 off=%d items=%s cursor=%d' %
+                          (off, [(it['ticks'], it['first'], it['ev']['midis']) for it in (items.get(off) or [])], cursor))
+                if cursor < off:
+                    # 空隙写成休止符，不用 <forward>：一来谱面本来就该印休止，
+                    # 二来 Verovio 的 <forward> 不计入小节起点，会让时间轴逐节漂。
+                    for rk in decompose(off - cursor):
+                        out.append(_rest_xml(rk, h))
+                    cursor = off
+                if h == 1 and off in ped_at.get(b, {}):
+                    out.append(pedal_dir(ped_at[b][off]))
+                grp = items.get(off) or []
+                for k, it in enumerate(grp):
+                    e = it['ev']
+                    first = it['first']
+                    head = []                     # 只写在第一块上
+                    if first and e.get('slur_s'):
+                        head.append('<slur type="start" number="%d"/>' % e['slur_s'])
+                    if first and e.get('orn') in ORN_XML:
+                        head.append('<ornaments><%s/></ornaments>' % ORN_XML[e['orn']])
+                    tail = []                     # 只写在最后一块上
+                    if it['last'] and e.get('slur_e'):
+                        tail.append('<slur type="stop" number="%d"/>' % e['slur_e'])
+                    # 倚音：无时值，写在主音前面
+                    if first and k == 0 and e.get('gr'):
+                        for gm in e['gr']:
+                            st, al, oc = spell(gm, key_sig, flat)
+                            out.append(_note_xml(st, al, oc, 12, h, grace=True))
+                    midis = sorted(e['midis'])
+                    chunks = decompose(it['ticks'])
+                    if not chunks:
+                        continue
+                    for ci, ck in enumerate(chunks):
+                        tie_stop = ci > 0 or it['tie_e']
+                        tie_start = ci < len(chunks) - 1 or it['tie_s']
+                        for mi, midi in enumerate(midis):
+                            st, al, oc = spell(midi, key_sig, flat)
+                            nt = ''
+                            if tie_stop:
+                                nt += '<tied type="stop"/>'
+                            if tie_start:
+                                nt += '<tied type="start"/>'
+                            if mi == 0:
+                                if ci == 0:
+                                    nt += ''.join(head)
+                                if ci == len(chunks) - 1:
+                                    nt += ''.join(tail)
+                            out.append(_note_xml(st, al, oc, ck, h,
+                                                 tie_stop=tie_stop, tie_start=tie_start,
+                                                 notations=nt, chord=(mi > 0),
+                                                 acc=_accidental_tag(st, al, key_sig)))
+                    cursor = max(cursor, off + it['ticks'])
+            if cursor < bar_ticks:
+                for rk in decompose(bar_ticks - cursor):
+                    out.append(_rest_xml(rk, h))
+            elif cursor > bar_ticks and __import__('os').environ.get('PS_XML_DEBUG'):
+                print('[xml_gen] 小节 %d 轨 %d 溢出 %d tick' % (b + 1, h, cursor - bar_ticks))
+            if h == 1:
+                # 第 2 轨一律接回来：哪怕这一小节左手全休，也要占满自己的时间轴，
+                # 否则两轨时值相加会把小节撑成两倍（v0.10 的 12 节超长就是这么来的）
+                out.append('<backup><duration>%d</duration></backup>' % bar_ticks)
+        out.append('</measure>')
+    out.append('</part>')
+    out.append('</score-partwise>')
+    return '\n'.join(out)
+
+
+def _esc(s):
+    return (str(s).replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;'))

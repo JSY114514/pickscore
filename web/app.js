@@ -511,7 +511,8 @@ function setView(v){
    这里另开一个「印刷稿」视图：A4 分页、真符杠、真圆滑线、踏板与力度都在版面上，
    播放时按 Verovio 自己的时间轴取当前音符做逐音高亮。 */
 var proState = { loading: null, tk: null, pages: 0, page: 0, scale: 55,
-                 ms: 0, hl: [], on: false, scrollAt: 0 };
+                 ms: 0, hl: [], on: false, scrollAt: 0,
+                 cache: {}, pageT0: [], hot: '', msPerBeat: 0 };
 
 function loadVerovio(){
   if (proState.tk) return Promise.resolve(proState.tk);
@@ -569,7 +570,10 @@ function renderPro(){
     if (!ok){ proMsg('<div class="pro-empty">MusicXML 解析失败，换回五线谱视图先看看。</div>'); return }
     proState.pages = tk.getPageCount();
     proState.page = 0;
+    proState.cache = {}; proState.pageT0 = []; proState.hot = '';
+    proCalibrate(tk);
     showProPage(0);
+    proPreRender();          // 其余页在后台排好，播放时翻页不再跑 wasm
   }).catch(function(e){
     proMsg('<div class="pro-empty">排版内核没起来：' + (e && e.message ? e.message : e) +
            '<br>文件在 <code>web/vendor/verovio-toolkit-wasm.js</code>，确认没被删。</div>');
@@ -581,19 +585,106 @@ function showProPage(i){
   if (!tk) return;
   i = Math.max(0, Math.min(proState.pages - 1, i));
   proState.page = i;
-  var svg = tk.renderToSVG(i + 1);
-  proMsg('<div class="pro-page">' + svg + '</div>');
+  proMsg('<div class="pro-page">' + proSvgOf(i + 1) + '</div>');
   var pn = document.getElementById('proPage');
   if (pn) pn.textContent = (i + 1) + ' / ' + proState.pages;
-  proState.hl = [];
+  proState.hl = []; proState.hot = '';
   bindProClick();
+}
+
+/* 每页只排一次，存在 proState.cache 里。播放中翻页只换 DOM，不再调 wasm
+   —— 之前每翻一页都重排一次，主线程堵上百毫秒，声音就卡一下、位置也跟着漂。 */
+function proSvgOf(p){
+  var c = proState.cache[p];
+  if (c && c.svg) return c.svg;
+  var svg = proState.tk.renderToSVG(p);
+  proState.cache[p] = c || {};
+  proState.cache[p].svg = svg;
+  return svg;
+}
+
+/* 后台预排：把每一页的 SVG 和「每个音符落在真实时间轴的第几秒」都算好。
+   音符时刻由 Verovio 自己报（getTimeForElement），再经拍点网格折回真实演奏秒，
+   所以高亮跟着音频走，不会因为谱面恒定 148 BPM 而越走越偏。 */
+function proPreRender(){
+  var p = 1;
+  function step(){
+    if (!proState.tk || p > proState.pages) return;
+    proSvgOf(p);
+    proIndexPage(p);
+    p++;
+    setTimeout(step, 0);
+  }
+  setTimeout(step, 0);
+}
+
+function proIndexPage(p){
+  var c = proState.cache[p];
+  if (!c) return null;
+  if (c.idx) return c.idx;
+  var tk = proState.tk;
+  if (!tk) return null;
+  var box = document.createElement('div');
+  box.innerHTML = c.svg || proSvgOf(p);
+  var gs = box.querySelectorAll('g.note'), arr = [];
+  for (var i = 0; i < gs.length; i++){
+    var id = gs[i].id;
+    if (!id) continue;
+    var ms = tk.getTimeForElement(id);
+    if (ms == null) continue;
+    arr.push({ id: id, t: proMsToSec(ms) });
+  }
+  arr.sort(function(a, b){ return a.t - b.t });
+  /* 每个音「响到什么时候」：取下一个不同起音的时刻当终点。
+     只标起音的话，音与音之间会空一段，看着像丢了位置。 */
+  for (var j = 0; j < arr.length; j++){
+    var nx = null;
+    for (var q = j + 1; q < arr.length; q++){
+      if (arr[q].t - arr[j].t > 0.06){ nx = arr[q].t; break }
+    }
+    arr[j].e = nx == null ? arr[j].t + 0.9 : Math.min(nx, arr[j].t + 1.6);
+  }
+  c.idx = arr;
+  if (arr.length) proState.pageT0[p] = arr[0].t;
+  return arr;
+}
+
+function proPageAt(t){
+  var best = 1;
+  for (var p = 1; p <= proState.pages; p++){
+    var t0 = proState.pageT0[p];
+    if (t0 == null) continue;
+    if (t0 <= t + 0.001) best = p;
+  }
+  return best;
+}
+
+/* 谱面的一拍是多少毫秒 —— 必须问 Verovio 自己，不能拿 BPM 直接除。
+   这个内核默认按 120 计（500 ms/拍），跟前端 speed/谱面速度都不相干；
+   用 60000/bpm 去估会差两三成，高亮就整体跑在声音前面。 */
+function proCalibrate(tk){
+  proState.msPerBeat = 0;
+  try{
+    var tm = tk.renderToTimemap ? tk.renderToTimemap() : null;
+    if (tm && tm.length){
+      var last = null;
+      for (var i = 0; i < tm.length; i++){
+        var e = tm[i];
+        if (e && e.qstamp > 0 && e.tstamp >= 0) last = e;
+      }
+      if (last) proState.msPerBeat = last.tstamp / last.qstamp;
+    }
+  }catch(err){}
+  if (!proState.msPerBeat || !isFinite(proState.msPerBeat))
+    proState.msPerBeat = 60000 / (state.bpm || 100);
 }
 
 /* 点谱面任意音符 → 换算成秒接着放。Verovio 的 ms 是「谱面时间」，
    要再经拍点网格折回真实演奏秒数，否则和原曲对不上。 */
 function proMsToSec(ms){
   var g = state.gridTimes, bpm = state.bpm || 100;
-  var beats = ms / (60000 / bpm);
+  var mpb = proState.msPerBeat || (60000 / bpm);
+  var beats = ms / mpb;
   if (g && g.length > 2){
     var j = Math.floor(beats), f = beats - j;
     if (j < 0) return 0;
@@ -604,6 +695,7 @@ function proMsToSec(ms){
 }
 function proSecToMs(t){
   var g = state.gridTimes, bpm = state.bpm || 100;
+  var mpb = proState.msPerBeat || (60000 / bpm);
   var beats;
   if (g && g.length > 2 && t > 0){
     var lo = 0, hi = g.length - 1;
@@ -613,7 +705,7 @@ function proSecToMs(t){
       beats = lo + (t - g[lo]) / Math.max(1e-6, g[hi] - g[lo]);
     }
   } else beats = t * bpm / 60;
-  return beats * (60000 / bpm);
+  return beats * mpb;
 }
 
 function bindProClick(){
@@ -632,6 +724,7 @@ function bindProClick(){
 
 function proClear(){
   proState.on = false;
+  proState.hot = '';
   var box = document.getElementById('proPaper');
   if (!box) return;
   (proState.hl || []).forEach(function(id){
@@ -641,27 +734,45 @@ function proClear(){
   proState.hl = [];
 }
 
-/* 播放中：按当前秒数取「这一时刻正在响的音符」，逐音高亮 */
+/* 播放中逐音高亮：不再问「这一毫秒整体在响哪些音」（那会跟着谱面恒定速度漂），
+   改成用每页预算好的「这个音符的真实起音秒数」，只亮刚敲下去那一下。 */
 function proHighlight(t){
   var tk = proState.tk;
-  if (!tk || !proState.pages || state.view !== 'pro') { proClear(); return }
+  if (!tk || !proState.pages || state.view !== 'pro'){ proClear(); return }
   var now = Date.now();
-  if (now - proState.ms < 55) return;      // 20ms 太密，取元素够用就行
+  if (now - proState.ms < 60) return;
   proState.ms = now;
-  var r;
-  try { r = tk.getElementsAtTime(Math.round(proSecToMs(t))) } catch(e){ return }
-  if (!r) return;
+  var p = proPageAt(t);
   var box = document.getElementById('proPaper');
   if (!box) return;
-  if (r.page && r.page - 1 !== proState.page){
-    showProPage(r.page - 1);
+  if (p - 1 !== proState.page){
+    showProPage(p - 1);
     box = document.getElementById('proPaper');
   }
+  var idx = proIndexPage(p);
+  if (!idx || !idx.length) return;
+  var ids = [], i;
+  for (i = 0; i < idx.length; i++){
+    if (t >= idx[i].t - 0.06 && t < idx[i].e) ids.push(idx[i].id);
+  }
+  if (!ids.length){                       // 刚好落在两个音之间的空档，就咬着上一个音
+    var lastT = -1;
+    for (i = 0; i < idx.length; i++){
+      if (idx[i].t <= t + 0.02 && idx[i].t >= lastT){ lastT = idx[i].t }
+    }
+    if (lastT >= 0){
+      for (i = 0; i < idx.length; i++){
+        if (Math.abs(idx[i].t - lastT) < 0.02) ids.push(idx[i].id);
+      }
+    }
+  }
+  var key = ids.join(',');
+  if (key === proState.hot) return;          // 同一批音符就不动 DOM，省主线程
+  proState.hot = key;
   (proState.hl || []).forEach(function(id){
     var el = box.querySelector('[id="' + id + '"]');
     if (el) el.classList.remove('ps-hl');
   });
-  var ids = (r.notes || []).concat(r.chords || []).concat(r.rests || []);
   var first = null;
   ids.forEach(function(id){
     var el = box.querySelector('[id="' + id + '"]');
@@ -1175,7 +1286,8 @@ function rebuildScore(msg){
       keyFifths: state.keyFifths || 0,
       timeSig: state.timeSig || { beats: 4, unit: 4 },
       title: state.title || '未命名',
-      pedals: state.pedals || []
+      pedals: state.pedals || [],
+      gridTimes: state.gridTimes || []
     })
   }).then(function(r){
     if (!r.ok) throw new Error('HTTP ' + r.status);
@@ -1712,6 +1824,18 @@ function makeTimeMap(bpm, timeSig, tempos, speed, grid){
   };
 }
 
+/* 真实秒 → 记谱格（tOf 的逆算）。踏板区间是「秒」，要回到格号才能过时间轴 */
+function secToUnits(tm, t, hi){
+  hi = Math.max(16, hi || 0);
+  var lo = 0, it = 0;
+  if (tm.tOf(hi) <= t) return hi;
+  while (hi - lo > 0.5 && it++ < 60){
+    var mid = (lo + hi) / 2;
+    if (tm.tOf(mid) <= t) lo = mid; else hi = mid;
+  }
+  return lo;
+}
+
 /* 把量化网格换成真实播放时刻。三连音在网格里是 1/1/2 的近似，
    直接用会听成"前赶后拖"的摇摆感，这里按 1/3 拍精确摆位。 */
 function buildEvents(notes, tm){
@@ -1841,9 +1965,11 @@ function playNoteSequence(opt){
   comp.threshold.value = -15; comp.knee.value = 24; comp.ratio.value = 3.4;
   comp.attack.value = 0.006;  comp.release.value = 0.24;
 
-  var dry = ctx.createGain(); dry.gain.value = 0.96;
-  var wet = ctx.createGain(); wet.gain.value = 0.10;   /* 真实采样自带厅堂感，混响只补一点点 */
-  var conv = ctx.createConvolver(); conv.buffer = makeImpulse(ctx, 2.2, 2.7);
+  var dry = ctx.createGain(); dry.gain.value = 0.93;
+  /* 湿声给足一点：纯干声听起来「涩」，像贴脸弹。真实采样本身带厅堂，所以只补一层
+     长得像音乐厅的尾巴（3.2 s，衰减慢），量到 0.18 不糊。 */
+  var wet = ctx.createGain(); wet.gain.value = 0.18;
+  var conv = ctx.createConvolver(); conv.buffer = makeImpulse(ctx, 3.2, 2.4);
 
   master.connect(dry); dry.connect(comp);
   master.connect(wet); wet.connect(conv); conv.connect(comp);
@@ -1877,6 +2003,35 @@ function playNoteSequence(opt){
   var endAt = 0;
   evs.forEach(function(e){ if (e.t + e.dur > endAt) endAt = e.t + e.dur });
   totalBeats = Math.ceil(endAt / 0.05) + 16;    /* 节拍器上界，终止由 <= endAt 的条件判 */
+
+  /* 踏板：payload 的 pedals 是 97 条「真实演奏秒」的踩下/抬起区间，之前一次都没用上。
+     折到播放时间轴上（跟着 base 和速度一起挪），发音节点按它延音 —— 踏板延音和混响尾
+     就是所谓「少了点感觉」的那一块。 */
+  var pedSpans = [];
+  (function(){
+    var pd = state.pedals || [];
+    if (!pd.length) return;
+    var hiU = (state.gridTimes && state.gridTimes.length > 2)
+      ? (state.gridTimes.length - 1) * 4 : 1e6;
+    pd.forEach(function(p){
+      if (p.e - base <= 0) return;
+      var ss = tm.tOf(secToUnits(tm, p.s, hiU)) - base;
+      var se = tm.tOf(secToUnits(tm, p.e, hiU)) - base;
+      if (ss < 0) ss = 0;
+      if (se > endAt + 0.3) se = endAt + 0.3;
+      if (se - ss < 0.02) se = ss + 0.02;
+      pedSpans.push([ss, se]);
+    });
+    pedSpans.sort(function(a, b){ return a[0] - b[0] });
+  })();
+  function pedalEnd(t){
+    var lo = 0, hi = pedSpans.length - 1, r = -1;
+    while (lo <= hi){
+      var m = (lo + hi) >> 1;
+      if (pedSpans[m][0] <= t){ r = m; lo = m + 1 } else hi = m - 1;
+    }
+    return r >= 0 ? pedSpans[r][1] : -1;
+  }
 
   function click(t, accented){
     var src = ctx.createBufferSource();
@@ -1927,9 +2082,13 @@ function playNoteSequence(opt){
 
     /* 有阻尼的收尾：按记谱时值保持，再指数衰减。
        硬切会把 90 ms 的十六分掐成一串"嗒嗒"点击——那就是"卡卡的"来源。 */
+    var hs = st - t0;                     /* 这个音落在时间轴第几秒 */
+    var pe = pedSpans.length ? pedalEnd(hs + 0.03) : -1;
+    var pedSus = pe > hs + 0.05;          /* 踩在踏板里：让它一直响到抬脚 */
     var hold = Math.max(0.18, noteLen * 1.05 + 0.06);
-    if (!looped) hold = Math.min(hold, dur * 0.96);
-    var rel = (dur - hold > 0.12) ? 0.28 : 0.12;
+    if (pedSus) hold = Math.max(hold, pe - hs + 0.04);
+    if (!looped) hold = Math.min(hold, dur * 0.98);
+    var rel = pedSus ? 0.32 : ((dur - hold > 0.12) ? 0.28 : 0.12);
     g.gain.setValueAtTime(0.0001, st);
     g.gain.linearRampToValueAtTime(peak, st + 0.006);
     g.gain.setValueAtTime(peak, st + hold);

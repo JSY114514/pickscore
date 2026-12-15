@@ -25,7 +25,7 @@ TMP = BASE_DIR / "tmp"
 TMP.mkdir(exist_ok=True)
 CACHE_DIR = BASE_DIR / "cache"          # 同一份音频 + 同一套参数，第二次直接秒出
 CACHE_DIR.mkdir(exist_ok=True)
-CACHE_VERSION = "0.10.0"           # 0.9.0：payload 加 gridTimes（拍点真实秒数），旧缓存不能复用
+CACHE_VERSION = "0.11.0"           # 0.11.0：MusicXML 改为按格自建，旧缓存里的谱面时间轴是错的，必须重算
 
 
 def _cache_key(audio_sha1: str, engine: str, separate: str, mode: str) -> str:
@@ -66,7 +66,7 @@ SEG_HOP = CFG["seg_hop"]                # 每段前进步长，8→12 可省 1/3
 SEP_MODEL = CFG["sep_model"]            # 人声/伴奏分离，2-stem，CPU 可跑
 DEMUCS_MODEL = CFG["demucs_model"]      # 6-stem，能单独把钢琴轨拿出来的就是它
 
-app = FastAPI(title="拾谱 API", version="0.10.0")
+app = FastAPI(title="拾谱 API", version="0.11.0")
 
 # 网页版（豆包托管 / 本地 html）要能跨域调本机后端；后端只监听 127.0.0.1，不对外
 app.add_middleware(
@@ -1005,9 +1005,23 @@ def quantize(raw, bpm):
 
 
 def build_musicxml(notes, bpm, path_stem: pathlib.Path, pedals=None, two_staff=True, fifths=0,
-                   time_sig=(4, 4)):
-    """用「已量化」的音符写 MIDI 再转 MusicXML，保证和 ABC 一致。
-    再后处理成钢琴大谱表：<staves>2</staves> + 每个音标 <staff>1|2</staff> + 两个谱号 + 踏板 + 力度。"""
+                   time_sig=(4, 4), grid_times=None, title='', flat=False, legacy=False):
+    """音符数组 → 钢琴大谱表 MusicXML。
+
+    v0.11.0 起直接用 xml_gen 按十六分格自己排时间，不再走 MIDI → music21。
+    旧链路（legacy=True）留着做对照：它会把同一声部里同时发声的音写成串行，
+    小节时值虚长、整曲时间轴比真实演奏长 36%，跟播定位跟着系统性偏快。
+    """
+    if not legacy:
+        try:
+            import xml_gen
+            return xml_gen.build_score_xml(notes, time_sig=time_sig, fifths=fifths,
+                                           bpm=bpm, pedals=pedals or [],
+                                           grid_times=grid_times, title=title,
+                                           flat=flat)
+        except Exception:
+            traceback.print_exc()
+
     import pretty_midi
     from music21 import converter
 
@@ -1800,7 +1814,9 @@ def transcribe(wav_path: pathlib.Path, title='未命名', engine='auto', separat
     musicxml = None
     try:
         musicxml = build_musicxml(notes, bpm, wav_path.with_suffix(""), pedals=pedals,
-                                  fifths=fifths, time_sig=time_sig)
+                                  fifths=fifths, time_sig=time_sig,
+                                  grid_times=([x - grid[0] for x in grid] if grid else None),
+                                  title=title, flat=key_flat)
     except Exception:
         traceback.print_exc()
         musicxml = None
@@ -1872,7 +1888,7 @@ def download_audio(url: str, outdir: pathlib.Path) -> pathlib.Path:
 def health():
     import importlib.util as _iu
     return {
-        "ok": True, "name": "pickscore", "version": "0.10.0",
+        "ok": True, "name": "pickscore", "version": "0.11.0",
         "engines": ["auto", "piano", "basic"],
         "modes": ["fast", "refine"],
         "separators": {
@@ -1962,6 +1978,7 @@ class RebuildIn(BaseModel):
     title: str = "未命名"
     pedals: list = []
     musicxml: bool = False
+    gridTimes: list = []
 
 
 @app.post("/api/rebuild")
@@ -2037,7 +2054,9 @@ async def api_rebuild(body: RebuildIn):
             tmp = pathlib.Path(tempfile.mkdtemp(dir=TMP)) / "edit"
             xml = await run_in_threadpool(
                 lambda: build_musicxml(notes, bpm, tmp, pedals=body.pedals or [],
-                                       fifths=fifths, time_sig=ts))
+                                       fifths=fifths, time_sig=ts,
+                                       grid_times=body.gridTimes or None,
+                                       title=title, flat=fifths < 0))
         except Exception:
             traceback.print_exc()
         return {"ok": True, "abc": abc, "abcMap": abc_map, "jianpuSvg": svg, "musicxml": xml,
