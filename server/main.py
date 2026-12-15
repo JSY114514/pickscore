@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-拾谱后端 v0.14.1
+拾谱后端 v0.15.0
 两条引擎，自动选路：
   piano  —— Transkun v2（半 CRF 事件级钢琴转录，MAESTRO v3 onset+offset F1 0.983）
   basic  —— basic-pitch（通用单声部 / 轻复音，兜底）
@@ -25,7 +25,7 @@ TMP = BASE_DIR / "tmp"
 TMP.mkdir(exist_ok=True)
 CACHE_DIR = BASE_DIR / "cache"          # 同一份音频 + 同一套参数，第二次直接秒出
 CACHE_DIR.mkdir(exist_ok=True)
-CACHE_VERSION = "0.14.1"           # 0.11.0：MusicXML 改为按格自建，旧缓存里的谱面时间轴是错的，必须重算
+CACHE_VERSION = "0.15.0"           # 0.11.0：MusicXML 改为按格自建，旧缓存里的谱面时间轴是错的，必须重算
 
 
 def _code_stamp() -> str:
@@ -89,7 +89,7 @@ SEG_HOP = CFG["seg_hop"]                # 每段前进步长，8→12 可省 1/3
 SEP_MODEL = CFG["sep_model"]            # 人声/伴奏分离，2-stem，CPU 可跑
 DEMUCS_MODEL = CFG["demucs_model"]      # 6-stem，能单独把钢琴轨拿出来的就是它
 
-app = FastAPI(title="拾谱 API", version="0.14.1")
+app = FastAPI(title="拾谱 API", version="0.15.0")
 
 # 网页版（豆包托管 / 本地 html）要能跨域调本机后端；后端只监听 127.0.0.1，不对外
 app.add_middleware(
@@ -221,8 +221,17 @@ def _cleanup_old_tmp(days=None):
 
 @app.on_event("startup")
 def _on_start():
-    _LOG.info("拾谱后端 0.14.1 启动，tmp=%s", TMP)
+    _LOG.info("拾谱后端 0.15.0 启动，tmp=%s", TMP)
     _cleanup_old_tmp()
+    # 冷启动预热：piano 模型是懒加载的，第一次点「开始」要干等 15~20 s。
+    # 这里起个后台线程先把权重读进内存，用户上传的时候已经就绪。
+    def _warm():
+        try:
+            get_piano_model()
+            _LOG.info("piano 模型预热完成")
+        except Exception as e:
+            _LOG.warning("piano 预热失败：%s", e)
+    threading.Thread(target=_warm, name="warmup", daemon=True).start()
 
 
 # ============================================================
@@ -579,7 +588,7 @@ def midi_to_abc(midi: int, key_sig: dict, flat=False) -> str:
 
 def build_abc(notes, title='未命名', key_name='C', key_sig=None, bpm=100,
               time_sig=(4, 4), flat=False, dyn=True, hands=None, trace=False,
-              pedals=None):
+              pedals=None, chords=None, sub=4):
     """按制谱规矩出 ABC：钢琴大谱表（高音 + 低音谱号）、两轨小节严格对齐。
 
     v0.8.0 起改成双声部。以前是单声部，左手那些 A1–G2 的音全挂在同一个高音
@@ -597,7 +606,7 @@ def build_abc(notes, title='未命名', key_name='C', key_sig=None, bpm=100,
     beats, unit = (time_sig or (4, 4))
     beats = max(1, int(beats))
     unit = 8 if int(unit) == 8 else 4
-    bar_len = max(4, int(round(beats * 16.0 / unit)))
+    bar_len = max(sub, int(round(beats * sub * 4.0 / unit)))
 
     order = sorted(range(len(notes)), key=lambda i: (notes[i]["start"], notes[i]["midi"]))
     ordered = [notes[i] for i in order]
@@ -722,6 +731,20 @@ def build_abc(notes, title='未命名', key_name='C', key_sig=None, bpm=100,
             st["ped"].add(bar_i)
             return "".join('"_%s"' % m for m in pedal_mark[bar_i])
 
+        # 和弦符号：只写在第一轨（高音谱表上方），写两遍会上下各一排在谱面打架
+        chord_at = {}
+        if chords and voice == 1:
+            for c in chords:
+                chord_at.setdefault(int(c["start"]), c.get("label") or "")
+
+        def chord_prefix(unit):
+            if voice != 1:
+                return ""
+            lab = chord_at.get(int(unit))
+            if not lab:
+                return ""
+            return '"%s"' % lab
+
         def dyn_prefix(bar_i):
             # 力度只写在低音谱表下面：两条轨各写一遍，谱面上就会出现上下两排 p/mf
             if not dyn or voice != 2:
@@ -744,7 +767,8 @@ def build_abc(notes, title='未命名', key_name='C', key_sig=None, bpm=100,
                 piece = max(1, min(upto, bar_end) - st["cursor"])
                 if out and not (st["last"] and st["last"][0] == "gap" and st["last"][2] == st["cursor"]):
                     out.append(" ")
-                out.append(ped_prefix(st["cursor"] // bar_len) + dyn_prefix(st["cursor"] // bar_len)
+                out.append(chord_prefix(st["cursor"]) + ped_prefix(st["cursor"] // bar_len)
+                           + dyn_prefix(st["cursor"] // bar_len)
                            + "z" + dstr(piece))
                 next_tok(st["cursor"] // bar_len)
                 st["cursor"] += piece
@@ -778,20 +802,21 @@ def build_abc(notes, title='未命名', key_name='C', key_sig=None, bpm=100,
                 out.append("(3:2:2")
                 for t in (0, 1, 2):
                     gg = grouped[mem[t]]
-                    pref = (ped_prefix(s0 // bar_len) + dyn_prefix(s0 // bar_len)) if t == 0 else ""
+                    pref = ((chord_prefix(s0) + ped_prefix(s0 // bar_len)
+                             + dyn_prefix(s0 // bar_len)) if t == 0 else "")
                     # 圆滑线照常开闭：三连音里的音也可能是乐句的头或尾，
                     # 漏掉就会出现只有 ( 没有 ) 的半截弧，ABC 直接报错
                     sl_o = "(" if any(x in slur_open for x in gg["idxs"]) else ""
                     sl_c = ")" if any(x in slur_close for x in gg["idxs"]) else ""
-                    out.append(pref + sl_o + token_of(gg) + "2" + sl_c)
+                    out.append(pref + sl_o + token_of(gg) + str(sub // 2) + sl_c)
                     if trace:
                         trail.append({"v": voice, "b": s0 // bar_len,
                                       "t": next_tok(s0 // bar_len),
                                       "n": list(gg["idxs"]), "c": 0})
                     else:
                         next_tok(s0 // bar_len)
-                st["last"] = ("note", s0, s0 + 4, 4)
-                st["cursor"] = max(st["cursor"], s0 + 4)
+                st["last"] = ("note", s0, s0 + sub, sub)
+                st["cursor"] = max(st["cursor"], s0 + sub)
                 gi = max(mem.values()) + 1
                 continue
             s0, en = g["start"], g["start"] + g["dur"]
@@ -805,14 +830,16 @@ def build_abc(notes, title='未命名', key_name='C', key_sig=None, bpm=100,
                 bar_end = (s0 // bar_len + 1) * bar_len
                 piece = max(1, min(en, bar_end) - s0)
                 tie = s0 + piece < en
+                # 符杠规则按格数写：同一拍内、且两头都不长过八分（sub/2 格）才连杠
                 beam = (st["last"] is not None and st["last"][0] == "note"
-                        and st["last"][2] == s0 and st["last"][1] // 4 == s0 // 4
-                        and st["last"][3] <= 2 and piece <= 2)
+                        and st["last"][2] == s0 and st["last"][1] // sub == s0 // sub
+                        and st["last"][3] <= sub // 2 and piece <= sub // 2)
                 if out and not beam:
                     out.append(" ")
                 sl_open = "(" if (first and any(x in slur_open for x in g["idxs"])) else ""
                 sl_close = ")" if ((not tie) and any(x in slur_close for x in g["idxs"])) else ""
-                out.append(ped_prefix(s0 // bar_len) + dyn_prefix(s0 // bar_len) + sl_open + tok
+                out.append(chord_prefix(s0) + ped_prefix(s0 // bar_len)
+                           + dyn_prefix(s0 // bar_len) + sl_open + tok
                            + dstr(piece) + ("-" if tie else "") + sl_close)
                 if trace:
                     trail.append({"v": voice, "b": s0 // bar_len,
@@ -834,7 +861,7 @@ def build_abc(notes, title='未命名', key_name='C', key_sig=None, bpm=100,
         q = "Q:3/8=" + str(int(round(bpm * 1.5)))
     else:
         q = "Q:1/4=" + str(int(round(bpm)))
-    head = ["X:1", "T:" + title, "M:%d/%d" % (beats, unit), "L:1/16", q, "K:" + key_name,
+    head = ["X:1", "T:" + title, "M:%d/%d" % (beats, unit), "L:1/%d" % (4 * sub), q, "K:" + key_name,
             "%%score {1 2}", "V:1 clef=treble", "V:2 clef=bass"]
     body = ["V:1", render(1, 1), "V:2", render(2, 2)]
     abc = "\n".join(head + body)
@@ -1093,7 +1120,8 @@ def quantize(raw, bpm):
 
 
 def build_musicxml(notes, bpm, path_stem: pathlib.Path, pedals=None, two_staff=True, fifths=0,
-                   time_sig=(4, 4), grid_times=None, title='', flat=False, legacy=False):
+                   time_sig=(4, 4), grid_times=None, title='', flat=False, legacy=False,
+                   chords=None, sub=4):
     """音符数组 → 钢琴大谱表 MusicXML。
 
     v0.11.0 起直接用 xml_gen 按十六分格自己排时间，不再走 MIDI → music21。
@@ -1106,7 +1134,7 @@ def build_musicxml(notes, bpm, path_stem: pathlib.Path, pedals=None, two_staff=T
             return xml_gen.build_score_xml(notes, time_sig=time_sig, fifths=fifths,
                                            bpm=bpm, pedals=pedals or [],
                                            grid_times=grid_times, title=title,
-                                           flat=flat)
+                                           flat=flat, chords=chords, sub=sub)
         except Exception:
             traceback.print_exc()
 
@@ -1829,7 +1857,8 @@ def transcribe(wav_path: pathlib.Path, title='未命名', engine='auto', separat
 
     notes, tempo_map, bpm = [], [], 110.0
     tempos = []                        # 逐小节实际速度（rubato 曲线）
-    grid = []                          # 拍点真实秒数（十六分格 → 秒的精确映射）
+    grid = []                          # 拍点真实秒数（一格 → 秒的精确映射）
+    grid_sub = 4                       # 一格 = 1/grid_sub 拍（4=十六分格，8=三十二分格）
     time_sig = None
     quantizer = "ioi"
     if CFG.get("use_beat_tracker", True):
@@ -1842,8 +1871,10 @@ def transcribe(wav_path: pathlib.Path, title='未命名', engine='auto', separat
                 _q = BEAT.quantize(raw, info)
                 notes, bpm, time_sig, tempos = _q[0], _q[1], _q[2], _q[3]
                 grid = list(_q[4]) if len(_q) > 4 else []
+                grid_sub = int(_q[6]) if len(_q) > 6 else 4
                 quantizer = "beat"
-                _pg("quantize", "拍网格建立完成（%d 拍 · %.0f BPM）" % (len(info["beats"]), bpm), bpm=round(bpm))
+                _pg("quantize", "拍网格建立完成（%d 拍 · %.0f BPM · 1/%d 格）"
+                    % (len(info["beats"]), bpm, 4 * grid_sub), bpm=round(bpm))
                 LOG.info("节拍网格量化：%d 拍 / %d 强拍 / %.1f BPM",
                          len(info["beats"]), len(info["downbeats"]), bpm)
         except Exception:
@@ -1900,8 +1931,25 @@ def transcribe(wav_path: pathlib.Path, title='未命名', engine='auto', separat
             time_sig = (4, 4)
     time_sig = (int(time_sig[0]), int(time_sig[1]))
 
+    # 和弦符号：比转录本身简单得多的信号问题（色度模板 + Viterbi），
+    # 但流行谱没有它基本不能用。只在有拍网格时做，格点即拍点。
+    chords, chord_info = [], {}
+    if grid and len(grid) > 2:
+        _pg("chords", "估计和弦…")
+        try:
+            import chords as CH
+            chords, chord_info = CH.estimate(src, grid, units_per_beat=grid_sub,
+                                             minim=2, flat=key_flat)
+            chords = [c for c in chords if c.get("conf", 0) > 0.05]
+        except Exception:
+            traceback.print_exc()
+        LOG.info("和弦：%d 段，调音 %s，平均置信 %s", len(chords),
+                 (chord_info or {}).get("tuning"), (chord_info or {}).get("meanConf"))
+        _t("chords")
+
     abc, abc_map = build_abc(notes, title=title, key_name=key_name, key_sig=key_sig, bpm=bpm,
-                             time_sig=time_sig, flat=key_flat, trace=True, pedals=pedals)
+                             time_sig=time_sig, flat=key_flat, trace=True, pedals=pedals,
+                             chords=chords, sub=grid_sub)
 
     _pg("theory", "调性 %s · %d/%d" % (key_name, time_sig[0], time_sig[1]))
     _t("abc")
@@ -1913,7 +1961,7 @@ def transcribe(wav_path: pathlib.Path, title='未命名', engine='auto', separat
         import jianpu as JI
         jianpu_svg = JI.render_jianpu(notes, bpm=bpm, key_name=key_name,
                                      time_sig=time_sig, width=CFG["jianpu_width"],
-                                     title=title)
+                                     title=title, sub=grid_sub, chords=chords)
     except Exception:
         traceback.print_exc()
 
@@ -1924,7 +1972,7 @@ def transcribe(wav_path: pathlib.Path, title='未命名', engine='auto', separat
         musicxml = build_musicxml(notes, bpm, wav_path.with_suffix(""), pedals=pedals,
                                   fifths=fifths, time_sig=time_sig,
                                   grid_times=([x - grid[0] for x in grid] if grid else None),
-                                  title=title, flat=key_flat)
+                                  title=title, flat=key_flat, chords=chords, sub=grid_sub)
     except Exception:
         traceback.print_exc()
         musicxml = None
@@ -1945,7 +1993,9 @@ def transcribe(wav_path: pathlib.Path, title='未命名', engine='auto', separat
         # 所以得把第一拍的绝对秒数单独交代出去 —— 试听要对齐原音轨、
         # 评测要还原绝对时间，都得加回这个偏移量，否则整首系统性偏半拍。
         "gridStart": (round(grid[0], 3) if grid else 0.0),
-        "gridSubdiv": 4,
+        "gridSubdiv": int(grid_sub),
+        "chords": chords,
+        "chordInfo": chord_info,
         "graceCount": sum(len(n.get("gr") or []) for n in notes),
         "ornCount": {k: sum(1 for n in notes if n.get("orn") == k)
                      for k in ("trill", "umordent", "mordent", "turn")},
@@ -2001,7 +2051,7 @@ def download_audio(url: str, outdir: pathlib.Path) -> pathlib.Path:
 def health():
     import importlib.util as _iu
     return {
-        "ok": True, "name": "pickscore", "version": "0.14.1",
+        "ok": True, "name": "pickscore", "version": "0.15.0",
         "engines": ["auto", "piano", "basic"],
         "modes": ["fast", "refine"],
         "separators": {
@@ -2038,6 +2088,8 @@ class PrintIn(BaseModel):
     timeSig: dict = {"beats": 4, "unit": 4}
     title: str = "曲谱"
     width: int = 0
+    gridSubdiv: int = 4
+    chords: list = []          # 和弦符号（{start,label}），打印版也要带着
 
 
 @app.post("/api/jianpu-print")
@@ -2054,7 +2106,10 @@ async def api_jianpu_print(body: PrintIn):
         pages = await run_in_threadpool(
             lambda: JI.render_jianpu(notes, bpm=float(body.bpm), key_name=body.keyName,
                                      time_sig=ts, width=width, title=body.title[:60],
-                                     page_height=page_h))
+                                     page_height=page_h,
+                                     sub=(8 if int(body.gridSubdiv or 4) >= 8 else 4),
+                                     chords=[{"start": c.get("start"), "label": c.get("label")}
+                                             for c in (body.chords or [])]))
         if isinstance(pages, str):
             pages = [pages]
         blocks = "\n".join(f'<div class="page">{p}</div>' for p in pages)
@@ -2092,6 +2147,8 @@ class RebuildIn(BaseModel):
     pedals: list = []
     musicxml: bool = False
     gridTimes: list = []
+    chords: list = []
+    gridSubdiv: int = 4        # 一格 = 1/gridSubdiv 拍（4=十六分，8=三十二分）
 
 
 @app.post("/api/rebuild")
@@ -2103,7 +2160,8 @@ async def api_rebuild(body: RebuildIn):
     """
     try:
         bpm = float(body.bpm or 100)
-        unit_s = 60.0 / bpm / 4.0          # 一个十六分格多少秒
+        sub = 8 if int(body.gridSubdiv or 4) >= 8 else 4
+        unit_s = 60.0 / bpm / float(sub)   # 一格多少秒
         notes = []
         for n in body.notes[:20000]:
             try:
@@ -2113,7 +2171,7 @@ async def api_rebuild(body: RebuildIn):
             if not (21 <= mi <= 108):
                 continue
             if n.get("dur") is not None:
-                # 前端改谱回传的是「十六分格」单位
+                # 前端改谱回传的就是当前网格单位（十六分或三十二分格）
                 try:
                     st = int(round(float(n["start"])))
                     du = int(round(float(n["dur"])))
@@ -2159,14 +2217,17 @@ async def api_rebuild(body: RebuildIn):
             lambda: build_abc(notes, title=title, key_name=body.keyName or "C",
                               key_sig=key_sig, bpm=bpm, time_sig=ts,
                               flat=fifths < 0, trace=True,
-                              pedals=body.pedals or []))
+                              pedals=body.pedals or [], chords=body.chords or [],
+                              sub=sub))
         svg = None
         try:
             import jianpu as JI
             svg = await run_in_threadpool(
                 lambda: JI.render_jianpu(notes, bpm=bpm, key_name=body.keyName or "C",
                                          time_sig=ts, width=CFG["jianpu_width"],
-                                         title=title))
+                                         title=title, sub=sub,
+                                         chords=[{"start": c.get("start"), "label": c.get("label")}
+                                                 for c in (body.chords or [])]))
         except Exception:
             traceback.print_exc()
         # 改完谱一定要重出 MusicXML：专业谱面视图（Verovio）和导出都读它，
@@ -2178,11 +2239,13 @@ async def api_rebuild(body: RebuildIn):
                 lambda: build_musicxml(notes, bpm, tmp, pedals=body.pedals or [],
                                        fifths=fifths, time_sig=ts,
                                        grid_times=body.gridTimes or None,
-                                       title=title, flat=fifths < 0))
+                                       title=title, flat=fifths < 0,
+                                       chords=body.chords or [], sub=sub))
         except Exception:
             traceback.print_exc()
         return {"ok": True, "abc": abc, "abcMap": abc_map, "jianpuSvg": svg, "musicxml": xml,
-                "notes": notes, "bpm": round(bpm),
+                "notes": notes, "bpm": round(bpm), "chords": body.chords or [],
+                "gridSubdiv": sub,
                 "totalUnits": max(n["start"] + n["dur"] for n in notes)}
     except HTTPException:
         raise

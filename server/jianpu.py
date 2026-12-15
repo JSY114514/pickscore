@@ -132,21 +132,21 @@ def _item_w(it):
     return w
 
 
-def _rest_item(start, end):
+def _rest_item(start, end, sub=4):
     it = _Item()
     it.rest = True
     it.start = start
     it.end = end
-    it.beat = int(start // 4)
+    it.beat = int(start // sub)
     it.digits = ["0"]
     it.accs = [""]
     it.octs = [0]
-    it.under, it.dot, it.dashes = _dur_symbol((end - start) / 4.0)
+    it.under, it.dot, it.dashes = _dur_symbol((end - start) / float(sub))
     it.w = _item_w(it)
     return it
 
 
-def _layout(notes, units_per_bar, tonic, rest=True):
+def _layout(notes, units_per_bar, tonic, rest=True, sub=4):
     """一只手 → 每小节一个 item 列表。同时按下的音合成一个和弦。
 
     跨小节的延音按简谱规矩拆开（两段之间画延音弧），空出来的时间补 0（休止）。
@@ -184,10 +184,10 @@ def _layout(notes, units_per_bar, tonic, rest=True):
         for st in keys:
             grp = slots[(bar, st)]
             if rest and st - cursor >= 1:
-                items.append(_rest_item(cursor, st))
+                items.append(_rest_item(cursor, st, sub))
             it = _Item()
             it.start = st
-            it.beat = int(st // 4)
+            it.beat = int(st // sub)
             it.end = max(e for _m, e, _v, _t, _o in grp)
             it.orn = next((o for _m, _e, _v, _t, o in grp if o), None)
             for m, _e, _v, _t, _o in sorted(grp, key=lambda z: -z[0]):
@@ -197,7 +197,7 @@ def _layout(notes, units_per_bar, tonic, rest=True):
                 it.octs.append(octv)
                 it.midi.append(m)
             it.trip = next((t for _m, _e, _v, t, _o in grp if t), 0)
-            it.under, it.dot, it.dashes = _dur_symbol((it.end - it.start) / 4.0)
+            it.under, it.dot, it.dashes = _dur_symbol((it.end - it.start) / float(sub))
             if it.trip:
                 # 三连音按八分写一条减时线：三个音各占 1/3 拍，画两条会显得像十六分
                 it.under = 1
@@ -448,7 +448,8 @@ def _draw_item(it, y, ink, draw_under=True):
 
 
 def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
-                  title="", two_staff=True, split=58, theme=None, page_height=0):
+                  title="", two_staff=True, split=58, theme=None, page_height=0, sub=4,
+                  chords=None):
     """notes: [{'start':16分单位,'dur':16分单位,'midi':int,'vel':int}] → SVG 字符串。
     page_height > 0 时按该高度分页，返回 SVG 字符串列表（每页一张，A4 打印用）。"""
     theme = theme or {}
@@ -461,7 +462,7 @@ def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
     if (key_name or "").strip().endswith("m") or "min" in (key_name or ""):
         tonic = (tonic + 3) % 12          # 小调按关系大调记 1=X
     beats, unit = time_sig
-    upb = max(1, int(round(beats * 16 / unit)))
+    upb = max(sub, int(round(beats * sub * 4.0 / unit)))
 
     if two_staff:
         hand = {}
@@ -474,10 +475,11 @@ def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
             if n.get("trip") and n.get("tb") is not None:
                 m = dict(n)
                 tpos = int(n.get("tpos") or 0)
-                m["start"] = int(n["tb"]) + tpos
-                # 最后一分铺到拍尾（tpos=2 时 2 格），三个音正好填满一拍，
-                # 拍尾不会空出一格又被写成休止「0」。
-                m["dur"] = 2 if tpos == 2 else 1
+                # 一拍 sub 格，三分之后每格 base，余数 rem 摊给最后几分：
+                # sub=4 → 1/1/2，sub=8 → 3/3/2，三个音正好填满一拍。
+                base, rem = sub // 3, sub - (sub // 3) * 3
+                m["start"] = int(n["tb"]) + tpos * base + min(tpos, rem)
+                m["dur"] = base + (1 if tpos >= 3 - rem else 0)
                 fixed.append(m)
             else:
                 fixed.append(n)
@@ -505,8 +507,8 @@ def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
     else:
         right, left = list(notes), []
 
-    mR = _layout(right, upb, tonic)
-    mL = _layout(left, upb, tonic) if two_staff else []
+    mR = _layout(right, upb, tonic, sub=sub)
+    mL = _layout(left, upb, tonic, sub=sub) if two_staff else []
     nb = max(len(mR), len(mL))
     if nb == 0:
         nb = 1
@@ -548,7 +550,8 @@ def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
     for a, b in lines:
         hR = max([stack(mR[i]) if i < len(mR) else 1 for i in range(a, b)] or [1])
         hL = max([stack(mL[i]) if i < len(mL) else 1 for i in range(a, b)] or [1])
-        top = max(56.0, (hR - 1) * CHORD_GAP + 42)   # 上加点、延音弧、力度记号、段落字母都要地方
+        ch_pad = 18.0 if chords else 0.0               # 和弦符号要单独一层
+        top = max(56.0 + ch_pad, (hR - 1) * CHORD_GAP + 42 + ch_pad)   # 上加点、延音弧、力度记号、段落字母都要地方
         gap = max(52, 44 + (hL - 1) * CHORD_GAP) if two_staff else 0
         geo.append((top, gap, (hL - 1) * CHORD_GAP))
 
@@ -610,7 +613,7 @@ def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
                         continue
                     bar_x, bar_w = bar_geo[mi]
                     bar_start = mi * upb
-                    _place_bar(items, bar_x, bar_w, bar_start, upb)
+                    _place_bar(items, bar_x, bar_w, bar_start, upb, beat=sub)
                     last_bar = mi == len(ms) - 1
                     is_sec = mi in sec_start and (ms is mR or not two_staff)
 
@@ -647,8 +650,26 @@ def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
                                    f'opacity=".92">{d_now}</text>')
                         dyn_state = d_now
 
+                    # 和弦符号：按格定位，画在上声部小节头的上方（v0.15 新增）
+                    if chords and side == "top":
+                        for c in chords:
+                            try:
+                                cs = float(c.get("start") or 0)
+                            except Exception:
+                                continue
+                            cb = int(cs // upb)
+                            if cb != mi or not (c.get("label") or ""):
+                                continue
+                            cx = bar_x + (cs - cb * upb) / float(upb) * bar_w + 2.0
+                            cy = yy - 50.0 if not is_sec else yy - 50.0
+                            buf.append(f'<text x="{cx:.1f}" y="{cy:.1f}" font-size="12.5" '
+                                       f'font-weight="600" fill="{accent}" opacity=".95">'
+                                       f'{_esc(c["label"])}</text>')
+
                     if is_sec:
                         ly = (dyn_y - 15.0) if dyn_y is not None else (yy - 38.0)
+                        if chords:
+                            ly -= 14.0
                         buf.append(f'<text x="{bar_x:.1f}" y="{ly:.1f}" font-size="13" '
                                    f'font-weight="700" fill="{accent}" opacity=".9">'
                                    f'{sec_letter.get(mi, "")}</text>')

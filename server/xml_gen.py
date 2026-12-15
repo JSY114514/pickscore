@@ -33,11 +33,12 @@ _TH = {96: ('whole', 0, 0), 72: ('half', 1, 0), 48: ('half', 0, 0),
        4: ('16th', 0, 3), 3: ('32nd', 0, 0), 2: ('32nd', 0, 3)}
 
 
-def units_per_bar(time_sig):
+def units_per_bar(time_sig, sub=4):
+    """一小节多少格。sub=4 → 1/16 格；sub=8 → 1/32 格（32 分密度的曲子用）。"""
     beats, unit = (time_sig or (4, 4))
     beats = max(1, int(beats))
     unit = 8 if int(unit) == 8 else 4
-    return max(4, int(round(beats * 16.0 / unit)))
+    return max(sub, int(round(beats * sub * 4.0 / unit)))
 
 
 def spell(midi, key_sig=None, flat=False):
@@ -64,8 +65,8 @@ def spell(midi, key_sig=None, flat=False):
 # 不看 <duration>（2026-12 用 8 个时值的对照实验确认，<time-modification> 会被
 # 正确识别并按 3/2 缩放，见 _group_events 的说明）。所以这里只允许「能被 type
 # 精确表达」的时值：6 的倍数（外加 3）。
-_LEGAL = [96, 72, 48, 36, 24, 18, 12, 9, 6, 3]
-_COINS = _LEGAL
+_LEGAL = [96, 72, 48, 36, 24, 18, 12, 9, 8, 6, 3]
+_COINS = _LEGAL   # 8 = 三连音八分（time-modification 3:2），必须能单独成段
 
 
 def _type_info(ticks):
@@ -142,25 +143,25 @@ def _dybucket(v):
     return 'ff'
 
 
-def _sec_to_units(sec, bpm, grid_times):
-    """真实秒 → 十六分格。有拍点网格就按网格插值（自由速度也准），否则按恒定 BPM。"""
+def _sec_to_units(sec, bpm, grid_times, sub=4):
+    """真实秒 → 格子。有拍点网格就按网格插值（自由速度也准），否则按恒定 BPM。"""
     if grid_times and len(grid_times) > 2:
         import bisect
         g = grid_times
         if sec <= g[0]:
             return 0.0
         if sec >= g[-1]:
-            return 4.0 * (len(g) - 1)
+            return float(sub) * (len(g) - 1)
         i = bisect.bisect_left(g, sec)
         if i <= 0:
             return 0.0
         t0, t1 = g[i - 1], g[i]
         f = (sec - t0) / max(1e-6, t1 - t0)
-        return 4.0 * (i - 1 + f)
-    return sec / max(1e-6, 60.0 / bpm / 4.0)
+        return float(sub) * (i - 1 + f)
+    return sec / max(1e-6, 60.0 / bpm / float(sub))
 
 
-def _group_events(notes, hands):
+def _group_events(notes, hands, sub=4):
     """按手分轨，同一格上同时起的音并成和弦。
 
     三连音（v0.13.0）：量化网格是 1/16 拍，一拍三分的三个音不落在整数格上，
@@ -169,6 +170,7 @@ def _group_events(notes, hands):
     这样一拍 8+8+8 = 24 tick，与四分音符恰好相等，小节线不会往回缩。
     """
     ev = {1: {}, 2: {}}
+    U = TPQ // sub                   # 一格多少 tick：1/16 → 6，1/32 → 3
     TPT = TPQ // 3                   # 一拍三分里的一分 = 1/12 拍 = 8 tick
     for i, n in enumerate(notes):
         h = int(hands[i] or 1)
@@ -180,11 +182,11 @@ def _group_events(notes, hands):
             # 三连音：位置 = 拍头 + pos×8，时值固定 8 tick（八分 + time-modification 3/2）。
             # 不能用「十六分格 × 6」算——一拍三分的三个音在 1/16 网格上不落整数格，
             # 硬取整会变成 0/6/18，这一拍少掉 6 tick，全曲小节线就往回缩。
-            key = int(round(float(n['tb']) * _UNIT)) + tpos * TPT
+            key = int(round(float(n['tb']) * U)) + tpos * TPT
             end = key + TPT
         else:
-            key = int(round(st * _UNIT))
-            end = key + max(_UNIT, int(round(du * _UNIT)))
+            key = int(round(st * U))
+            end = key + max(U, int(round(du * U)))
         e = ev[h].get(key)
         if e is None:
             ev[h][key] = {'tick': key, 'end': end,
@@ -212,19 +214,47 @@ def _group_events(notes, hands):
                     e['gr'].append(int(m))
     for h in (1, 2):
         seq = [ev[h][k] for k in sorted(ev[h])]
+        # ① 三连音必须占满 8 tick（1/12 拍，八分 + time-modification 3:2）。
+        #    32 分格是 3 tick、三连音是 8 tick，两套相位不同，紧跟其后的普通音
+        #    会落进三连音内部（相隔 5 tick 这种）。以前直接按「不叠」把三连音
+        #    截短到 5 tick，decompose 拆不出 5（合法时值里没有），只能兜底成 3，
+        #    于是小节的 tick 收支就少了 1~2 —— 实测 34 小节里 3 小节变成
+        #    4.04 / 4.13 / 3.92。这里改成让后一个音往后让位。
         for i, e in enumerate(seq):
-            mn = TPT if e.get('trip') else _UNIT      # 三连音的最小单位是 1/3 拍
-            if i + 1 < len(seq):                 # 单声部化：同轨不许叠
+            if not e.get('trip'):
+                continue
+            e['end'] = e['tick'] + TPT
+            if i + 1 < len(seq) and seq[i + 1]['tick'] < e['end']:
+                d = e['end'] - seq[i + 1]['tick']
+                seq[i + 1]['tick'] += d
+                seq[i + 1]['end'] += d
+        # ①-b 让位之后顺序可能反了（后一个音被推到再后一个音之后），
+        #     不重排的话下面「同轨不许叠」会拿错邻居，两轨真的叠在一起，
+        #     小节 tick 收支多出 3~9 tick，跟播和谱面就一起歪。
+        seq.sort(key=lambda e: e['tick'])
+        # ② 单声部化 + 最短时值
+        for i, e in enumerate(seq):
+            mn = TPT if e.get('trip') else U      # 三连音的最小单位是 1/3 拍
+            if i + 1 < len(seq):                  # 同轨不许叠
                 e['end'] = min(e['end'], seq[i + 1]['tick'])
             e['end'] = max(e['tick'] + mn, min(e['end'], e['tick'] + 96))
+        # ③ 消掉 1~2 tick 的缝：这点缝印成休止是垃圾，补一个 32 分休止又会
+        #    把小节撑长，所以把后一个音往前挪进来（最多 2 tick ≈ 10 ms）。
+        for i in range(1, len(seq)):
+            if seq[i - 1].get('trip'):
+                continue
+            gap = seq[i]['tick'] - seq[i - 1]['end']
+            if 0 < gap < U:
+                seq[i]['tick'] -= gap
+                seq[i]['end'] = max(seq[i]['tick'] + 1, seq[i]['end'] - gap)
         ev[h] = seq
     return ev
 
 
-def _slur_chains(seq, max_gap=None, max_step=5, max_len=8, min_len=3):
+def _slur_chains(seq, max_gap=None, max_step=5, max_len=8, min_len=3, sub=4):
     """和 ABC 那边同一套乐句判据：级进、相接、3–8 个音；和弦不参与。"""
     if max_gap is None:
-        max_gap = 6 * _UNIT
+        max_gap = 6 * (TPQ // sub)
     chains, i, n = [], 0, len(seq)
     while i < n:
         e = seq[i]
@@ -249,6 +279,23 @@ def _slur_chains(seq, max_gap=None, max_step=5, max_len=8, min_len=3):
         else:
             i += 1
     return chains
+
+
+def _harmony_xml(c):
+    """和弦符号 → <harmony>（语义，不打印）+ <words>（真正看得见的那一行）。
+
+    为什么不用 <harmony> 直接显示：Verovio 把根音、升降号、性质拆成三段文字，
+    升降号画的是 SMuFL 私用区字形（U+E26x）。这条链路里没有 Leipzig 字体时，
+    这些字就变成豆腐块，整块和弦符号糊成「F ▯ m」—— 实测 CPE 巴赫那张谱面
+    第一小节整个是乱码感。改成普通文字后，任何字体、任何导出工具都不会掉字。
+
+    也试过再补一个 <harmony print-object="no"> 留语义，但 Verovio 不理这个属性，
+    照样画第二行，谱面上就出现「AMaj7 / Amaj7」双行叠字 —— 干脆只留一行文字。
+    """
+    label = c.get("label") or ""
+    return ('<direction placement="above"><direction-type><words>%s</words>'
+            '</direction-type><staff>1</staff></direction>'
+            % label.replace("&", "&amp;").replace("<", "&lt;").replace('"', ""))
 
 
 def _rest_xml(ticks, staff):
@@ -297,15 +344,20 @@ def _note_xml(step, alter, octave, ticks, staff, tie_stop=False, tie_start=False
 
 def build_score_xml(notes, time_sig=(4, 4), fifths=0, bpm=148, pedals=None,
                     grid_times=None, title='', flat=False, hands=None,
-                    dyn=True, pedal_marks=True):
-    """音符数组 → 一份时间轴严格的钢琴大谱表 MusicXML（字符串）。"""
+                    dyn=True, pedal_marks=True, chords=None, sub=4):
+    """音符数组 → 一份时间轴严格的钢琴大谱表 MusicXML（字符串）。
+
+    sub 是「一拍分几格」：4 = 十六分格（默认），8 = 三十二分格。
+    TPQ 24 下 32 分正好 3 tick，三连音仍是 8 tick，全是整数，不会把时间轴拆碎。
+    """
     if not notes:
         return ''
     from main import sig_letters, hand_of        # 延迟导入，避免循环引用
 
+    U = TPQ // sub                    # 一格 tick 数
     key_sig = {l: True for l in sig_letters(fifths)}
-    bpb = units_per_bar(time_sig)
-    bar_ticks = bpb * _UNIT
+    bpb = units_per_bar(time_sig, sub)
+    bar_ticks = bpb * U
 
     if hands is None:
         order = sorted(range(len(notes)), key=lambda i: (notes[i]['start'], notes[i]['midi']))
@@ -315,11 +367,11 @@ def build_score_xml(notes, time_sig=(4, 4), fifths=0, bpm=148, pedals=None,
             prev = hand_of(notes[i]['midi'], prev)
             hands[i] = prev
 
-    ev = _group_events(notes, hands)
+    ev = _group_events(notes, hands, sub=sub)
     end_unit = 0.0
     for h in (1, 2):
         for e in ev[h]:
-            end_unit = max(end_unit, e['end'] / float(_UNIT))
+            end_unit = max(end_unit, e['end'] / float(U))
     for n in notes:
         end_unit = max(end_unit, float(n['start']) + float(n['dur']))
     bars = max(1, int((end_unit + bpb - 1) // bpb))
@@ -327,7 +379,7 @@ def build_score_xml(notes, time_sig=(4, 4), fifths=0, bpm=148, pedals=None,
     # 圆滑线：逐手算乐句链，开闭成对；号数全曲唯一，两手同号会配错
     num = 1
     for h in (1, 2):
-        for ch in _slur_chains(ev[h]):
+        for ch in _slur_chains(ev[h], sub=sub):
             ev[h][ch[0]]['slur_s'] = num
             ev[h][ch[-1]]['slur_e'] = num
             num += 1
@@ -339,17 +391,17 @@ def build_score_xml(notes, time_sig=(4, 4), fifths=0, bpm=148, pedals=None,
             for typ, sec in (('start', p.get('s')), ('stop', p.get('e'))):
                 if sec is None:
                     continue
-                u = _sec_to_units(float(sec), bpm, grid_times)
+                u = _sec_to_units(float(sec), bpm, grid_times, sub)
                 b = int(u // bpb)
                 # 踏板位置对齐到十六分格：记号差几毫秒看不出来，但故意落在
                 # 非整格上会把小节里的空隙切碎，休止符时值凑不整，时间轴就漂了
-                off = int(round((u - b * bpb) * _UNIT / float(_UNIT))) * _UNIT
+                off = int(round((u - b * bpb))) * U
                 if b < 0:
                     continue
                 if b >= bars:
-                    b, off = bars - 1, bar_ticks - _UNIT
+                    b, off = bars - 1, bar_ticks - U
                 if off >= bar_ticks:
-                    off = bar_ticks - _UNIT
+                    off = bar_ticks - U
                 ped_at.setdefault(b, {}).setdefault(off, []).append(typ)
 
     def pedal_dir(types):
@@ -359,6 +411,19 @@ def build_score_xml(notes, time_sig=(4, 4), fifths=0, bpm=148, pedals=None,
                     '<pedal type="%s" line="yes"/></direction-type>'
                     '<staff>2</staff></direction>' % t)
         return out
+
+    # 和弦符号：按 16 分格定位到 (小节, 小节内 tick)，和踏板同一套坐标
+    chord_at = {}
+    for c in (chords or []):
+        try:
+            u = float(c["start"])
+            b = int(u // bpb)
+            if b < 0 or b >= bars:
+                continue
+            off = int(round((u - b * bpb))) * U
+            chord_at.setdefault(b, {}).setdefault(off, []).append(c)
+        except Exception:
+            continue
 
     # 每小节每轨的「已切好」段，跨小节自动带延音线
     seg = {1: {}, 2: {}}
@@ -371,6 +436,8 @@ def build_score_xml(notes, time_sig=(4, 4), fifths=0, bpm=148, pedals=None,
                 b = t // bar_ticks
                 off = t - b * bar_ticks
                 take = min(rem, bar_ticks - off) or (bar_ticks - off)
+                if take not in _LEGAL:            # 段落时值必须是能拆的合法值
+                    take = max([c for c in _LEGAL if c <= take] or [3])
                 seg[h].setdefault(b, {}).setdefault(off, []).append({
                     'ticks': take, 'ev': e, 'first': first,
                     'last': rem - take <= 0,
@@ -378,6 +445,68 @@ def build_score_xml(notes, time_sig=(4, 4), fifths=0, bpm=148, pedals=None,
                 t += take
                 rem -= take
                 first = False
+
+    # 段落时值统一成「能拆成音符」的合法值（三连音 8 tick、32 分 3 tick …），
+    # 否则 decompose 拆不出 5 这种会兜底掉 2 tick，小节就短了。
+    # 之后把每小节每轨的收支一次性对平：只改一个「非三连音」的时值。
+    for h in (1, 2):
+        for b in sorted(seg[h]):
+            offmap = seg[h][b]
+            if not offmap:
+                continue
+            for off in offmap:
+                grp = offmap[off]
+                if len(grp) > 1:
+                    # 同一格上的多个事件必须合成一个和弦，否则会先后各写一遍，
+                    # 一小节直接多出十几 tick（跟播和谱面一起歪）。
+                    base = grp[0]
+                    midis = set()
+                    mx = 0
+                    trip = False
+                    for it in grp:
+                        midis.update(it['ev']['midis'])
+                        mx = max(mx, it['ticks'])
+                        trip = trip or bool(it['ev'].get('trip'))
+                    base['ev'] = dict(base['ev'], midis=sorted(midis))
+                    if trip:
+                        base['ev'].setdefault('trip', True)
+                    base['ticks'] = mx
+                    for it in grp[1:]:
+                        it['ticks'] = 0          # 置零，下面统一剔除
+                for it in offmap[off]:
+                    if it['ticks'] <= 0:
+                        continue
+                    t = it['ticks']
+                    if t in _LEGAL:
+                        continue
+                    lo = max([c for c in _LEGAL if c <= t] or [3])
+                    hi = min([c for c in _LEGAL if c >= t] or [lo])
+                    it['ticks'] = lo if (t - lo) <= (hi - t) else hi
+            # 小节撑不撑满看的是「最后一个音的终点」：中间的空隙会印成休止，
+            # 不影响收支；只有收尾那一下多/少 tick 才会让小节的时值不对。
+            cur_end, tot = 0, 0
+            for off in sorted(offmap):
+                mx = max(it['ticks'] for it in offmap[off])
+                cur_end = max(cur_end, off + mx)
+                tot += mx
+            if __import__('os').environ.get('PS_XML_DEBUG') and cur_end != bar_ticks:
+                print('[xml] 小节 %d 轨 %d 收尾 %d (差 %+d) 音符和 %d' %
+                      (b + 1, h, cur_end, bar_ticks - cur_end, tot),
+                      [(o, sum(i['ticks'] for i in offmap[o])) for o in sorted(offmap)])
+            diff = bar_ticks - cur_end
+            if diff == 0 or abs(diff) > 9:
+                continue
+            done = False
+            for off in sorted(offmap, reverse=True):
+                for it in reversed(offmap[off]):
+                    nv = it['ticks'] + diff
+                    if it['ev'].get('trip') or nv not in _LEGAL:
+                        continue
+                    it['ticks'] = nv
+                    done = True
+                    break
+                if done:
+                    break
 
     out = ['<?xml version="1.0" encoding="utf-8"?>',
            '<!DOCTYPE score-partwise PUBLIC "-//Recordare//DTD MusicXML 4.0 Partwise//EN" '
@@ -429,6 +558,7 @@ def build_score_xml(notes, time_sig=(4, 4), fifths=0, bpm=148, pedals=None,
             offs = set(items)
             if h == 1:
                 offs |= set(ped_at.get(b, {}))
+                offs |= set(chord_at.get(b, {}))
             cursor = 0
             for off in sorted(offs):
                 if __import__('os').environ.get('PS_XML_DEBUG') and b == 15 and h == 1:
@@ -442,6 +572,9 @@ def build_score_xml(notes, time_sig=(4, 4), fifths=0, bpm=148, pedals=None,
                     cursor = off
                 if h == 1 and off in ped_at.get(b, {}):
                     out.append(pedal_dir(ped_at[b][off]))
+                if h == 1 and off in chord_at.get(b, {}):
+                    for c in chord_at[b][off]:
+                        out.append(_harmony_xml(c))
                 grp = items.get(off) or []
                 for k, it in enumerate(grp):
                     e = it['ev']
@@ -487,7 +620,7 @@ def build_score_xml(notes, time_sig=(4, 4), fifths=0, bpm=148, pedals=None,
                                                  tie_stop=tie_stop, tie_start=tie_start,
                                                  notations=nt, chord=(mi > 0),
                                                  acc=_accidental_tag(st, al, key_sig)))
-                    cursor = max(cursor, off + it['ticks'])
+                    cursor = max(cursor, off + sum(chunks))
             if cursor < bar_ticks:
                 for rk in decompose(bar_ticks - cursor):
                     out.append(_rest_xml(rk, h))

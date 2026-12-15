@@ -24,9 +24,14 @@ var state = {
   keyFifths: 0,
   pedals: [],
   timeSig: { beats: 4, unit: 4 },
-  gridTimes: null,   // 拍点真实秒数（十六分格→秒 的精确映射，1.00× 与原曲同速）
+  gridTimes: null,   // 拍点真实秒数（一格→秒 的精确映射，1.00× 与原曲同速）
+  gridSubdiv: 4,     // 一拍分几格：4=十六分（默认），8=三十二分（密集曲自动加密）
   view: 'staff'
 };
+
+// 拍 → 格的换算一律走这里：所有「一格多少」的地方都不许再写死 4，
+// 否则后端一加密到 1/32，跟播、试听、导出会整体错位一倍。
+function gsub(){ return state.gridSubdiv || 4; }
 
 var LETTERS = ['C','D','E','F','G','A','B'];
 var PC_NAME = ['C','^C','D','^D','E','F','^F','G','^G','A','^A','B'];
@@ -1307,7 +1312,9 @@ function rebuildScore(msg){
       timeSig: state.timeSig || { beats: 4, unit: 4 },
       title: state.title || '未命名',
       pedals: state.pedals || [],
-      gridTimes: state.gridTimes || []
+      chords: state.chords || [],
+      gridTimes: state.gridTimes || [],
+      gridSubdiv: gsub()
     })
   }).then(function(r){
     if (!r.ok) throw new Error('HTTP ' + r.status);
@@ -1319,12 +1326,13 @@ function rebuildScore(msg){
     state.jianpuSvg = j.jianpuSvg || state.jianpuSvg;
     if (j.musicxml) state.musicxml = j.musicxml;
     state.duration = j.totalUnits || state.duration;
+    if (j.gridSubdiv) state.gridSubdiv = j.gridSubdiv >= 8 ? 8 : 4;
     renderScore(state.abc);
     renderJianpuView();
     if (state.view === 'pro') renderPro();
     var mn = document.getElementById('mNotes');
     if (mn) mn.textContent = state.notes.length;
-    var sec = (state.duration || 0) * (60 / (state.bpm || 100)) / 4;
+    var sec = (state.duration || 0) * (60 / (state.bpm || 100)) / gsub();
     var md = document.getElementById('mDur');
     if (md) md.textContent = sec.toFixed(1) + ' 秒';
     toastEdit('改好了 · 谱面已重排');
@@ -1427,7 +1435,9 @@ function printJianpu(){
       bpm: state.bpm || 100,
       keyName: state.keyName || 'C',
       timeSig: state.timeSig || { beats: 4, unit: 4 },
-      title: state.title || '曲谱'
+      title: state.title || '曲谱',
+      gridSubdiv: gsub(),
+      chords: (state.chords || []).map(function(c){ return { start: c.start, label: c.label }; })
     })
   }).then(function(r){
     if (!r.ok) throw new Error('HTTP ' + r.status);
@@ -1446,7 +1456,7 @@ function printJianpu(){
 
 function exportMidi(){
   if (!state.notes.length) return;
-  var ppq = 480, upq = ppq / 4;   // 一个十六分音符的 tick
+  var ppq = 960, upq = ppq / gsub();   // 一格的 tick（十六分或三十二分）
   var evts = [];
   state.notes.forEach(function(n){
     evts.push({ tick: n.start * upq, kind: 1, midi: n.midi, vel: 96 });
@@ -1814,7 +1824,8 @@ function velGain(v){
 function makeTimeMap(bpm, timeSig, tempos, speed, grid){
   var beatsN = (timeSig && timeSig.beats) || 4;
   var unitD  = (timeSig && timeSig.unit) || 4;
-  var barLen = Math.max(4, Math.round(beatsN * 16 / (unitD === 8 ? 8 : 4)));
+  var sb = gsub();
+  var barLen = Math.max(sb, Math.round(beatsN * sb * 4 / (unitD === 8 ? 8 : 4)));
   var sp = speed || 1;
   function barBpm(i){
     if (tempos && tempos.length){
@@ -1824,7 +1835,7 @@ function makeTimeMap(bpm, timeSig, tempos, speed, grid){
   }
   var useGrid = !!(grid && grid.length > 2 && grid[grid.length - 1] > 0);
   function gridT(u){
-    var j = u / 4;
+    var j = u / sb;
     if (j <= 0) return grid[0] * j;
     var i0 = Math.floor(j);
     if (i0 >= grid.length - 1) i0 = grid.length - 2;
@@ -1836,10 +1847,10 @@ function makeTimeMap(bpm, timeSig, tempos, speed, grid){
     grid: useGrid,
     tOf: function(u){
       if (useGrid) return gridT(u) / sp;
-      if (!(u > 0)) return u * (60 / barBpm(0)) / 4 / sp;
+      if (!(u > 0)) return u * (60 / barBpm(0)) / sb / sp;
       var bar = Math.floor(u / barLen), off = u - bar * barLen, t = 0, i;
-      for (i = 0; i < bar; i++) t += barLen * (60 / barBpm(i)) / 4 / sp;
-      return t + off * (60 / barBpm(bar)) / 4 / sp;
+      for (i = 0; i < bar; i++) t += barLen * (60 / barBpm(i)) / sb / sp;
+      return t + off * (60 / barBpm(bar)) / sb / sp;
     }
   };
 }
@@ -2032,7 +2043,7 @@ function playNoteSequence(opt){
     var pd = state.pedals || [];
     if (!pd.length) return;
     var hiU = (state.gridTimes && state.gridTimes.length > 2)
-      ? (state.gridTimes.length - 1) * 4 : 1e6;
+      ? (state.gridTimes.length - 1) * gsub() : 1e6;
     pd.forEach(function(p){
       if (p.e - base <= 0) return;
       var ss = tm.tOf(secToUnits(tm, p.s, hiU)) - base;
@@ -2349,6 +2360,7 @@ function finish(notes, opt){
   state.bpm = opt.bpm || 100;
   state.tempos = null;
   state.gridTimes = null;
+  state.gridSubdiv = 4;      // 本地导入/示例一律按十六分格
   state.keyName = k[0];
   state.keySig = sig;
   state.duration = maxEnd;
@@ -2357,7 +2369,7 @@ function finish(notes, opt){
   document.getElementById('mNotes').textContent = notes.length;
   document.getElementById('mKey').textContent = k[0] + ' 大调';
   document.getElementById('mBpm').textContent = state.bpm;
-  var sec = maxEnd * (60 / state.bpm) / 4;
+  var sec = maxEnd * (60 / state.bpm) / gsub();
   document.getElementById('mDur').textContent = sec.toFixed(1) + ' 秒';
   document.getElementById('mEngine').textContent = '本地识别';
   document.getElementById('mCost').textContent = '—';
@@ -2393,6 +2405,7 @@ function probeBackend(){
 function applyBackendResult(data, title){
   if (!data || !data.abc) throw new Error('后端没有返回谱面');
   state.notes = data.notes || [];
+  state.gridSubdiv = (data.gridSubdiv >= 8) ? 8 : 4;
   state.abc = data.abc;
   state.title = title || data.title || '未命名';
   state.bpm = data.bpm || 100;
@@ -2402,6 +2415,7 @@ function applyBackendResult(data, title){
   state.keyFifths = data.keyFifths || 0;
   state.abcMap = data.abcMap || null;
   state.pedals = data.pedals || [];
+  state.chords = data.chords || [];
   state.duration = data.totalUnits || 0;
   state.musicxml = data.musicxml || null;
   state.timeSig = data.timeSig || { beats: 4, unit: 4 };
@@ -2411,7 +2425,7 @@ function applyBackendResult(data, title){
   document.getElementById('mNotes').textContent = state.notes.length;
   document.getElementById('mKey').textContent = (data.keyName || 'C') + (String(data.keyName || '').indexOf('m') > -1 && String(data.keyName || '').length < 4 ? ' 小调' : ' 大调');
   document.getElementById('mBpm').textContent = state.bpm;
-  var sec = (data.totalUnits || 0) * (60 / state.bpm) / 4;
+  var sec = (data.totalUnits || 0) * (60 / state.bpm) / gsub();
   document.getElementById('mDur').textContent = sec.toFixed(1) + ' 秒';
   document.getElementById('mEngine').textContent = data.engineLabel || data.engine || '后端';
   document.getElementById('mCost').textContent = data.engineSec ? data.engineSec + ' 秒' : '—';

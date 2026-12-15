@@ -435,6 +435,10 @@ def _quantize_once(raw, info, subdiv=4, force_meter=None):
     spans = [grid[j + 1] - grid[j] for j in range(len(grid) - 1)]
     med_span = float(np.median(spans)) if spans else 0.0
     tmpl = (0.0, subdiv / 3.0, 2 * subdiv / 3.0)
+    # 下面几条阈值原本是按「1 拍 = 4 格」写的，加密到 1/32 后必须按格数放大，
+    # 否则 0.35 格从「1/10 拍」收紧成「1/20 拍」，正常的三连音一个也判不出来
+    # （实测 CPE 巴赫 40 组三连音直接掉到 0）。
+    f = subdiv / 4.0
     for bb in sorted(per_beat):
         gidx = per_beat[bb]
         # 三连音那一拍通常是 3 簇；低音和旋律撞在同一瞬间会并簇，带和弦时是 4 簇，
@@ -456,20 +460,20 @@ def _quantize_once(raw, info, subdiv=4, force_meter=None):
                     gap1, gap2 = t3[1] - t3[0], t3[2] - t3[1]
                     # 三等分：两段间隔都得接近 1/3 拍。这一条是防误判的主力 ——
                     # 十六分跑动间隔是 1/4 拍，八分是 1/2 拍，都过不去。
-                    if (abs(gap1 - subdiv / 3.0) > 0.35
-                            or abs(gap2 - subdiv / 3.0) > 0.35):
+                    if (abs(gap1 - subdiv / 3.0) > 0.35 * f
+                            or abs(gap2 - subdiv / 3.0) > 0.35 * f):
                         continue
                     # 三个音必须落在同一拍里：跨拍的那一组（1/3、2/3、下一拍头）
                     # 间隔也「等距」，不挡它就会把低音吃进三连音、整组错一格。
-                    if t3[0] < -0.4 or t3[2] > subdiv - 0.3:
+                    if t3[0] < -0.4 * f or t3[2] > subdiv - 0.3 * f:
                         continue
                     # 拍点跟踪常把整拍挪 1/4~1/3 拍，允许整组平移 d 再比残差
                     # （0.35 拍以内算「拍点抖了」，再大就当不是三连音）
                     d = float(np.median([t3[k] - tmpl[k] for k in range(3)]))
-                    if abs(d) > 1.4:
+                    if abs(d) > 1.4 * f:
                         continue
                     err = sum(abs(t3[k] - tmpl[k] - d) for k in range(3))
-                    if err <= 0.45 and (best is None or err < best[0]):
+                    if err <= 0.45 * f and (best is None or err < best[0]):
                         best = (err, [vv[a][1], vv[m1][1], vv[m2][1]])
         if best:
             # 组内按位置排序，pos 序号就是 1/3 拍的序号
@@ -651,17 +655,21 @@ def _quantize_once(raw, info, subdiv=4, force_meter=None):
                     continue
                 note["trip"] = _tid
                 note["tpos"] = trip_rank[k]
-                tb = trip_base.get(k, (u // 4) * subdiv)
+                tb = trip_base.get(k, (u // subdiv) * subdiv)
                 note["tb"] = tb
                 # 三连音的音在 1/16 网格上没有整数格（一拍三分落在 8/9.33/10.67），
                 # 直接把 start 留在取整后的格子（9/11/12）会让 ABC 和简谱逐音错位、
                 # 时值也留着「到下一簇」的 9~11 格，压到下一拍上。这里统一改成
                 # 拍内序号 tb+tpos、时值 1 格：显示与播放按顺序排，写谱再用 tb/tpos
                 # 精确落 tick（MusicXML：tb×6 + tpos×8）。
-                note["start"] = tb + trip_rank[k]
-                # 最后一分吃掉到拍尾剩下的格子（第三音在 tb+2，拍尾是 tb+subdiv），
-                # 不然简谱会在三连音后面凭空多画一个十六分休止「0」。
-                note["dur"] = (subdiv - trip_rank[k]) if trip_rank[k] == 2 else 1
+                # 一格 = 1/subdiv 拍，三分之后每分 base 格、余数摊给最后几分：
+                # subdiv=4 → 1/1/2 格，subdiv=8 → 3/3/2 格，三个音正好填满一拍。
+                _b3, _r3 = subdiv // 3, subdiv - (subdiv // 3) * 3
+                _rk = int(trip_rank[k])
+                note["start"] = tb + _rk * _b3 + min(_rk, _r3)
+                # 最后一分吃掉到拍尾剩下的格子，不然简谱会在三连音后面
+                # 凭空多画一个休止「0」。
+                note["dur"] = _b3 + (1 if _rk >= 3 - _r3 else 0)
             notes.append(note)
         grace_pend = []
 
@@ -673,7 +681,74 @@ def _quantize_once(raw, info, subdiv=4, force_meter=None):
             [float(x) for x in grid], snap_err_ms)
 
 
-def quantize(raw, info, subdiv=4):
+def _odd32_ratio(raw, grid):
+    """起音里有多少真的落在「十六分格之外」的三十二分位置上。
+
+    吸附残差在这件事上不能用：演奏本身带 10~30 ms 的微时序（rubato、装饰音的
+    抢拍），换更细的网格残差不降，一整首的"人味"把差别淹掉了 —— 实测 1/32 的
+    残差反而更大。真正该问的是「这首里到底有没有 32 分音符」：把起音换算成
+    32 分位置，离最近的「奇数 32 分点」（十六分格中间那半格）比离偶数点更近、
+    而且贴得够紧（<0.3 格，120 BPM 下约 12 ms），就算它真的是 32 分。
+    """
+    if not grid or len(grid) < 3 or not raw:
+        return 0.0, 0
+    g = list(grid)
+    tot = odd = 0
+    for r in raw:
+        s = float(r["s"])
+        if s < g[0] or s > g[-1]:
+            continue
+        j = max(0, min(bisect.bisect_right(g, s) - 1, len(g) - 2))
+        span = g[j + 1] - g[j]
+        if span <= 0:
+            continue
+        p = j * 8.0 + (s - g[j]) / span * 8.0          # 32 分位置
+        d_even = abs(p - round(p / 2.0) * 2.0)
+        d_odd = abs(p - (round((p - 1.0) / 2.0) * 2.0 + 1.0))
+        tot += 1
+        if d_odd < d_even and d_odd < 0.30:
+            odd += 1
+    return (odd / float(tot) if tot else 0.0), tot
+
+
+def quantize(raw, info, subdiv=4, refine=True):
+    """量化入口：先按 1/16 格做，再看要不要加密到 1/32 格。
+
+    v0.15.0：32 分音符密集的曲子（CPE 巴赫、舒伯特艺术歌曲、爵士织体）在
+    1/16 格上被硬吸到十六分位置，谱面比实际演奏"钝"半格，试听也跟着顿。
+    判据不是「残差变小」（那套会被演奏的微时序淹掉），而是直接数有多少起音
+    落在十六分格之外的三十二分点上（见 _odd32_ratio）。占不到 8% 就留在 1/16：
+    没有 32 分音符的曲子上强行加密，只会堆出成片的 32 分和双附点，很难看。
+    """
+    out = _quantize_auto(raw, info, subdiv)
+    if not refine or subdiv >= 8:
+        return tuple(out) + (subdiv,)
+    try:
+        if len(out) < 6 or not out[4]:
+            return tuple(out) + (subdiv,)
+        ratio, tot = _odd32_ratio(raw, out[4])
+        # 双闸门：① 真的有三十二分内容 ② 换细网格不会把吸附搞坏
+        #    （稀疏曲上 1/32 反而更差 —— 空拍多、插值边界多，残差会涨）
+        if tot >= 120 and ratio >= 0.08:
+            out2 = _quantize_auto(raw, info, subdiv * 2)
+            if len(out2) >= 6 and out2[4]:
+                e4 = float(out[5]) if len(out) > 5 else 9999.0
+                e8 = float(out2[5]) if len(out2) > 5 else 9999.0
+                if e8 <= e4 * 1.15 and len(out2[0]) >= len(out[0]) * 0.95:
+                    LOG.info("网格加密 1/%d → 1/%d：奇数 32 分点 %.1f%%，残差 %.0f → %.0f ms",
+                             4 * subdiv, 8 * subdiv, 100.0 * ratio, e4, e8)
+                    return tuple(out2) + (subdiv * 2,)
+                LOG.info("网格不加密：奇数 32 分点 %.1f%%，但残差 %.0f → %.0f ms 更差",
+                         100.0 * ratio, e4, e8)
+                return tuple(out) + (subdiv,)
+        LOG.info("网格保持 1/%d：奇数 32 分点占 %.1f%%（%d 个音）",
+                 4 * subdiv, 100.0 * ratio, tot)
+    except Exception:
+        traceback_log()
+    return tuple(out) + (subdiv,)
+
+
+def _quantize_auto(raw, info, subdiv=4):
     """按拍网格量化，并在「原拍长 / 拍长折半（速度×2）」之间选吸附更准的那个。
 
     节拍跟踪在慢速 3/4、玛祖卡、散板前奏这类曲子上常把半小节当成一拍，
