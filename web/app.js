@@ -1,7 +1,8 @@
 /* =====================================================================
-   拾谱 v0.5.3 —— 单文件前端原型（六线以下为后端能力）
+   拾谱 v0.9.0 —— 前端（五线谱 / 简谱 / 试听 / 跟播 / 在线改谱）
    模块：0 工具 / 1 载入 abcjs / 2 MIDI 解析 / 3 音频识别
         / 4 音符→ABC / 5 渲染 / 6 导出 / 7 试听 / 8 界面
+        / 9 跟播（当前小节高亮 + 播放头 + 自动翻页 + 点谱跳转）
    ===================================================================== */
 
 /* ---------- 0. 全局状态与工具 ---------- */
@@ -22,6 +23,7 @@ var state = {
   keyFifths: 0,
   pedals: [],
   timeSig: { beats: 4, unit: 4 },
+  gridTimes: null,   // 拍点真实秒数（十六分格→秒 的精确映射，1.00× 与原曲同速）
   view: 'staff'
 };
 
@@ -596,6 +598,11 @@ function scoreClick(host, abcelem, ev){
     });
   });
   if (!best) return;
+  /* 正在放的时候点谱面＝把播放头挪到这一小节继续放；没在放才是改谱 */
+  if (synth.playing && follow.starts && follow.starts.length){
+    seekPlaybackBar(best.bar);
+    return;
+  }
   var idx = tokensBefore(pg.txt, best.s, c);
   var rec = null;
   state.abcMap.tokens.forEach(function(e){
@@ -610,7 +617,7 @@ function paintPage(el){
   if (!el || el._done) return;
   el._done = true;
   try {
-    ABCJS.renderAbc(el, el._abc, {
+    var vis = ABCJS.renderAbc(el, el._abc, {
       scale: 1.02,
       staffwidth: staffWidth(),
       paddingtop: 8,
@@ -622,6 +629,8 @@ function paintPage(el){
         scoreClick(el, abcelem, mouseEvent);
       }
     });
+    el._vis = (vis && vis[0]) || null;
+    indexPageBars(el, el._vis);          /* 记下每小节的位置，播放时要用 */
   } catch(e){
     el._done = false;
     el.textContent = '这一页没排出来：' + (e.message || e);
@@ -660,6 +669,212 @@ function renderScore(abc){
   }, { rootMargin: '700px 0px' });
   for (var i = 0; i < host.children.length; i++) scoreObserver.observe(host.children[i]);
   paintPage(host.children[0]);
+}
+
+/* ---------- 5.1 识谱跟播：放的时候谱面自己往前走 ----------
+   思路和虫虫钢琴一样：播放头沿小节走，当前小节整块高亮，翻页时自动滚到那一页。
+   高亮不画在谱面外面，而是往同一个 SVG 里插一个 <g>，坐标直接用谱面的用户单位，
+   所以缩放、翻页、改谱重排都不需要重算屏幕坐标。 */
+var follow = { on:false, raf:0, bar:-1, page:-1, ov:null, seq:[], starts:[], bars:0, dur:0 };
+
+/* 每页渲染完记下小节几何：小节线 x + 系统上下沿。
+   数据取自 abcjs 的排版结果（visualObj），不依赖它的 class 命名。 */
+function indexPageBars(el, vis){
+  var bars = [];
+  if (vis && vis.lines){
+    vis.lines.forEach(function(line){
+      var xs = [], minX = 1e9;
+      (line.staff || []).forEach(function(st){
+        (st.voices || []).forEach(function(voice){
+          (voice || []).forEach(function(ne){
+            var ab = ne && ne.abselem;
+            if (!ab) return;
+            if (ne.el_type === 'bar' && ab.x != null) xs.push(ab.x);
+            if (ab.x != null && ab.x < minX && ne.el_type !== 'bar') minX = ab.x;
+          });
+        });
+      });
+      xs.sort(function(a, b){ return a - b });
+      var uniq = [];
+      xs.forEach(function(x){ if (!uniq.length || Math.abs(x - uniq[uniq.length - 1]) > 0.6) uniq.push(x) });
+      /* abcjs 不把行首那根起始小节线算进 voices，第一小节会缺左边界，
+         用这一行最左边的元素（谱号/拍号）当起点补上 */
+      if (uniq.length && minX < uniq[0] - 1 && isFinite(minX) && minX >= 0) uniq.unshift(minX);
+      for (var i = 0; i + 1 < uniq.length; i++) bars.push({ x0: uniq[i], x1: uniq[i + 1] });
+    });
+  }
+  var need = (el._pg && el._pg.map && el._pg.map[1]) ? el._pg.map[1].length : 0;
+  if (need && bars.length > need) bars = bars.slice(0, need);
+  while (need && bars.length && bars.length < need){
+    var w = bars[0].x1 - bars[0].x0;
+    bars.unshift({ x0: Math.max(0, bars[0].x0 - w), x1: bars[0].x0 });
+  }
+  el._bars = bars;
+  el._band = null;
+}
+
+/* 谱表的上下沿：从谱线路径的坐标里取（abcjs 的 abselem 给的是音级偏移，不是像素）。
+   符干、符头那些路径有自己的坐标，会被 class 过滤掉。 */
+function pageBand(el){
+  if (el._band) return el._band;
+  var svg = el.querySelector('svg');
+  if (!svg) return null;
+  var ys = [];
+  [].slice.call(svg.querySelectorAll('g.abcjs-staff path, g.abcjs-staff-top path')).forEach(function(p){
+    var c = p.getAttribute('class') || '';
+    if (c && c.indexOf('abcjs-top-line') < 0) return;
+    var nums = (p.getAttribute('d') || '').match(/-?\d+(?:\.\d+)?/g) || [];
+    for (var i = 1; i < nums.length; i += 2) ys.push(parseFloat(nums[i]));
+  });
+  if (!ys.length) return null;
+  var mn = Math.min.apply(null, ys), mx = Math.max.apply(null, ys);
+  el._band = { y: mn - 8, h: Math.max(24, (mx - mn) + 16) };
+  return el._band;
+}
+
+/* 第几小节 → 第几页 + 该页内第几个几何矩形。
+   页是顺序切的，所以全局小节号就是累计序号。 */
+function followLayout(){
+  var seq = [];
+  pageMeta.forEach(function(pm, pi){
+    var n = (pm.map[1] || []).length;
+    for (var k = 0; k < n; k++) seq.push({ page: pi, local: k });
+  });
+  follow.seq = seq;
+  return seq;
+}
+
+/* 时间轴：每小节起始秒。tempos 是后端逐小节实测 BPM，
+   所以 speed=1 时这条时间轴跟原曲演奏的时长、伸缩是一致的。 */
+function followTimeline(tm, bars){
+  var st = [], i;
+  for (i = 0; i <= bars; i++) st.push(tm.tOf(i * tm.barLen));
+  follow.starts = st;
+  follow.bars = bars;
+  follow.dur = st[bars] || 0;
+  return st;
+}
+
+function followBarAt(t){
+  var st = follow.starts, lo = 0, hi = st.length - 1;
+  if (!st.length) return -1;
+  if (t <= st[0]) return 0;
+  while (lo < hi - 1){
+    var mid = (lo + hi) >> 1;
+    if (st[mid] <= t) lo = mid; else hi = mid;
+  }
+  return lo;
+}
+
+function ensureOverlay(el){
+  var svg = el.querySelector('svg');
+  if (!svg) return null;
+  if (el._ov && el._ovSvg === svg) return el._ov;
+  var NS = 'http://www.w3.org/2000/svg';
+  var g = svg.ownerDocument.createElementNS(NS, 'g');
+  g.setAttribute('class', 'ps-follow');
+  var rect = svg.ownerDocument.createElementNS(NS, 'rect');
+  rect.setAttribute('rx', '5');
+  /* 样式写在元素上，不靠外部 CSS —— 导出的 SVG 和打印里也看得见 */
+  rect.setAttribute('fill', '#6FE3C426');
+  rect.setAttribute('stroke', '#6FE3C48C');
+  rect.setAttribute('stroke-width', '1');
+  var line = svg.ownerDocument.createElementNS(NS, 'line');
+  line.setAttribute('stroke', '#6FE3C4');
+  line.setAttribute('stroke-width', '2');
+  line.setAttribute('stroke-linecap', 'round');
+  g.appendChild(rect); g.appendChild(line);
+  svg.appendChild(g);
+  el._ov = { g: g, rect: rect, line: line };
+  el._ovSvg = svg;
+  return el._ov;
+}
+
+function hideOverlay(el){
+  if (!el) return;
+  if (el._ov){ try { el._ov.g.parentNode.removeChild(el._ov.g) } catch(e){} }
+  el._ov = null; el._ovSvg = null;
+}
+
+/* 画当前位置：bar = 全局小节号，frac = 该小节内进度 0–1 */
+function followPaint(bar, frac){
+  var seq = follow.seq, host = document.getElementById('staffView');
+  if (!host || bar < 0 || bar >= seq.length) return;
+  var where = seq[bar], el = host.children[where.page];
+  if (!el) return;
+  if (!el._done) paintPage(el);                       /* 还没渲染的页先排出来 */
+  if (!el._bars || !el._bars.length) return;
+  var b = el._bars[Math.min(el._bars.length - 1, where.local)];
+  if (!b) return;
+  var band = pageBand(el) || { y: 0, h: 40 };
+
+  if (follow.page !== where.page){
+    if (follow.page >= 0 && host.children[follow.page] && host.children[follow.page] !== el){
+      hideOverlay(host.children[follow.page]);
+    }
+    follow.page = where.page;
+    var r = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+    if (r && (r.top < 60 || r.bottom > (window.innerHeight || 800) - 40)){
+      try { el.scrollIntoView({ block: 'center', behavior: 'smooth' }) } catch(e){ try { el.scrollIntoView() } catch(e2){} }
+    }
+  }
+  var ov = ensureOverlay(el);
+  if (!ov) return;
+  ov.rect.setAttribute('x', b.x0);
+  ov.rect.setAttribute('y', band.y);
+  ov.rect.setAttribute('width', Math.max(4, b.x1 - b.x0));
+  ov.rect.setAttribute('height', band.h);
+  var x = b.x0 + (b.x1 - b.x0) * Math.max(0, Math.min(1, frac));
+  ov.line.setAttribute('x1', x); ov.line.setAttribute('x2', x);
+  ov.line.setAttribute('y1', band.y + 2); ov.line.setAttribute('y2', band.y + band.h - 2);
+  follow.bar = bar;
+}
+
+function fmtClock(s){
+  s = Math.max(0, s || 0);
+  var m = Math.floor(s / 60), r = Math.floor(s % 60);
+  return m + ':' + (r < 10 ? '0' : '') + r;
+}
+
+function setPlayPos(bar, t){
+  var e = document.getElementById('playPos');
+  if (!e) return;
+  if (!follow.bars){ e.textContent = ''; return }
+  e.textContent = '第 ' + Math.min(follow.bars, Math.max(1, bar + 1)) + '/' + follow.bars + ' 小节 · '
+                + fmtClock(t) + ' / ' + fmtClock(follow.dur);
+}
+
+function followStop(){
+  follow.on = false;
+  if (follow.raf){ cancelAnimationFrame(follow.raf); follow.raf = 0 }
+  var host = document.getElementById('staffView');
+  if (host){
+    for (var i = 0; i < host.children.length; i++) hideOverlay(host.children[i]);
+  }
+  follow.bar = -1; follow.page = -1;
+  setPlayPos(0, 0);
+}
+
+/* 启动跟播。t0 是音频时间基准，base 是本次从第几秒起播（点谱跳转用） */
+function followStart(ctx, t0, base){
+  followStop();
+  follow.on = true;
+  var raf = window.requestAnimationFrame || function(f){ return setTimeout(f, 16) };
+  var caf = window.cancelAnimationFrame || clearTimeout;
+  follow.caf = caf;
+  function tick(){
+    if (!follow.on || !synth.playing) return;
+    var t = base + Math.max(0, ctx.currentTime - t0);
+    if (t < 0) t = 0;
+    var bar = followBarAt(t);
+    var st = follow.starts;
+    var frac = 0;
+    if (bar >= 0 && st[bar + 1] > st[bar]) frac = (t - st[bar]) / (st[bar + 1] - st[bar]);
+    followPaint(bar, frac);
+    setPlayPos(bar, t);
+    follow.raf = raf(tick);
+  }
+  tick();
 }
 
 /* ---------- 在线改谱 ---------- */
@@ -1152,6 +1367,7 @@ function stopAudio(){
   var ctx = audioCtx, m = synth.master;
   synth.playing = false;
   synth.master = null;
+  try { followStop() } catch(e){}
   syncPlayBtn();
   if (!ctx || !m) return;
   /* 先淡出 80 ms 再断开，硬切会有爆音 */
@@ -1255,10 +1471,11 @@ function velGain(v){
   return Math.max(0.28, Math.min(1.20, 0.28 + x * 1.05));
 }
 
-/* 格 → 秒 的映射。后端给了逐小节实际速度（tempos）就按它走，
-   演奏的伸缩（rubato）能听出来；没有就退回一个恒定速度。
-   注意 tOf 已经乘过试听倍速。 */
-function makeTimeMap(bpm, timeSig, tempos, speed){
+/* 格 → 秒 的映射。优先级：拍点网格（gridTimes，最准）> 逐小节 BPM > 全局 BPM。
+   gridTimes 是后端拍点的真实秒数（每拍一个数），格 u 落在下标 u/4 处做线性插值，
+   所以 1.00× 的时间轴和原曲演奏是同一根尺子 —— 逐小节 BPM 是它的粗采样，
+   整首会累计偏 2% 左右。注意 tOf 已经乘过试听倍速。 */
+function makeTimeMap(bpm, timeSig, tempos, speed, grid){
   var beatsN = (timeSig && timeSig.beats) || 4;
   var unitD  = (timeSig && timeSig.unit) || 4;
   var barLen = Math.max(4, Math.round(beatsN * 16 / (unitD === 8 ? 8 : 4)));
@@ -1269,9 +1486,20 @@ function makeTimeMap(bpm, timeSig, tempos, speed){
     }
     return bpm || 100;
   }
+  var useGrid = !!(grid && grid.length > 2 && grid[grid.length - 1] > 0);
+  function gridT(u){
+    var j = u / 4;
+    if (j <= 0) return grid[0] * j;
+    var i0 = Math.floor(j);
+    if (i0 >= grid.length - 1) i0 = grid.length - 2;
+    var f = j - i0;
+    return grid[i0] + (grid[i0 + 1] - grid[i0]) * f;
+  }
   return {
     barLen: barLen,
+    grid: useGrid,
     tOf: function(u){
+      if (useGrid) return gridT(u) / sp;
       if (!(u > 0)) return u * (60 / barBpm(0)) / 4 / sp;
       var bar = Math.floor(u / barLen), off = u - bar * barLen, t = 0, i;
       for (i = 0; i < bar; i++) t += barLen * (60 / barBpm(i)) / 4 / sp;
@@ -1310,7 +1538,8 @@ function buildEvents(notes, tm){
   return out;
 }
 
-function playNoteSequence(){
+function playNoteSequence(opt){
+  opt = opt || {};
   if (!state.notes || !state.notes.length){
     alert('还没有音符可以试听，先传一段音频或 MIDI。');
     return;
@@ -1321,9 +1550,35 @@ function playNoteSequence(){
   if (!ctx){ alert('这个浏览器不支持 Web Audio，试听用不了。'); return }
 
   var T = TIMBRES[synth.timbre] || TIMBRES.piano;
-  var tm = makeTimeMap(state.bpm, state.timeSig, state.tempos, synth.speed || 1);
-  var evs = buildEvents(state.notes, tm);
-  if (!evs.length){ alert('没有可发声的音符。'); return }
+  var tm = makeTimeMap(state.bpm, state.timeSig, state.tempos, synth.speed || 1, state.gridTimes);
+  var all = buildEvents(state.notes, tm);
+  if (!all.length){ alert('没有可发声的音符。'); return }
+
+  /* 跟播需要「每小节起始秒」，这里一次算好（tempos 是逐小节实测 BPM） */
+  var bars = (state.abcMap && state.abcMap.bars) || (function(){
+    var m = 1;
+    state.notes.forEach(function(n){
+      var b = Math.floor((n.start + n.dur) / tm.barLen);
+      if (b + 1 > m) m = b + 1;
+    });
+    return m;
+  })();
+  followLayout();
+  followTimeline(tm, bars);
+
+  /* 从某处起播（点谱跳转 / 换速度后接着放）：只保留还没结束的音，时间轴往前挪。
+     传小节号最稳 —— 换速度后旧的秒数在新时间轴上不是同一个位置。 */
+  var base = 0;
+  if (opt.fromBar != null) base = Math.max(0, tm.tOf(Math.max(0, opt.fromBar) * tm.barLen));
+  else if (opt.from) base = Math.max(0, opt.from);
+  var evs = [];
+  all.forEach(function(e){
+    if (e.t + e.dur <= base + 0.02) return;
+    var s = e.t - base, d = e.dur;
+    if (s < 0){ d += s; s = 0 }
+    evs.push({ t: s, dur: Math.max(0.05, d), midi: e.midi, vel: e.vel });
+  });
+  if (!evs.length){ stopAudio(); return }
 
   /* 先把用到的音高采样合成好，播放期间就不会有生成采样造成的顿挫 */
   var need = {}, nl = [];
@@ -1450,6 +1705,7 @@ function playNoteSequence(){
   synth.master = master;
   synth.playing = true;
   syncPlayBtn();
+  followStart(ctx, t0, base);          /* 谱面跟着走 */
 
   var idx = 0, beatIdx = 0;
   /* 分窗调度：只提前 0.9 秒铺节点，长曲也不会一次建上万个源 */
@@ -1476,6 +1732,18 @@ function playNoteSequence(){
   pump();
   synth.timer = setInterval(pump, 100);
   }
+}
+
+/* 从某处接着放：点谱面（给小节）、换速度/音色（给小节）都走这里 */
+function seekPlayback(sec){
+  if (!state.notes || !state.notes.length) return;
+  stopAudio();
+  playNoteSequence({ from: Math.max(0, sec || 0) });
+}
+function seekPlaybackBar(bar){
+  if (!state.notes || !state.notes.length) return;
+  stopAudio();
+  playNoteSequence({ fromBar: Math.max(0, bar || 0) });
 }
 
 /* ---------- 8. 波形绘制 ---------- */
@@ -1663,6 +1931,7 @@ function finish(notes, opt){
   state.title = opt.title || '未命名';
   state.bpm = opt.bpm || 100;
   state.tempos = null;
+  state.gridTimes = null;
   state.keyName = k[0];
   state.keySig = sig;
   state.duration = maxEnd;
@@ -1711,6 +1980,7 @@ function applyBackendResult(data, title){
   state.title = title || data.title || '未命名';
   state.bpm = data.bpm || 100;
   state.tempos = (data.tempos && data.tempos.length > 1) ? data.tempos : null;
+  state.gridTimes = (data.gridTimes && data.gridTimes.length > 8) ? data.gridTimes : null;
   state.keyName = data.keyName || 'C';
   state.keyFifths = data.keyFifths || 0;
   state.abcMap = data.abcMap || null;
@@ -1946,7 +2216,7 @@ function initUI(){
   if (tSel){
     tSel.addEventListener('change', function(){
       synth.timbre = tSel.value;
-      if (synth.playing){ stopAudio(); setTimeout(playNoteSequence, 280) }
+      if (synth.playing){ var b0 = follow.bar; stopAudio(); setTimeout(function(){ playNoteSequence({ fromBar: b0 }) }, 280) }
       else setTimeout(warmReal, 60);
     });
   }
@@ -1967,7 +2237,10 @@ function initUI(){
       if (lab) lab.textContent = synth.speed.toFixed(2) + '×';
     });
     spd.addEventListener('change', function(){
-      if (synth.playing){ stopAudio(); setTimeout(playNoteSequence, 260) }
+      if (synth.playing){
+        var b1 = follow.bar; stopAudio();
+        setTimeout(function(){ playNoteSequence({ fromBar: b1 }) }, 240);
+      }
     });
   }
   var mChk = document.getElementById('metroChk');

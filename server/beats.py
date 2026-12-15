@@ -585,7 +585,12 @@ def quantize(raw, info, subdiv=4):
             notes.append(note)
         grace_pend = []
 
-    return notes, bpm, (meter_n, meter_unit), _tempo_curve(beats, bpm, meter_n, meter_unit, dbi)
+    # grid 是拍点的真实秒数序列（含向前补齐与向后延长的部分）。
+    # 单位 u（十六分格）对应 grid 的下标 u/subdiv，所以「格 → 秒」用 grid 做
+    # 分段线性插值就是精确的；只给逐小节 BPM 会有约 2% 的累计误差。
+    return (notes, bpm, (meter_n, meter_unit),
+            _tempo_curve(beats, bpm, meter_n, meter_unit, dbi),
+            [float(x) for x in grid])
 
 
 def _tempo_curve(beats, bpm, meter_n, meter_unit, dbi=0):

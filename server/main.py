@@ -25,7 +25,7 @@ TMP = BASE_DIR / "tmp"
 TMP.mkdir(exist_ok=True)
 CACHE_DIR = BASE_DIR / "cache"          # 同一份音频 + 同一套参数，第二次直接秒出
 CACHE_DIR.mkdir(exist_ok=True)
-CACHE_VERSION = "0.8.0a"          # 0.7.0：调性表改 24 调 + 装饰音分类，旧缓存不能复用
+CACHE_VERSION = "0.9.0"           # 0.9.0：payload 加 gridTimes（拍点真实秒数），旧缓存不能复用
 
 
 def _cache_key(audio_sha1: str, engine: str, separate: str, mode: str) -> str:
@@ -66,7 +66,7 @@ SEG_HOP = CFG["seg_hop"]                # 每段前进步长，8→12 可省 1/3
 SEP_MODEL = CFG["sep_model"]            # 人声/伴奏分离，2-stem，CPU 可跑
 DEMUCS_MODEL = CFG["demucs_model"]      # 6-stem，能单独把钢琴轨拿出来的就是它
 
-app = FastAPI(title="拾谱 API", version="0.8.0")
+app = FastAPI(title="拾谱 API", version="0.9.0")
 
 # 网页版（豆包托管 / 本地 html）要能跨域调本机后端；后端只监听 127.0.0.1，不对外
 app.add_middleware(
@@ -1491,6 +1491,7 @@ def transcribe(wav_path: pathlib.Path, title='未命名', engine='auto', separat
 
     notes, tempo_map, bpm = [], [], 110.0
     tempos = []                        # 逐小节实际速度（rubato 曲线）
+    grid = []                          # 拍点真实秒数（十六分格 → 秒的精确映射）
     time_sig = None
     quantizer = "ioi"
     if CFG.get("use_beat_tracker", True):
@@ -1500,7 +1501,9 @@ def transcribe(wav_path: pathlib.Path, title='未命名', engine='auto', separat
             info = BEAT.track(src, dur=dur)
             if info:
                 _pg("quantize", "按拍网格对齐 %d 个音…" % len(info["beats"]))
-                notes, bpm, time_sig, tempos = BEAT.quantize(raw, info)
+                _q = BEAT.quantize(raw, info)
+                notes, bpm, time_sig, tempos = _q[0], _q[1], _q[2], _q[3]
+                grid = list(_q[4]) if len(_q) > 4 else []
                 quantizer = "beat"
                 _pg("quantize", "拍网格建立完成（%d 拍 · %.0f BPM）" % (len(info["beats"]), bpm), bpm=round(bpm))
                 LOG.info("节拍网格量化：%d 拍 / %d 强拍 / %.1f BPM",
@@ -1530,6 +1533,7 @@ def transcribe(wav_path: pathlib.Path, title='未命名', engine='auto', separat
             if fb and len(fb) >= len(notes) * 0.8:
                 notes, bpm = fb, fb_bpm
                 tempos = []                     # 真实时间量化没有拍点，凭据不足就不编曲线
+                grid = []
                 quantizer = "ioi-fallback"
     except Exception:
         traceback.print_exc()
@@ -1591,6 +1595,8 @@ def transcribe(wav_path: pathlib.Path, title='未命名', engine='auto', separat
         "timeSig": {"beats": time_sig[0], "unit": time_sig[1]},
         "notes": [{k: n[k] for k in ("start", "dur", "midi", "vel", "trip", "tpos", "gr", "orn") if k in n} for n in notes],
         "tempos": tempos,
+        "gridTimes": ([round(x - grid[0], 3) for x in grid] if grid else []),
+        "gridSubdiv": 4,
         "graceCount": sum(len(n.get("gr") or []) for n in notes),
         "ornCount": {k: sum(1 for n in notes if n.get("orn") == k)
                      for k in ("trill", "umordent", "mordent", "turn")},
@@ -1646,7 +1652,7 @@ def download_audio(url: str, outdir: pathlib.Path) -> pathlib.Path:
 def health():
     import importlib.util as _iu
     return {
-        "ok": True, "name": "pickscore", "version": "0.8.0",
+        "ok": True, "name": "pickscore", "version": "0.9.0",
         "engines": ["auto", "piano", "basic"],
         "modes": ["fast", "refine"],
         "separators": {

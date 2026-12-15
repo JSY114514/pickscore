@@ -121,7 +121,8 @@ def main_():
         info = BEAT.track(clip)
         qnotes, q_bpm, meter, f1q, q_err, q_within = None, None, None, None, None, None
         if info:
-            qnotes, q_bpm, meter = BEAT.quantize(raw, info)
+            _q = BEAT.quantize(raw, info)   # v0.9.0 起返回 5 元组（多了 tempos、grid）
+            qnotes, q_bpm, meter = _q[0], _q[1], _q[2]
             grid, sub = info["beats"], 4
 
             def unit_of(t):

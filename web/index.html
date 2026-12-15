@@ -151,14 +151,14 @@
             <div class="n">B</div>
             <div class="b">
               <div class="h">能干什么</div>
-              <div class="d">复音钢琴录音的真实转录；踏板（Transkun 预测的延音区间）与力度（逐音 velocity → dynamics）；拍号与会错位的弱起；三连音；倚音（装饰音）；逐小节实测速度曲线，试听按演奏的伸缩走；双手大谱表、简谱 SVG、A4 分页打印、MusicXML / ABC / MIDI 导出；抖音链接直接解析。</div>
+              <div class="d">复音钢琴录音的真实转录；踏板（Transkun 预测的延音区间）与力度（逐音 velocity → dynamics）；拍号与会错位的弱起；三连音；倚音（装饰音）；试听时间轴直接用拍点的真实秒数（1.00× 与原曲同速），播放时当前小节高亮、谱面自动跟着走；双手大谱表、简谱 SVG、A4 分页打印、MusicXML / ABC / MIDI 导出；抖音链接直接解析。</div>
             </div>
           </div>
           <div class="step">
             <div class="n">C</div>
             <div class="b">
               <div class="h">还干不了什么</div>
-              <div class="d">左右手分工（哪个音给左手）靠音高阈值加连续性判断，复杂织体会错；长颤音与快速音阶会被并成装饰音或漏掉；表情术语与渐强渐弱曲线谱面上不标；自由速度只在试听和速度曲线里还原，谱面仍按网格记（这是记谱本身的性质，不是缺陷）；简谱不画装饰音；抖音解析受风控影响。</div>
+              <div class="d">左右手分工（哪个音给左手）靠音高阈值加连续性判断，复杂织体会错；长颤音与快速音阶会被并成装饰音或漏掉；表情术语与渐强渐弱曲线谱面上不标；自由速度只在试听和速度曲线里还原，谱面仍按网格记（这是记谱本身的性质，不是缺陷）；简谱的装饰音只画 tr / ∿ 这类记号，不画实际音型；抖音解析受风控影响。</div>
             </div>
           </div>
         </div>
@@ -213,6 +213,7 @@
           </label>
           <label class="chip" title="每拍一下木鱼"><input type="checkbox" id="metroChk"><span>节拍器</span></label>
           <label class="chip" title="播完自动从头再来"><input type="checkbox" id="loopChk"><span>循环</span></label>
+          <span class="playpos" id="playPos" title="当前小节 / 总小节 · 已播 / 全长；播放中点谱面任意音符可从那里接着放"></span>
           <em id="loadTip" style="font-style:normal;font-size:12px;color:#7C8B99;margin-left:2px"></em>
         </div>
         <div class="tgroup">
@@ -239,15 +240,15 @@
       </div>
       <div class="mini">
         <h3><i class="rose"></i>谱面排版</h3>
-        <p>拍号、符杠、延音线、横向间距已按制谱规矩排（每小节格数严格对齐、符杠按拍分组、跨小节延音线），出来是能改的谱。<b>但“哪个音给左手”这一步还是编辑判断，机器不做。</b></p>
+        <p>大谱表（高音 + 低音谱号）、拍号、符杠、延音线、横向间距已按制谱规矩排，每小节格数严格对齐。左右手按音高阈值加连续性判断分，<b>复杂织体仍会分错</b>，点一下就改。</p>
       </div>
       <div class="mini">
         <h3><i class="amber"></i>速度与节奏</h3>
-        <p>试听按演奏的实际伸缩走（逐小节实测 BPM），不再整首一个死速度。但谱面仍按网格记，不会替你标 rit. / accel. —— 那要乐句判断。</p>
+        <p>试听的时间轴直接用后端拍点的真实秒数，<b>1.00× 和原曲同一根尺子</b>（逐小节伸缩都在），播放时当前小节高亮、翻页自动跟、点谱面任意音符从那里接着放。但谱面仍按网格记，不会替你标 rit. / accel.。</p>
       </div>
       <div class="mini">
         <h3><i class="rose"></i>踏板与力度</h3>
-        <p>五线谱上不画踏板线与强弱记号。导出的 MusicXML 里是有的（Transkun 预测的延音区间 + 逐音力度），进 MuseScore 能看到。</p>
+        <p>低音谱表下方标 <b>Ped.</b>（Transkun 预测的延音区间），力度按小节取六档写在谱表底部；MusicXML 里是标准的 <code>&lt;pedal&gt;</code> 与 velocity，进 MuseScore 能直接改。</p>
       </div>
       <div class="mini">
         <h3><i class="amber"></i>环境噪音</h3>
