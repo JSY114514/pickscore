@@ -6,9 +6,11 @@
 
 ## 组成
 
+前端只通过 `/api/*` 与后端说话；本地起后端后打开 http://127.0.0.1:8000/ 即可（静态托管只暴露 `web/`）。
+
 | 部分 | 位置 | 技术 |
 |---|---|---|
-| 前端 | `pickscore.html` | 单文件，深色玻璃风；自写 SMF 解析、自相关基频识别、Krumhansl 调性判定、abcjs 渲染、OSMD 大谱表预览 |
+| 前端 | `web/`（`index.html` + `style.css` + `app.js`） | 深色玻璃风；自写 SMF 解析、自相关基频识别、Krumhansl 调性判定、abcjs 渲染、OSMD 大谱表预览。**前后端分离后前端只剩这三个文件，后端 `server/` 不对外暴露任何文件** |
 | 后端 | `server/` | FastAPI + Transkun v2（钢琴转录）+ beat_this（拍点/拍号）+ basic-pitch（兜底）+ music21（记谱） |
 | 简谱 | `server/jianpu.py` | 纯 Python 生成 SVG，零第三方依赖；支持 A4 分页（整曲 20 页） |
 | 分离 | `server/main.py` | demucs 6-stem 抽钢琴轨，audio-separator 去人声 |

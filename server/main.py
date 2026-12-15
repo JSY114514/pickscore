@@ -66,7 +66,7 @@ SEG_HOP = CFG["seg_hop"]                # 每段前进步长，8→12 可省 1/3
 SEP_MODEL = CFG["sep_model"]            # 人声/伴奏分离，2-stem，CPU 可跑
 DEMUCS_MODEL = CFG["demucs_model"]      # 6-stem，能单独把钢琴轨拿出来的就是它
 
-app = FastAPI(title="拾谱 API", version="0.5.3")
+app = FastAPI(title="拾谱 API", version="0.6.0")
 
 # 网页版（豆包托管 / 本地 html）要能跨域调本机后端；后端只监听 127.0.0.1，不对外
 app.add_middleware(
@@ -1468,7 +1468,7 @@ def download_audio(url: str, outdir: pathlib.Path) -> pathlib.Path:
 def health():
     import importlib.util as _iu
     return {
-        "ok": True, "name": "pickscore", "version": "0.5.3",
+        "ok": True, "name": "pickscore", "version": "0.6.0",
         "engines": ["auto", "piano", "basic"],
         "modes": ["fast", "refine"],
         "separators": {
@@ -1659,12 +1659,15 @@ async def api_from_url(body: UrlIn, job: str = ""):
 # ============================================================
 # 静态托管前端（必须在路由之后挂载）
 # ============================================================
-@app.get("/")
-def root():
-    return RedirectResponse(url="/pickscore.html")
+WEB_DIR = PROJECT_DIR / "web"            # 前端独立目录：只有这里对外可见
+
+@app.get("/pickscore.html")
+def legacy_entry():
+    """老书签 / 老链接兼容：跳到新的前端入口。"""
+    return RedirectResponse(url="/")
 
 
-app.mount("/", StaticFiles(directory=str(PROJECT_DIR)), name="static")
+app.mount("/", StaticFiles(directory=str(WEB_DIR), html=True), name="web")
 
 
 if __name__ == "__main__":

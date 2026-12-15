@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>拾谱 · 把声音变成谱子</title>
+<link rel="stylesheet" href="https://miaoda.feishu.cn/fonts/css2?family=Noto+Serif+SC:wght@500;700;900&family=Noto+Sans+SC:wght@300;400;500;700&display=swap">
+<link rel="stylesheet" href="./style.css">
+</head>
+
+<body>
+<header class="nav">
+  <div class="wrap nav-in">
+    <div class="brand"><span class="dot"></span>拾谱 <em>PICKSCORE</em></div>
+    <div class="nav-links"><span>把声音变成谱子</span><span id="verTag">v0.6.0</span></div>
+  </div>
+</header>
+
+<main>
+  <!-- ============ Hero ============ -->
+  <section class="hero wrap">
+    <div class="tag"><b>●</b> 音频 / MIDI / 链接 &nbsp;→&nbsp; 五线谱</div>
+    <h1>弹过的东西<br>不该只留在空气里</h1>
+    <p class="sub">上传一段录音或 MIDI，它会被拆成音符、量化成节拍、排成五线谱。可以改、可以存、可以发给别人。</p>
+  </section>
+
+  <!-- ============ 工作台 ============ -->
+  <section class="work wrap">
+    <div class="tabs">
+      <div class="tab on" data-tab="file">上传文件</div>
+      <div class="tab" data-tab="douyin">抖音 / 链接</div>
+      <div class="tab" data-tab="docs">怎么做的</div>
+    </div>
+
+    <div class="card">
+      <!-- ---------- 上传 ---------- -->
+      <div class="panel on" id="panel-file">
+        <div class="drop" id="drop">
+          <div class="ico">♪</div>
+          <div class="t1">把文件拖进来，或者点这里选</div>
+          <div class="t2">整首也行，不限时长；越长的歌分离越慢</div>
+          <div class="formats">
+            <span class="fmt ok">.mid / .midi — 精确转谱</span>
+            <span class="fmt ok">.wav .mp3 .m4a .ogg — 单声部识别</span>
+            <span class="fmt no">复音钢琴音频</span>
+          </div>
+        </div>
+        <input type="file" id="fileInput" accept=".mid,.midi,.wav,.mp3,.m4a,.ogg,.flac" hidden>
+
+        <div class="pipe legend" id="pipeLegend" title="转谱要走的七步，跑起来会逐步点亮">
+          <span>解码</span><span>识别</span><span>起音</span><span>拍点</span><span>量化</span><span>定调</span><span>排版</span>
+        </div>
+
+        <div class="progress" id="prog">
+          <div class="bar"><i id="barFill"></i></div>
+          <div class="lbl" id="progLabel">准备中…</div>
+          <div class="pipe" id="pipe"></div>
+        </div>
+
+        <div class="enginerow">
+          <label class="ctl">
+            <span>识别引擎</span>
+            <select id="engineSel">
+              <option value="auto">自动（钢琴优先，稀疏时回退通用）</option>
+              <option value="piano">钢琴专用 Transkun</option>
+              <option value="basic">通用 basic-pitch</option>
+            </select>
+          </label>
+          <label class="ctl">
+            <span>分离</span>
+            <select id="sepSel">
+              <option value="none">不分离（纯钢琴录音用这个，又快又准）</option>
+              <option value="vocals">去人声（有唱的流行曲）</option>
+              <option value="piano">只留钢琴（多人合奏 / 整首扒钢琴时用）</option>
+            </select>
+          </label>
+          <label class="ctl">
+            <span title="跑两遍模型再合并，耗时约 2 倍，音符 F1 从 0.9875 到 0.9879">精度</span>
+            <select id="refineChk">
+              <option value="fast">标准（推荐）</option>
+              <option value="refine">精修（2 倍耗时）</option>
+            </select>
+          </label>
+        </div>
+
+        <div class="note">
+          <b>关于精度，先说清楚：</b>MIDI 文件里本来就有每个音的号码和时长，转谱几乎是 1:1。<b>音频</b>靠模型从波形里推音高：接上后端时走钢琴专用模型（复调、和弦可用），不开后端时是浏览器本地的单声部识别，只对一条旋律可靠。所以同一首歌，MIDI 出来的谱是能用的，录音出来的谱是能改的草稿。
+        </div>
+      </div>
+
+      <!-- ---------- 抖音 ---------- -->
+      <div class="panel" id="panel-douyin">
+        <div class="field">
+          <input type="text" id="dyUrl" placeholder="粘贴抖音分享链接，例如 https://v.douyin.com/…">
+          <button class="btn primary" id="dyBtn">解析</button>
+        </div>
+
+        <div class="steps">
+          <div class="step">
+            <div class="n">1</div>
+            <div class="b">
+              <div class="h">拿到视频地址</div>
+              <div class="d">从分享链接里解析出真实的视频文件地址。</div>
+            </div>
+            <span class="badge ok">前端可做</span>
+          </div>
+          <div class="step">
+            <div class="n">2</div>
+            <div class="b">
+              <div class="h">抽出音轨</div>
+              <div class="d">把 mp4 里的音轨剥出来，转成 16k 单声道 wav。</div>
+            </div>
+            <span class="badge">需要服务端</span>
+          </div>
+          <div class="step">
+            <div class="n off">3</div>
+            <div class="b">
+              <div class="h">音高识别</div>
+              <div class="d">跑复音转录模型，得到带时间戳的音符序列。</div>
+            </div>
+            <span class="badge">需要服务端</span>
+          </div>
+          <div class="step">
+            <div class="n off">4</div>
+            <div class="b">
+              <div class="h">排成五线谱</div>
+              <div class="d">量化节拍、判定调号、生成 MusicXML，回到这里渲染。</div>
+            </div>
+            <span class="badge ok">前端可做</span>
+          </div>
+        </div>
+
+        <div class="note">
+          浏览器出于同源策略，拿不到抖音的视频流，所以第 2、3 步必须在服务器上跑。<b>这一版先把界面和渲染做完了，中间两格等后端接上就能通。</b>急着要谱的话：手机上把视频下载下来、提取音频、再回「上传文件」那一栏传上来，走同一套识别流程。
+        </div>
+      </div>
+
+      <!-- ---------- 说明 ---------- -->
+      <div class="panel" id="panel-docs">
+        <div class="steps">
+          <div class="step">
+            <div class="n">A</div>
+            <div class="b">
+              <div class="h">这一版实际在跑的东西</div>
+              <div class="d">全部在浏览器里完成，没有服务器。MIDI 用自写的 SMF 解析器读轨、配对 note on/off、按十六分音符网格量化；音频用短时自相关估基频、按音高连续性切分音符、用音程中位数估速度；最后生成 ABC 记谱，交给 abcjs 排版成五线谱。</div>
+            </div>
+          </div>
+          <div class="step">
+            <div class="n">B</div>
+            <div class="b">
+              <div class="h">能干什么</div>
+              <div class="d">MIDI → 五线谱（含和弦、连音、小节线、调号判定）；单声部录音 → 粗略旋律谱；导出 SVG 图片、ABC 文本、标准 MIDI 文件；内置试听。</div>
+            </div>
+          </div>
+          <div class="step">
+            <div class="n">C</div>
+            <div class="b">
+              <div class="h">还干不了什么</div>
+              <div class="d">复音钢琴录音的真实转录、踏板与力度、装饰音、自由速度的精确还原、抖音链接直接解析。这些需要后端。</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ 结果 ============ -->
+  <section class="result wrap" id="result">
+    <div class="result-head">
+      <h2 id="resTitle">识别结果</h2>
+      <div class="meta">
+        <span>音符 <b id="mNotes">—</b></span>
+        <span>调性 <b id="mKey">—</b></span>
+        <span>速度 <b id="mBpm">—</b></span>
+        <span>拍号 <b id="mTimeSig">—</b></span>
+        <span>时长 <b id="mDur">—</b></span>
+        <span>引擎 <b id="mEngine">—</b></span>
+        <span>用时 <b id="mCost">—</b></span>
+      </div>
+    </div>
+    <div class="card" style="padding:22px">
+      <canvas class="wave" id="wave" width="1200" height="148" style="display:none"></canvas>
+      <div class="viewseg" id="viewSeg">
+        <button class="on" data-view="staff">五线谱</button>
+        <button data-view="jianpu">简谱</button>
+      </div>
+      <div class="paper" id="paper">
+        <div id="staffView"></div>
+        <div class="jp" id="jpView" style="display:none"></div>
+      </div>
+      <div class="tools">
+        <div class="tgroup first">
+          <span class="tlab">试听</span>
+          <button class="btn" id="btnPlay">▶ 试听</button>
+          <select id="timbreSel" title="试听音色">
+            <option value="piano">钢琴</option>
+            <option value="epiano">电钢琴</option>
+            <option value="strings">弦乐</option>
+            <option value="guzheng">古筝</option>
+            <option value="musicbox">八音盒</option>
+          </select>
+          <label class="chip" title="直接拉真实乐器录音（钢琴用 Salamander 逐键实录，其余用 GM 音色库）；关掉用内置合成"><input type="checkbox" id="realChk" checked><span>真实音色</span></label>
+          <label class="speedbox" title="练琴速度">
+            <span>速度</span>
+            <input type="range" id="speedRange" min="40" max="120" value="100" step="5">
+            <b id="speedVal">1.00×</b>
+          </label>
+          <label class="chip" title="每拍一下木鱼"><input type="checkbox" id="metroChk"><span>节拍器</span></label>
+          <label class="chip" title="播完自动从头再来"><input type="checkbox" id="loopChk"><span>循环</span></label>
+          <em id="loadTip" style="font-style:normal;font-size:12px;color:#7C8B99;margin-left:2px"></em>
+        </div>
+        <div class="tgroup">
+          <span class="tlab">导出</span>
+          <button class="btn" id="btnPrint" title="生成 A4 分页的简谱，新窗口里直接打印或存 PDF">打印 / 存 PDF</button>
+          <button class="btn" id="btnSvg" title="下载当前谱面的矢量图">图片 SVG</button>
+          <button class="btn" id="btnXml" title="下载 MusicXML，可导入 MuseScore / Sibelius">MusicXML</button>
+          <button class="btn" id="btnAbc">ABC</button>
+          <button class="btn" id="btnMidi" title="下载标准 MIDI，可在任何音序器里改">MIDI</button>
+          <button class="btn ghost" id="btnDemo">看个示例</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ 边界 ============ -->
+  <section class="limits wrap">
+    <h2>它做不到的事</h2>
+    <p class="lead">写在这里，是为了你拿到谱子的时候知道该信几分。</p>
+    <div class="grid3">
+      <div class="mini">
+        <h3><i></i>复音钢琴</h3>
+        <p>接后端时走钢琴专用模型，和弦、复调都能出来；不开后端、纯浏览器识别时只抓最突出那条线。想要 100% 准的，还是给 MIDI。</p>
+      </div>
+      <div class="mini">
+        <h3><i class="rose"></i>谱面排版</h3>
+        <p>拍号、符杠、延音线、横向间距已按制谱规矩排（每小节格数严格对齐、符杠按拍分组、跨小节延音线），出来是能改的谱。<b>但“哪个音给左手”这一步还是编辑判断，机器不做。</b></p>
+      </div>
+      <div class="mini">
+        <h3><i class="amber"></i>速度与节奏</h3>
+        <p>自由速度、渐慢、rubato 会被硬压到网格上。人弹得越“有感情”，量化后越像机器人。</p>
+      </div>
+      <div class="mini">
+        <h3><i class="rose"></i>踏板与力度</h3>
+        <p>谱面上不体现。踏板是音响层面的信息，五线谱本身就没地方放它。</p>
+      </div>
+      <div class="mini">
+        <h3><i class="amber"></i>环境噪音</h3>
+        <p>手机外录、房间混响、空调底噪会让基频判断飘。安静、靠近、别加混响，效果立刻好一截。</p>
+      </div>
+      <div class="mini">
+        <h3><i></i>抖音链接</h3>
+        <p>受同源策略限制，浏览器直接取不到视频流。这一格要等后端，目前请先手动下载音频再上传。</p>
+      </div>
+      <div class="mini">
+        <h3><i class="rose"></i>版权的边界</h3>
+        <p>给自己练、记自己的演奏没问题。把别人作品的谱子公开传播，那是另一回事。</p>
+      </div>
+    </div>
+  </section>
+
+  <div class="wrap foot">
+    <span>拾谱 PICKSCORE · v0.6.0</span>
+    <span>Transkun 转录（音符 F1 0.988）· 自研简谱渲染 · 双手大谱表与踏板</span>
+  </div>
+</main>
+
+<script src="./app.js"></script>
+</body>
+</html>
