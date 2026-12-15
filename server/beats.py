@@ -449,9 +449,24 @@ def quantize(raw, info, subdiv=4):
         v.sort()
 
     notes, seen = [], set()
+    grace_pend = []          # 待挂到下一个主音上的装饰音
     for k, c in enumerate(clusters):
         u = units[k]
         bar_end = (u // bar_units + 1) * bar_units
+
+        # 装饰音（倚音/回音里的单音）：单个音、真实时值极短、且紧贴下一个起音。
+        # 它不该占一个十六分格——占了话谱面上主音前会多出一个十六分休止，
+        # 所以这里不生成音符，只记下音高，挂到下一个主音的 "gr" 上。
+        if len(c["notes"]) == 1 and k not in trip_of:
+            r0 = c["notes"][0]
+            nxt = clusters[k + 1]["t"] if k + 1 < len(clusters) else None
+            if ((r0["e"] - r0["s"]) <= 0.10 and nxt is not None
+                    and (nxt - c["t"]) <= 0.13):
+                grace_pend.append(r0["midi"])
+                if len(grace_pend) > 3:
+                    grace_pend.pop(0)
+                continue
+
         for r in c["notes"]:
             j = max(0, min(bisect.bisect_right(grid, r["s"]) - 1, len(grid) - 2))
             span = grid[j + 1] - grid[j]
@@ -470,9 +485,46 @@ def quantize(raw, info, subdiv=4):
                 continue
             seen.add(key)
             note = {"start": u, "dur": d, "midi": r["midi"], "vel": r.get("vel", 80)}
+            if grace_pend:
+                note["gr"] = list(grace_pend)
             if k in trip_of:
                 note["trip"] = trip_of[k]
                 note["tpos"] = trip_rank[k]
             notes.append(note)
+        grace_pend = []
 
-    return notes, bpm, (meter_n, meter_unit)
+    return notes, bpm, (meter_n, meter_unit), _tempo_curve(beats, bpm, meter_n, meter_unit, dbi)
+
+
+def _tempo_curve(beats, bpm, meter_n, meter_unit, dbi=0):
+    """逐小节的实际速度（每分钟四分音符数）。
+
+    拍点是跟着演奏走的，所以小节时长本身就把 rubato 记下来了；把它换算成
+    每小节 BPM，前端试听按这条曲线走，听感才和原曲的伸缩一致，而不是
+    整首压成一个死数。偏差小于 2% 的归位到全局速度，免得上百个 0.3 BPM
+    的抖动把曲线弄脏。
+    """
+    qpb = meter_n * 4.0 / meter_unit          # 每小节几个四分音符
+    if qpb <= 0 or not beats:
+        return []
+    out = []
+    i = 0
+    while True:
+        a = dbi + i * meter_n
+        if a >= len(beats) - 1:
+            break
+        b = a + meter_n
+        if b < len(beats):
+            span = beats[b] - beats[a]
+        else:                                  # 末小节拍点不够，按前面平均拍长外推
+            avg = (beats[-1] - beats[0]) / max(1, len(beats) - 1)
+            span = avg * meter_n
+        out.append(60.0 * qpb / span if span > 0 else float(bpm))
+        i += 1
+    if len(out) >= 3:                          # 三点中值平滑，压掉单拍抖动
+        sm = list(out)
+        for k in range(1, len(out) - 1):
+            sm[k] = float(np.median(out[k - 1:k + 2]))
+        out = sm
+    return [round(bpm if abs(x / bpm - 1) < 0.02 else max(20.0, min(300.0, x)), 1)
+            for x in out]

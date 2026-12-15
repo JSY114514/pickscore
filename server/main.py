@@ -25,7 +25,7 @@ TMP = BASE_DIR / "tmp"
 TMP.mkdir(exist_ok=True)
 CACHE_DIR = BASE_DIR / "cache"          # 同一份音频 + 同一套参数，第二次直接秒出
 CACHE_DIR.mkdir(exist_ok=True)
-CACHE_VERSION = "0.5.4"
+CACHE_VERSION = "0.6.0"          # 0.6.0：返回体多了 tempos/graceCount，旧缓存不能复用
 
 
 def _cache_key(audio_sha1: str, engine: str, separate: str, mode: str) -> str:
@@ -66,7 +66,7 @@ SEG_HOP = CFG["seg_hop"]                # 每段前进步长，8→12 可省 1/3
 SEP_MODEL = CFG["sep_model"]            # 人声/伴奏分离，2-stem，CPU 可跑
 DEMUCS_MODEL = CFG["demucs_model"]      # 6-stem，能单独把钢琴轨拿出来的就是它
 
-app = FastAPI(title="拾谱 API", version="0.6.0")
+app = FastAPI(title="拾谱 API", version="0.7.0")
 
 # 网页版（豆包托管 / 本地 html）要能跨域调本机后端；后端只监听 127.0.0.1，不对外
 app.add_middleware(
@@ -518,14 +518,19 @@ def build_abc(notes, title='未命名', key_name='C', key_sig=None, bpm=100, tim
     grouped, index = [], {}
     for n in sorted(notes, key=lambda x: x["start"]):
         st = int(n["start"])
+        gr = list(n.get("gr") or [])
         if st not in index:
             index[st] = len(grouped)
-            grouped.append({"start": st, "dur": max(1, int(n["dur"])), "midis": [n["midi"]]})
+            grouped.append({"start": st, "dur": max(1, int(n["dur"])),
+                            "midis": [n["midi"]], "gr": gr})
         else:
             g = grouped[index[st]]
             if n["midi"] not in g["midis"]:
                 g["midis"].append(n["midi"])
             g["dur"] = max(g["dur"], int(n["dur"]))
+            for m in gr:
+                if m not in g["gr"]:
+                    g["gr"].append(m)
 
     # 单声部化：同一时刻只能有一个事件在响，长音遇到后面的起音就截断
     for i, g in enumerate(grouped):
@@ -533,10 +538,23 @@ def build_abc(notes, title='未命名', key_name='C', key_sig=None, bpm=100, tim
             g["dur"] = max(1, min(g["dur"], grouped[i + 1]["start"] - g["start"]))
         g["dur"] = min(g["dur"], bar_len * 4)
 
+    # 倚音占走的那一格从上一个音里借：谱上它本来就是前一个音的尾巴。
+    # 借出来小节总格数不变，整首谱不会越往后越偏一格。
+    for i, g in enumerate(grouped):
+        if i == 0 or not g.get("gr"):
+            continue
+        prev = grouped[i - 1]
+        if g["start"] - (prev["start"] + prev["dur"]) == 1:
+            prev["dur"] += 1
+
     def token_of(g):
         if len(g["midis"]) == 1:
-            return midi_to_abc(g["midis"][0], key_sig)
-        return "[" + "".join(midi_to_abc(m, key_sig) for m in sorted(g["midis"])) + "]"
+            tok = midi_to_abc(g["midis"][0], key_sig)
+        else:
+            tok = "[" + "".join(midi_to_abc(m, key_sig) for m in sorted(g["midis"])) + "]"
+        if g.get("gr"):                       # 倚音：无时值，写在主音前面
+            tok = "{" + "".join(midi_to_abc(m, key_sig) for m in g["gr"]) + "}" + tok
+        return tok
 
     def dstr(d):
         d = int(max(1, d))
@@ -1319,6 +1337,7 @@ def transcribe(wav_path: pathlib.Path, title='未命名', engine='auto', separat
         raise RuntimeError("没识别出音符")
 
     notes, tempo_map, bpm = [], [], 110.0
+    tempos = []                        # 逐小节实际速度（rubato 曲线）
     time_sig = None
     quantizer = "ioi"
     if CFG.get("use_beat_tracker", True):
@@ -1328,7 +1347,7 @@ def transcribe(wav_path: pathlib.Path, title='未命名', engine='auto', separat
             info = BEAT.track(src, dur=dur)
             if info:
                 _pg("quantize", "按拍网格对齐 %d 个音…" % len(info["beats"]))
-                notes, bpm, time_sig = BEAT.quantize(raw, info)
+                notes, bpm, time_sig, tempos = BEAT.quantize(raw, info)
                 quantizer = "beat"
                 _pg("quantize", "拍网格建立完成（%d 拍 · %.0f BPM）" % (len(info["beats"]), bpm), bpm=round(bpm))
                 LOG.info("节拍网格量化：%d 拍 / %d 强拍 / %.1f BPM",
@@ -1357,6 +1376,7 @@ def transcribe(wav_path: pathlib.Path, title='未命名', engine='auto', separat
             fb, tempo_map, fb_bpm = quantize_sections(raw, default_bpm=bpm)
             if fb and len(fb) >= len(notes) * 0.8:
                 notes, bpm = fb, fb_bpm
+                tempos = []                     # 真实时间量化没有拍点，凭据不足就不编曲线
                 quantizer = "ioi-fallback"
     except Exception:
         traceback.print_exc()
@@ -1417,7 +1437,10 @@ def transcribe(wav_path: pathlib.Path, title='未命名', engine='auto', separat
         "abc": abc,
         "jianpuSvg": jianpu_svg,
         "timeSig": {"beats": time_sig[0], "unit": time_sig[1]},
-        "notes": [{k: n[k] for k in ("start", "dur", "midi", "vel", "trip", "tpos") if k in n} for n in notes],
+        "notes": [{k: n[k] for k in ("start", "dur", "midi", "vel", "trip", "tpos", "gr") if k in n} for n in notes],
+        "tempos": tempos,
+        "graceCount": sum(len(n.get("gr") or []) for n in notes),
+        "tempoSpread": (round(max(tempos) - min(tempos), 1) if len(tempos) > 1 else 0),
         "bpm": round(bpm),
         "keyName": key_name,
         "keySig": key_sig,
@@ -1468,7 +1491,7 @@ def download_audio(url: str, outdir: pathlib.Path) -> pathlib.Path:
 def health():
     import importlib.util as _iu
     return {
-        "ok": True, "name": "pickscore", "version": "0.6.0",
+        "ok": True, "name": "pickscore", "version": "0.7.0",
         "engines": ["auto", "piano", "basic"],
         "modes": ["fast", "refine"],
         "separators": {

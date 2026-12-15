@@ -12,7 +12,7 @@
 <header class="nav">
   <div class="wrap nav-in">
     <div class="brand"><span class="dot"></span>拾谱 <em>PICKSCORE</em></div>
-    <div class="nav-links"><span>把声音变成谱子</span><span id="verTag">v0.6.0</span></div>
+    <div class="nav-links"><span>把声音变成谱子</span><span id="verTag">v0.7.0</span></div>
   </div>
 </header>
 
@@ -33,6 +33,13 @@
     </div>
 
     <div class="card">
+      <!-- 进度：放在卡片级，上传和链接两栏共用 -->
+      <div class="progress" id="prog" style="margin:0 24px">
+        <div class="bar"><i id="barFill"></i></div>
+        <div class="lbl" id="progLabel">准备中…</div>
+        <div class="pipe" id="pipe"></div>
+      </div>
+
       <!-- ---------- 上传 ---------- -->
       <div class="panel on" id="panel-file">
         <div class="drop" id="drop">
@@ -49,12 +56,6 @@
 
         <div class="pipe legend" id="pipeLegend" title="转谱要走的七步，跑起来会逐步点亮">
           <span>解码</span><span>识别</span><span>起音</span><span>拍点</span><span>量化</span><span>定调</span><span>排版</span>
-        </div>
-
-        <div class="progress" id="prog">
-          <div class="bar"><i id="barFill"></i></div>
-          <div class="lbl" id="progLabel">准备中…</div>
-          <div class="pipe" id="pipe"></div>
         </div>
 
         <div class="enginerow">
@@ -92,46 +93,47 @@
       <div class="panel" id="panel-douyin">
         <div class="field">
           <input type="text" id="dyUrl" placeholder="粘贴抖音分享链接，例如 https://v.douyin.com/…">
-          <button class="btn primary" id="dyBtn">解析</button>
+          <button class="btn primary" id="dyBtn">解析并转谱</button>
         </div>
 
         <div class="steps">
           <div class="step">
             <div class="n">1</div>
             <div class="b">
-              <div class="h">拿到视频地址</div>
-              <div class="d">从分享链接里解析出真实的视频文件地址。</div>
+              <div class="h">解析视频地址</div>
+              <div class="d">把 v.douyin.com 这种短链还原成真实的视频文件地址。</div>
             </div>
-            <span class="badge ok">前端可做</span>
+            <span class="badge ok">服务端 yt-dlp</span>
           </div>
           <div class="step">
             <div class="n">2</div>
             <div class="b">
               <div class="h">抽出音轨</div>
-              <div class="d">把 mp4 里的音轨剥出来，转成 16k 单声道 wav。</div>
+              <div class="d">ffmpeg 把 mp4 里的音轨剥出来，转成单声道 wav。</div>
             </div>
-            <span class="badge">需要服务端</span>
+            <span class="badge ok">服务端</span>
           </div>
           <div class="step">
-            <div class="n off">3</div>
+            <div class="n">3</div>
             <div class="b">
               <div class="h">音高识别</div>
-              <div class="d">跑复音转录模型，得到带时间戳的音符序列。</div>
+              <div class="d">走的是和「上传文件」完全同一条流水线：Transkun → 拍点 → 量化。</div>
             </div>
-            <span class="badge">需要服务端</span>
+            <span class="badge ok">服务端</span>
           </div>
           <div class="step">
-            <div class="n off">4</div>
+            <div class="n">4</div>
             <div class="b">
-              <div class="h">排成五线谱</div>
-              <div class="d">量化节拍、判定调号、生成 MusicXML，回到这里渲染。</div>
+              <div class="h">排成谱面</div>
+              <div class="d">拍号、调号、延音线、符杠一起出，回来直接渲染。</div>
             </div>
-            <span class="badge ok">前端可做</span>
+            <span class="badge ok">已完成</span>
           </div>
         </div>
 
         <div class="note">
-          浏览器出于同源策略，拿不到抖音的视频流，所以第 2、3 步必须在服务器上跑。<b>这一版先把界面和渲染做完了，中间两格等后端接上就能通。</b>急着要谱的话：手机上把视频下载下来、提取音频、再回「上传文件」那一栏传上来，走同一套识别流程。
+          四步现在是通的，点「解析并转谱」会真的开始下载并识别（进度条在卡片顶部）。
+          <b>不稳的地方在第一步：</b>抖音风控一改，yt-dlp 就会报解析失败；这时把视频存下来、提取音频，回「上传文件」那一栏传上来，走的是同一套识别流程，结果一样。
         </div>
       </div>
 
@@ -142,25 +144,26 @@
             <div class="n">A</div>
             <div class="b">
               <div class="h">这一版实际在跑的东西</div>
-              <div class="d">全部在浏览器里完成，没有服务器。MIDI 用自写的 SMF 解析器读轨、配对 note on/off、按十六分音符网格量化；音频用短时自相关估基频、按音高连续性切分音符、用音程中位数估速度；最后生成 ABC 记谱，交给 abcjs 排版成五线谱。</div>
+              <div class="d">接上本地后端（127.0.0.1:8000）时走完整链路：ffmpeg 解码 → Transkun 复音钢琴转录（或 basic-pitch 兜底）→ 起音对齐 → beat_this 双源拍点与强拍 → 十六分网格量化 → Krumhansl 定调 → 拍号投票 → 五线谱与简谱排版。不开后端时退化成浏览器里的单声部识别，只对付一条旋律。</div>
             </div>
           </div>
           <div class="step">
             <div class="n">B</div>
             <div class="b">
               <div class="h">能干什么</div>
-              <div class="d">MIDI → 五线谱（含和弦、连音、小节线、调号判定）；单声部录音 → 粗略旋律谱；导出 SVG 图片、ABC 文本、标准 MIDI 文件；内置试听。</div>
+              <div class="d">复音钢琴录音的真实转录；踏板（Transkun 预测的延音区间）与力度（逐音 velocity → dynamics）；拍号与会错位的弱起；三连音；倚音（装饰音）；逐小节实测速度曲线，试听按演奏的伸缩走；双手大谱表、简谱 SVG、A4 分页打印、MusicXML / ABC / MIDI 导出；抖音链接直接解析。</div>
             </div>
           </div>
           <div class="step">
             <div class="n">C</div>
             <div class="b">
               <div class="h">还干不了什么</div>
-              <div class="d">复音钢琴录音的真实转录、踏板与力度、装饰音、自由速度的精确还原、抖音链接直接解析。这些需要后端。</div>
+              <div class="d">左右手分工（哪个音给左手）靠音高阈值加连续性判断，复杂织体会错；长颤音与快速音阶会被并成装饰音或漏掉；表情术语与渐强渐弱曲线谱面上不标；自由速度只在试听和速度曲线里还原，谱面仍按网格记（这是记谱本身的性质，不是缺陷）；简谱不画装饰音；抖音解析受风控影响。</div>
             </div>
           </div>
         </div>
       </div>
+
     </div>
   </section>
 
@@ -176,6 +179,8 @@
         <span>时长 <b id="mDur">—</b></span>
         <span>引擎 <b id="mEngine">—</b></span>
         <span>用时 <b id="mCost">—</b></span>
+        <span id="mTempoWrap" style="display:none">速度曲线 <b id="mTempo">—</b></span>
+        <span id="mGraceWrap" style="display:none">倚音 <b id="mGrace">—</b></span>
       </div>
     </div>
     <div class="card" style="padding:22px">
@@ -237,11 +242,11 @@
       </div>
       <div class="mini">
         <h3><i class="amber"></i>速度与节奏</h3>
-        <p>自由速度、渐慢、rubato 会被硬压到网格上。人弹得越“有感情”，量化后越像机器人。</p>
+        <p>试听按演奏的实际伸缩走（逐小节实测 BPM），不再整首一个死速度。但谱面仍按网格记，不会替你标 rit. / accel. —— 那要乐句判断。</p>
       </div>
       <div class="mini">
         <h3><i class="rose"></i>踏板与力度</h3>
-        <p>谱面上不体现。踏板是音响层面的信息，五线谱本身就没地方放它。</p>
+        <p>五线谱上不画踏板线与强弱记号。导出的 MusicXML 里是有的（Transkun 预测的延音区间 + 逐音力度），进 MuseScore 能看到。</p>
       </div>
       <div class="mini">
         <h3><i class="amber"></i>环境噪音</h3>
@@ -249,7 +254,7 @@
       </div>
       <div class="mini">
         <h3><i></i>抖音链接</h3>
-        <p>受同源策略限制，浏览器直接取不到视频流。这一格要等后端，目前请先手动下载音频再上传。</p>
+        <p>服务端用 yt-dlp 下载再转谱，四步已经通了。但抖音风控改一次就可能失效，那时只能手动存音频上传。</p>
       </div>
       <div class="mini">
         <h3><i class="rose"></i>版权的边界</h3>
@@ -259,7 +264,7 @@
   </section>
 
   <div class="wrap foot">
-    <span>拾谱 PICKSCORE · v0.6.0</span>
+    <span>拾谱 PICKSCORE · v0.7.0</span>
     <span>Transkun 转录（音符 F1 0.988）· 自研简谱渲染 · 双手大谱表与踏板</span>
   </div>
 </main>

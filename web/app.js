@@ -1025,9 +1025,34 @@ function velGain(v){
   return Math.max(0.28, Math.min(1.20, 0.28 + x * 1.05));
 }
 
+/* 格 → 秒 的映射。后端给了逐小节实际速度（tempos）就按它走，
+   演奏的伸缩（rubato）能听出来；没有就退回一个恒定速度。
+   注意 tOf 已经乘过试听倍速。 */
+function makeTimeMap(bpm, timeSig, tempos, speed){
+  var beatsN = (timeSig && timeSig.beats) || 4;
+  var unitD  = (timeSig && timeSig.unit) || 4;
+  var barLen = Math.max(4, Math.round(beatsN * 16 / (unitD === 8 ? 8 : 4)));
+  var sp = speed || 1;
+  function barBpm(i){
+    if (tempos && tempos.length){
+      return tempos[Math.min(tempos.length - 1, Math.max(0, i))] || bpm || 100;
+    }
+    return bpm || 100;
+  }
+  return {
+    barLen: barLen,
+    tOf: function(u){
+      if (!(u > 0)) return u * (60 / barBpm(0)) / 4 / sp;
+      var bar = Math.floor(u / barLen), off = u - bar * barLen, t = 0, i;
+      for (i = 0; i < bar; i++) t += barLen * (60 / barBpm(i)) / 4 / sp;
+      return t + off * (60 / barBpm(bar)) / 4 / sp;
+    }
+  };
+}
+
 /* 把量化网格换成真实播放时刻。三连音在网格里是 1/1/2 的近似，
    直接用会听成"前赶后拖"的摇摆感，这里按 1/3 拍精确摆位。 */
-function buildEvents(notes, unit){
+function buildEvents(notes, tm){
   var beatUn = 4;                              // 一拍 = 4 个十六分格
   var trips = {}, out = [], used = [];
   for (var i = 0; i < notes.length; i++){
@@ -1040,13 +1065,16 @@ function buildEvents(notes, unit){
     var base = g[0].start, step = beatUn / 3;
     for (var j = 0; j < 3; j++){
       used.push(g[j]);
-      out.push({ t: (base + j * step) * unit, dur: step * unit, midi: g[j].midi, vel: g[j].vel });
+      var t0g = base + j * step;
+      out.push({ t: tm.tOf(t0g), dur: tm.tOf(t0g + step) - tm.tOf(t0g), midi: g[j].midi, vel: g[j].vel });
     }
   });
   for (var q = 0; q < notes.length; q++){
     var n2 = notes[q];
     if (used.indexOf(n2) >= 0) continue;
-    out.push({ t: n2.start * unit, dur: Math.max(0.05, n2.dur * unit), midi: n2.midi, vel: n2.vel });
+    out.push({ t: tm.tOf(n2.start),
+               dur: Math.max(0.05, tm.tOf(n2.start + n2.dur) - tm.tOf(n2.start)),
+               midi: n2.midi, vel: n2.vel });
   }
   out.sort(function(a,b){ return a.t - b.t || a.midi - b.midi });
   return out;
@@ -1063,8 +1091,8 @@ function playNoteSequence(){
   if (!ctx){ alert('这个浏览器不支持 Web Audio，试听用不了。'); return }
 
   var T = TIMBRES[synth.timbre] || TIMBRES.piano;
-  var unit = (60 / (state.bpm || 100)) / 4 / (synth.speed || 1);
-  var evs = buildEvents(state.notes, unit);
+  var tm = makeTimeMap(state.bpm, state.timeSig, state.tempos, synth.speed || 1);
+  var evs = buildEvents(state.notes, tm);
   if (!evs.length){ alert('没有可发声的音符。'); return }
 
   /* 先把用到的音高采样合成好，播放期间就不会有生成采样造成的顿挫 */
@@ -1109,7 +1137,8 @@ function playNoteSequence(){
   var t0 = ctx.currentTime + 0.20;
   var clickBuf = makeClickBuffer(ctx);
   var perBar = (state.timeSig && state.timeSig.beats) || 4;
-  var beatDur = unit * 4;
+  var beatGrid = tm.barLen / perBar;            /* 一拍 = 几格 */
+  var totalBeats = 0;
 
   /* 同时发声的音越多，单音越轻，否则十指全下必然爆音 */
   var maxPoly = (function(){
@@ -1124,6 +1153,7 @@ function playNoteSequence(){
 
   var endAt = 0;
   evs.forEach(function(e){ if (e.t + e.dur > endAt) endAt = e.t + e.dur });
+  totalBeats = Math.ceil(endAt / 0.05) + 16;    /* 节拍器上界，终止由 <= endAt 的条件判 */
 
   function click(t, accented){
     var src = ctx.createBufferSource();
@@ -1201,8 +1231,9 @@ function playNoteSequence(){
       voice(evs[idx]); idx++;
     }
     if (synth.metronome){
-      while (beatIdx * beatDur < horizon && beatIdx * beatDur <= endAt + 0.1){
-        click(t0 + beatIdx * beatDur, beatIdx % perBar === 0);
+      while (beatIdx < totalBeats && tm.tOf(beatIdx * beatGrid) < horizon
+             && tm.tOf(beatIdx * beatGrid) <= endAt + 0.1){
+        click(t0 + tm.tOf(beatIdx * beatGrid), beatIdx % perBar === 0);
         beatIdx++;
       }
     }
@@ -1401,6 +1432,7 @@ function finish(notes, opt){
   state.abc = abc;
   state.title = opt.title || '未命名';
   state.bpm = opt.bpm || 100;
+  state.tempos = null;
   state.keyName = k[0];
   state.keySig = sig;
   state.duration = maxEnd;
@@ -1448,6 +1480,7 @@ function applyBackendResult(data, title){
   state.abc = data.abc;
   state.title = title || data.title || '未命名';
   state.bpm = data.bpm || 100;
+  state.tempos = (data.tempos && data.tempos.length > 1) ? data.tempos : null;
   state.keyName = data.keyName || 'C';
   state.duration = data.totalUnits || 0;
   state.musicxml = data.musicxml || null;
@@ -1464,6 +1497,20 @@ function applyBackendResult(data, title){
   document.getElementById('mCost').textContent = data.engineSec ? data.engineSec + ' 秒' : '—';
   var tsEl = document.getElementById('mTimeSig');
   if (tsEl) tsEl.textContent = data.timeSig ? (data.timeSig.beats + '/' + data.timeSig.unit) : '—';
+
+  /* 速度曲线：小节之间差得够明显才显示，免得每首都挂个 ±1 */
+  var tw = document.getElementById('mTempoWrap');
+  if (tw){
+    var spread = Math.round(data.tempoSpread || 0);
+    if (spread >= 3){ tw.style.display = ''; document.getElementById('mTempo').textContent = '±' + spread + ' BPM'; }
+    else tw.style.display = 'none';
+  }
+  var gw = document.getElementById('mGraceWrap');
+  if (gw){
+    var gc = data.graceCount || 0;
+    if (gc > 0){ gw.style.display = ''; document.getElementById('mGrace').textContent = gc + ' 处'; }
+    else gw.style.display = 'none';
+  }
 
   renderScore(state.abc);
   renderJianpuView();
@@ -1626,16 +1673,19 @@ function initUI(){
     box.style.color = '#C6D6F2';
 
     if (!(await probeBackend())){
-      box.innerHTML = '收到链接了。<b>但这一步现在只能到这：</b>浏览器不能跨域去取抖音的视频流，抽出音轨和音高识别都得在服务器上做。这一版先把前后两头做通了，中间两格等后端接上就闭合。<br><br>急着要谱：把视频存下来、提取音频，回「上传文件」传上来，走的是同一套识别流程。';
+      box.innerHTML = '要解析链接得先起本地后端：在 <b>server</b> 目录跑 <code>启动.bat</code>，然后刷这个页面。下载视频、抽音轨、音高识别都得在服务端做，浏览器自己跨不出去。';
       return;
     }
 
-    box.innerHTML = '正在下载并转录，第一次会慢一点（模型要加载）…';
+    box.innerHTML = '正在下载并转录，进度看卡片顶部那条灯带…';
+    var dyJob = 'dy' + Date.now();
+    startPipe(dyJob);
+    drawPipe('upload', '从链接下载音频…', null, 0);
     try{
       var dyEng = (document.getElementById('engineSel') || {}).value || 'auto';
       var dySep = (document.getElementById('sepSel') || {}).value || 'none';
       var dyMode = (document.getElementById('refineChk') || {}).value || 'fast';
-      var rsp = await fetch('api/from-url', {
+      var rsp = await fetch('api/from-url?job=' + encodeURIComponent(dyJob), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ url: v, engine: dyEng, separate: dySep, mode: dyMode })
@@ -1646,9 +1696,12 @@ function initUI(){
         throw new Error('后端返回 ' + rsp.status + (detail ? '：' + detail : ''));
       }
       var data = await rsp.json();
-      box.innerHTML = '转录完成，谱子在下面。';
+      stopPipe();
+      drawPipe('layout', '转谱完成');
+      box.innerHTML = data.cached ? '这份链接之前转过，直接用缓存里的谱。' : '转录完成，谱子在下面。';
       applyBackendResult(data, '来自链接');
     } catch(err){
+      stopPipe();
       box.innerHTML = '失败了：' + (err.message || err) +
         '<br><br>抖音解析是全流程最不稳的一环，风控一改就容易失效。可以先把视频存下来、提取音频，再走「上传文件」那一栏。';
     }
