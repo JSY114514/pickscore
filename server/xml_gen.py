@@ -77,9 +77,6 @@ def _type_info(ticks):
     return _TH[best]
 
 
-_COINS = [96, 72, 48, 36, 24, 18, 12, 9, 8, 6, 3]
-
-
 def decompose(ticks):
     """把任意 tick 数拆成若干合法时值，按顺序连（延音线）起来。
 
