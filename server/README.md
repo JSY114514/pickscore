@@ -1,11 +1,12 @@
-# 拾谱 PICKSCORE v0.7.1
+# 拾谱 PICKSCORE v0.8.0
 
 声音 → 五线谱（MusicXML / ABC / MIDI）+ 专业简谱（SVG）。本地跑，不上传云端。
 
-v0.4 的主线只有一件事：**提精度**。引入 `beat_this` 做拍点/强拍跟踪，量化从"按 8 秒块估速"改成"吸附到真实拍网格"，同时补了评测台、简谱重排、接口加固。
+v0.8 的主线：**把「一行旋律 + 排版」升级成钢琴大谱表，并且能在线改谱**。
 
 ## 版本记录
 
+- **v0.8.0**：钢琴大谱表 + 在线改谱。① 双声部：`%%score {1 2}` + 高/低音谱号，按 `hand_of()` 分左右手（≥62 右、≤54 左、55–61 跟随上一只手），两轨各自单声部化、借格给倚音、补休止，133 小节两轨格数错 0；② 力度：每小节平均 velocity 落六档 `pp…ff`，只在变档的小节头标，统一写在低音谱表下方一行；③ 踏板：abcjs 6.4.4 的 `!ped!`/`!pedal!` **不渲染**（实测与无记号渲染长度一致），改用 `"_Ped."` 文本注解，每个踩下都标、松开只在空满整小节时标 `*`（97 + 1）；④ 装饰音上谱：MusicXML 注入 `<ornaments>`（trill-mark / mordent / inverted-mordent / turn），简谱在数字上方画 `tr ∿ ∼ ∽`；⑤ 在线改谱：`POST /api/rebuild` 收 notes+bpm+调性+拍号+踏板重排整谱（几十毫秒），前端点谱面音符弹浮层改 `♭/♯/八度/时值/删除/撤销`，靠后端 `trace=True` 输出的 `abcMap` 定位（覆盖 852/852）；⑥ 顺手修了 `API_BASE` 从未定义导致改谱与「打印简谱」都抛 `ReferenceError` 的老 bug。**未做：圆滑线自动标注**——量化后单声部化让相邻音几乎全连，自动画弧满篇都是、比不画更难读，专业做法是人工标。
 - **v0.7.1**：调性补全 + 装饰音四类。① 调性：以前 `SHARP_KEYS` 只有 7 个升号调，F / Bb / Eb / Ab / Db 一律落回 C 大调（谱头错、降号音写成升号、MusicXML 的 `<fifths>` 连符号都丢），现在 24 个调枚举成 `MAJOR_KEYS` / `MINOR_KEYS`，`sig_letters()` 推调号字母，`midi_to_abc(flat=)` 走降号拼法，调号内的异名音（F# 的 E#、Ebm 的 Cb）回写本位字母；24 调自检全通过。② 装饰音：从只有倚音扩到**颤音 / 上波音 / 下波音 / 回音**四类，判据看真实秒数与音高序列（颤音 ≥5 个交替音、间隔 ≤0.13 s；波音三音 ≤0.35 s；回音四音 ≤0.50 s），识别到就合成一个主音并标 `!trill!` / `!uppermordent!` / `!mordent!` / `!turn!`，payload 给 `ornCount`。真实曲重转：852 音符 / A 大调 / 倚音 38 / 上波音 1 / 133 小节全对齐。
 - **v0.7.0**：补上三件真缺的。① 倚音：单音簇、真实时值 ≤0.10 s、紧贴下一个起音（≤0.13 s）判为装饰音，不占十六分格，时值从上一个音里借（小节总格数不变），五线谱写 `{g}` 前缀，试听听得到那一下；② 自由速度：拍点本身记着演奏的伸缩，逐小节换算成 BPM（三点中值平滑、与全局差 <2% 归位）输出 `tempos`，前端 `makeTimeMap` 按曲线排时间轴，试听不再整首一个死速度（这首实测 128.4–159.0 BPM，跨 30.6）；③ 抖音链接：`/api/from-url` 本来就能跑，坏在进度区藏在上传面板里、文案还写着"需要服务端"，现在进度提到卡片级、按钮接上轮询、四步说明改成真实状态。这首重转：852 音符 / 40 处倚音 / 133 小节格数 100% 对齐（2128/2128）。
 - **v0.6.0**：前后端彻底分开。前端从 `pickscore.html` 单文件拆成 `web/index.html` + `web/style.css` + `web/app.js`，后端只托管 `web/` 目录（以前把整个项目目录当静态站挂出去，`server/main.py`、`cache/`、`.venv` 全能在 8000 端口翻到，`/server/main.py` 现在 404）。老地址 `/pickscore.html` 307 跳到 `/`。排版上修了两个真实缺陷：`.chip` 在样式表里定义了两次，上传区三个格式标签被工具栏的按钮样式覆盖成大方块（改名 `.fmt`）；「它做不到的事」第一张卡少一个 `</div>`，后三张卡被嵌套进去。另外结果区 12 个按钮拆成「试听 / 导出」两组，引擎三参数改成三列对齐的卡片，结果元信息改成胶囊条。
@@ -23,7 +24,7 @@ v0.4 的主线只有一件事：**提精度**。引入 `beat_this` 做拍点/强
 双击 `D:\拾谱\server\启动.bat`（桌面快捷方式「拾谱（本地）」）：
 
 1. 起本地服务 `http://127.0.0.1:8000`
-2. 4 秒后自动打开 `http://127.0.0.1:8000/pickscore.html`
+2. 4 秒后自动打开 `http://127.0.0.1:8000/`（老地址 `/pickscore.html` 307 跳过去）
 3. 关掉黑窗口 = 停止服务
 
 健康检查：<http://127.0.0.1:8000/api/health>，回显版本、引擎、分离能力、`beatTracker`、`quantizer`、当前参数。
@@ -146,6 +147,7 @@ cd /d D:\拾谱\server
 | POST | `/api/transcribe` | multipart：`file`、`engine`、`separate`；超上限 413，忙 409 |
 | POST | `/api/from-url` | JSON：`url`、`engine`、`separate`；只收 http/https，内网地址拦 |
 | POST | `/api/jianpu-print` | JSON：`notes`、`bpm`、`keyName`、`timeSig{beats,unit}`、`title`、`width` → A4 分页简谱 HTML（自动弹打印） |
+| POST | `/api/rebuild` | JSON：`notes`、`bpm`、`keyName`、`keyFifths`、`timeSig`、`title`、`pedals`、`musicxml` → 重排后的 `abc`、`abcMap`、`jianpuSvg`（可选 `musicxml`）；供前端点谱改音实时刷新 |
 | GET | `/` | 跳到 `pickscore.html`（同端口静态托管） |
 
 安全相关（v0.4 加固）：上传按 1 MB 分块计数、超 `max_upload_mb` 直接 413；文件名只取字母数字后缀；链接下载限 scheme、限大小、`--no-exec --restrict-filenames --socket-timeout`；解析到内网/回环地址直接拒；同一时刻只跑一个重任务；启动清理超期 tmp。

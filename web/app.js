@@ -5,6 +5,8 @@
    ===================================================================== */
 
 /* ---------- 0. 全局状态与工具 ---------- */
+var API_BASE = '';   // 本地由同一个 FastAPI 托管，接口走同源相对路径
+
 var state = {
   notes: [],      // [{midi, start, dur}] 单位：1/16 音符
   abc: '',
@@ -16,6 +18,9 @@ var state = {
   duration: 0,
   musicxml: null,
   jianpuSvg: null,   // 后端排好的专业简谱
+  abcMap: null,      // 谱面位置 → notes 下标（点音符改错音用）
+  keyFifths: 0,
+  pedals: [],
   timeSig: { beats: 4, unit: 4 },
   view: 'staff'
 };
@@ -498,22 +503,61 @@ function setView(v){
    滚动和播放都会卡，而且 780px 固定宽度会把音符挤成一片。
    这里按小节切页、滚动到哪页排哪页，宽度跟着版面走。 */
 var scorePages = [], scoreObserver = null, scoreWidth = 0;
+var pageMeta = [];            // 每页的 {txt, map, lut} —— 点音符定位用
+var editSel = null, editHist = [], editBusy = false;
+
+/* 五线谱现在是钢琴大谱表：一条 ABC 里两条声部（V:1 高音 / V:2 低音），
+   分页必须两条轨一起切。只切一条，第二轨的小节就会整体错位。
+   整首 300 多小节塞进一张 SVG，DOM 节点六七万，滚动和播放都会卡。 */
+function barsOf(text){
+  var out = [];
+  String(text || '').split('|').forEach(function(x){ x = x.trim(); if (x) out.push(x) });
+  return out;
+}
 
 function splitAbcPages(abc, barsPerPage){
-  var lines = abc.split(/\r?\n/), head = [], body = [], inBody = false;
+  var lines = abc.split(/\r?\n/), head = [], v1 = [], v2 = [], mode = 0, two = false;
   lines.forEach(function(ln){
-    if (!inBody){ head.push(ln); if (/^K:/.test(ln)) inBody = true }
-    else body.push(ln);
+    var t = ln.trim();
+    if (!two && t === 'V:1'){ two = true; mode = 1; return }
+    if (t === 'V:2'){ mode = 2; return }
+    if (mode === 0) head.push(ln);
+    else if (mode === 1) v1.push(ln);
+    else v2.push(ln);
   });
-  var text = body.join(' ').replace(/\s+/g, ' ').trim();
-  var bars = [];
-  text.split('|').forEach(function(s){ s = s.trim(); if (s) bars.push(s) });
-  if (!bars.length) return [abc];
+  if (!two){                                  // 老格式（单声部）走原来的路
+    head = []; mode = 0;
+    lines.forEach(function(ln){
+      if (mode === 0){ head.push(ln); if (/^K:/.test(ln)) mode = 1 }
+      else v1.push(ln);
+    });
+  }
+  var b1 = barsOf(v1.join(' ')), b2 = barsOf(v2.join(' '));
+  if (!b1.length) return [{ abc: abc, txt: abc, map: { 1: [], 2: [] } }];
   var pages = [];
-  for (var i = 0; i < bars.length; i += barsPerPage){
-    // 第一页带完整头部（标题、速度），后续页去掉 T:/Q:/C:，不然每页都重复印一遍曲名
-    var h = (i === 0) ? head : head.filter(function(ln){ return !/^[TQC]:/.test(ln) });
-    pages.push(h.join('\n') + '\n' + bars.slice(i, i + barsPerPage).join(' | ') + ' |');
+  var pageIdx = Math.ceil(b1.length / barsPerPage);
+  for (var i = 0; i < b1.length; i += barsPerPage){
+    // 第一页带完整曲名与速度；后面几页去掉 T:/Q:/C:，否则每页都重印一遍曲名
+    var h = (i === 0) ? head.slice() : head.filter(function(ln){ return !/^[TQC]:/.test(ln) });
+    var txt = h.join('\n');
+    if (txt) txt += '\n';
+    var map = { 1: [], 2: [] };
+    var groups = [['V:1', b1, 1], ['V:2', b2, 2]];
+    if (!b2.length) groups = [['V:1', b1, 1]];
+    else if (!two) groups = [['V:1', b1, 1]];
+    groups.forEach(function(g, gi){
+      txt += g[0] + '\n';
+      var arr = g[1].slice(i, i + barsPerPage);
+      arr.forEach(function(bar, k){
+        if (k) txt += ' | ';
+        var s0 = txt.length;
+        txt += bar;
+        map[g[2]].push({ bar: i + k, s: s0, e: txt.length });
+      });
+      if (gi < groups.length - 1) txt += ' |\n';
+      else txt += ' |';
+    });
+    pages.push({ abc: txt, txt: txt, map: map });
   }
   return pages;
 }
@@ -523,6 +567,43 @@ function staffWidth(){
   var w = host ? host.clientWidth : 0;
   if (!w){ w = document.querySelector('#paper') ? document.querySelector('#paper').clientWidth - 40 : 900 }
   return Math.max(520, Math.min(1100, w - 16));
+}
+
+/* 点谱面：abcelem.startChar 是这一页 ABC 字符串里的字符位置。
+   有了「声部 + 小节 + 该小节第几个 token」这三件事，就能查后端给的
+   abcMap 拿到真正被点的那几个音符 —— 靠音高猜会撞上同小节里的同音反复。 */
+function tokensBefore(text, from, to){
+  var seg = String(text).slice(from, to), n = 0;
+  var re = /!\[?[A-Za-z]+\]?!|\{[^}]*\}|"[^"]*"|\[[^\]]*\]|[A-Ga-gz][,']*/g, m;
+  while ((m = re.exec(seg))){
+    var t = m[0];
+    if (t.charAt(0) === '!' || t.charAt(0) === '{' || t.charAt(0) === '"') continue;
+    n++;
+  }
+  return n;
+}
+
+function scoreClick(host, abcelem, ev){
+  if (!state.abcMap || !state.abcMap.tokens) return;
+  var c = abcelem && abcelem.startChar;
+  if (typeof c !== 'number' || c < 0) return;
+  var pg = host._pg;
+  if (!pg) return;
+  var v = 1, best = null;
+  [1, 2].forEach(function(vv){
+    (pg.map[vv] || []).forEach(function(seg){
+      if (c >= seg.s && c < seg.e){ v = vv; best = seg }
+    });
+  });
+  if (!best) return;
+  var idx = tokensBefore(pg.txt, best.s, c);
+  var rec = null;
+  state.abcMap.tokens.forEach(function(e){
+    if (e.v === v && e.b === best.bar && e.t === idx) rec = e;
+  });
+  if (!rec) return;
+  editSel = { idxs: rec.n.slice(), v: v, bar: best.bar };
+  showNoteEditor(ev ? ev.clientX : 0, ev ? ev.clientY : 0);
 }
 
 function paintPage(el){
@@ -536,7 +617,10 @@ function paintPage(el){
       paddingbottom: 8,
       paddingleft: 0,
       paddingright: 0,
-      add_classes: true
+      add_classes: true,
+      clickListener: function(abcelem, tuneNumber, classes, analysis, drag, mouseEvent){
+        scoreClick(el, abcelem, mouseEvent);
+      }
     });
   } catch(e){
     el._done = false;
@@ -551,19 +635,22 @@ function renderScore(abc){
   state.abc = abc;
   if (scoreObserver){ scoreObserver.disconnect(); scoreObserver = null }
   host.innerHTML = '';
-  scorePages = splitAbcPages(abc, 8);
+  // 大谱表一行占两条五线，横放 4 小节刚好；单声部的老谱面还是 8 小节
+  var per = /^V:2/m.test(abc) ? 4 : 8;
+  pageMeta = splitAbcPages(abc, per);
   scoreWidth = staffWidth();
 
-  scorePages.forEach(function(txt, i){
+  pageMeta.forEach(function(pm){
     var d = document.createElement('div');
     d.className = 'score-page';
-    d._abc = txt;
-    d.style.minHeight = '140px';
+    d._abc = pm.abc;
+    d._pg = pm;
+    d.style.minHeight = '200px';
     host.appendChild(d);
   });
 
   if (!('IntersectionObserver' in window)){
-    scorePages.forEach(function(_t, i){ paintPage(host.children[i]) });
+    pageMeta.forEach(function(_p, i){ paintPage(host.children[i]) });
     return;
   }
   scoreObserver = new IntersectionObserver(function(list){
@@ -573,6 +660,148 @@ function renderScore(abc){
   }, { rootMargin: '700px 0px' });
   for (var i = 0; i < host.children.length; i++) scoreObserver.observe(host.children[i]);
   paintPage(host.children[0]);
+}
+
+/* ---------- 在线改谱 ---------- */
+var PC_NAMES = ['C','C#','D','D#','E','F','F#','G','G#','A','A#','B'];
+
+function noteName(midi){
+  return PC_NAMES[((midi % 12) + 12) % 12] + (Math.floor(midi / 12) - 1);
+}
+
+function ensureEditor(){
+  var d = document.getElementById('noteEdit');
+  if (d) return d;
+  d = document.createElement('div');
+  d.id = 'noteEdit';
+  d.className = 'note-edit';
+  d.innerHTML =
+    '<div class="ne-hd"><b id="nePitch">—</b><span id="neWhere"></span></div>' +
+    '<div class="ne-row">' +
+      '<button data-op="down" title="降半音">♭ −1</button>' +
+      '<button data-op="up" title="升半音">♯ +1</button>' +
+      '<button data-op="oct-" title="降八度">−8ve</button>' +
+      '<button data-op="oct+" title="升八度">+8ve</button>' +
+    '</div>' +
+    '<div class="ne-row">' +
+      '<button data-op="dur/" title="时值减半">时值 ÷2</button>' +
+      '<button data-op="dur*" title="时值加倍">时值 ×2</button>' +
+      '<button data-op="del" class="ne-del" title="删掉这个音">删除</button>' +
+    '</div>' +
+    '<div class="ne-row">' +
+      '<button data-op="undo" title="退回上一步改谱">撤销</button>' +
+      '<button data-op="close">关闭</button>' +
+    '</div>';
+  d.addEventListener('click', function(ev){
+    var b = ev.target.closest ? ev.target.closest('button') : null;
+    if (!b) return;
+    doEdit(b.getAttribute('data-op'));
+  });
+  document.body.appendChild(d);
+  return d;
+}
+
+function showNoteEditor(x, y){
+  var d = ensureEditor();
+  var ns = editSel.idxs.map(function(i){ return state.notes[i] }).filter(Boolean);
+  if (!ns.length) return;
+  var names = ns.map(function(n){ return noteName(n.midi) }).join(' + ');
+  document.getElementById('nePitch').textContent = names;
+  document.getElementById('neWhere').textContent = '第 ' + (editSel.bar + 1) + ' 小节 · ' +
+    (editSel.v === 1 ? '右手' : '左手');
+  d.style.display = 'block';
+  var w = d.offsetWidth || 240, h = d.offsetHeight || 130;
+  var left = Math.min(Math.max(8, x - w / 2), window.innerWidth - w - 8);
+  var top = y + 14;
+  if (top + h > window.innerHeight - 8) top = Math.max(8, y - h - 14);
+  d.style.left = left + 'px';
+  d.style.top = top + 'px';
+}
+
+function snapshot(){
+  editHist.push(JSON.stringify(state.notes));
+  if (editHist.length > 12) editHist.shift();
+}
+
+function toastEdit(msg){
+  var t = document.getElementById('editTip');
+  if (!t) return;
+  t.textContent = msg;
+  t.classList.add('on');
+  clearTimeout(toastEdit._h);
+  toastEdit._h = setTimeout(function(){ t.classList.remove('on') }, 2200);
+}
+
+function doEdit(op){
+  var d = document.getElementById('noteEdit');
+  if (op === 'close'){ if (d) d.style.display = 'none'; return }
+  if (!BACKEND_OK){ toastEdit('改谱要本地后端在跑（server\\启动.bat）'); return }
+  if (op === 'undo'){
+    if (!editHist.length){ toastEdit('没有可以撤销的改动'); return }
+    state.notes = JSON.parse(editHist.pop());
+    editSel = null;
+    if (d) d.style.display = 'none';
+    rebuildScore('已撤销');
+    return;
+  }
+  if (!editSel || !editSel.idxs.length) return;
+  snapshot();
+  var idxs = editSel.idxs.slice();
+  var delta = op === 'up' ? 1 : op === 'down' ? -1 : op === 'oct+' ? 12 : op === 'oct-' ? -12 : 0;
+  var removed = false, next = [];
+  state.notes.forEach(function(n, i){
+    if (idxs.indexOf(i) < 0){ next.push(n); return }
+    if (op === 'del'){ removed = true; return }
+    var m = n.midi + delta;
+    if (op === 'dur*') n.dur = Math.min(64, n.dur * 2);
+    else if (op === 'dur/') n.dur = Math.max(1, Math.floor(n.dur / 2));
+    else { m = Math.max(21, Math.min(108, m)) }
+    n.midi = m;
+    next.push(n);
+  });
+  state.notes = next;
+  if (removed) editSel = null;
+  if (d) d.style.display = 'none';
+  rebuildScore(op === 'del' ? '已删除' : '已改，重新排版…');
+}
+
+function rebuildScore(msg){
+  if (editBusy) return;
+  editBusy = true;
+  var btnBar = document.querySelectorAll('.score-page');
+  if (msg) toastEdit(msg);
+  fetch(API_BASE + '/api/rebuild', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      notes: state.notes,
+      bpm: state.bpm || 100,
+      keyName: state.keyName || 'C',
+      keyFifths: state.keyFifths || 0,
+      timeSig: state.timeSig || { beats: 4, unit: 4 },
+      title: state.title || '未命名',
+      pedals: state.pedals || []
+    })
+  }).then(function(r){
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    return r.json();
+  }).then(function(j){
+    state.notes = j.notes || state.notes;
+    state.abc = j.abc;
+    state.abcMap = j.abcMap;
+    state.jianpuSvg = j.jianpuSvg || state.jianpuSvg;
+    state.duration = j.totalUnits || state.duration;
+    renderScore(state.abc);
+    renderJianpuView();
+    var mn = document.getElementById('mNotes');
+    if (mn) mn.textContent = state.notes.length;
+    var sec = (state.duration || 0) * (60 / (state.bpm || 100)) / 4;
+    var md = document.getElementById('mDur');
+    if (md) md.textContent = sec.toFixed(1) + ' 秒';
+    toastEdit('改好了 · 谱面已重排');
+  }).catch(function(e){
+    toastEdit('重排失败：' + (e.message || e));
+  }).then(function(){ editBusy = false });
 }
 
 var _resizeTimer = null, _lastW = 0;
@@ -585,6 +814,7 @@ window.addEventListener('resize', function(){
     try { renderScore(state.abc) } catch(e){}
   }, 320);
 });
+
 
 /* ---------- 6. 导出 ---------- */
 function download(filename, blob){
@@ -1482,6 +1712,9 @@ function applyBackendResult(data, title){
   state.bpm = data.bpm || 100;
   state.tempos = (data.tempos && data.tempos.length > 1) ? data.tempos : null;
   state.keyName = data.keyName || 'C';
+  state.keyFifths = data.keyFifths || 0;
+  state.abcMap = data.abcMap || null;
+  state.pedals = data.pedals || [];
   state.duration = data.totalUnits || 0;
   state.musicxml = data.musicxml || null;
   state.timeSig = data.timeSig || { beats: 4, unit: 4 };

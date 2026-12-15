@@ -75,7 +75,7 @@ def _dur_symbol(beats: float):
 class _Item:
     __slots__ = ("digits", "accs", "octs", "midi", "under", "dot", "dashes",
                  "x", "w", "start", "end", "beat", "rest", "tie_from", "tie_to",
-                 "vel", "trip")
+                 "vel", "trip", "orn")
 
     def __init__(self):
         self.digits = []
@@ -95,6 +95,7 @@ class _Item:
         self.tie_to = set()
         self.vel = 80
         self.trip = 0
+        self.orn = None
 
 
 def _item_w(it):
@@ -141,7 +142,8 @@ def _layout(notes, units_per_bar, tonic, rest=True):
             bar = int(st // units_per_bar)
             seg_end = min(en, (bar + 1) * units_per_bar)
             key = (bar, st)
-            slots.setdefault(key, []).append((n["midi"], seg_end, n.get("vel", 80), n.get("trip", 0)))
+            slots.setdefault(key, []).append((n["midi"], seg_end, n.get("vel", 80),
+                                              n.get("trip", 0), n.get("orn")))
             if not first:
                 head.setdefault(key, set()).add(n["midi"])
             if seg_end < n["start"] + n["dur"]:
@@ -162,8 +164,9 @@ def _layout(notes, units_per_bar, tonic, rest=True):
             it = _Item()
             it.start = st
             it.beat = int(st // 4)
-            it.end = max(e for _m, e, _v, _t in grp)
-            for m, _e, _v, _t in sorted(grp, key=lambda z: -z[0]):
+            it.end = max(e for _m, e, _v, _t, _o in grp)
+            it.orn = next((o for _m, _e, _v, _t, o in grp if o), None)
+            for m, _e, _v, _t, _o in sorted(grp, key=lambda z: -z[0]):
                 d, acc, octv = _deg(m, tonic)
                 it.digits.append(d)
                 it.accs.append(acc)
@@ -173,8 +176,8 @@ def _layout(notes, units_per_bar, tonic, rest=True):
             it.w = _item_w(it)
             it.tie_from = head.get((bar, st), set())
             it.tie_to = tail.get((bar, st), set())
-            it.trip = next((t for _m, _e, _v, t in grp if t), 0)
-            it.vel = int(sum(v for _m, _e, v, _t in grp) / max(1, len(grp)))
+            it.trip = next((t for _m, _e, _v, t, _o in grp if t), 0)
+            it.vel = int(sum(v for _m, _e, v, _t, _o in grp) / max(1, len(grp)))
             items.append(it)
             cursor = max(cursor, it.end)
         if rest and bar_start + units_per_bar - cursor >= 1:
@@ -377,6 +380,14 @@ def _draw_item(it, y, ink, draw_under=True):
             yy = y + 8 + l * 4.6
             p.append(f'<line x1="{x:.1f}" y1="{yy:.1f}" x2="{x+DIGIT_W:.1f}" y2="{yy:.1f}" '
                      f'stroke="{ink}" stroke-width="1.4"/>')
+    orn = getattr(it, "orn", None)
+    if orn:
+        # 简谱的装饰音写在数字上方：tr 颤音、∿ 上波音、∼ 下波音、∽ 回音
+        mark = {"trill": "tr", "umordent": "∿", "mordent": "∼", "turn": "∽"}.get(orn)
+        if mark:
+            top = y - (len(it.digits) - 1) * CHORD_GAP
+            p.append(f'<text x="{x+DIGIT_W/2:.1f}" y="{top-25:.1f}" font-size="9.5" fill="{ink}" '
+                     f'text-anchor="middle" font-style="italic">{mark}</text>')
     if it.dot:
         p.append(f'<circle cx="{x+DIGIT_W+4:.1f}" cy="{y-6:.1f}" r="2.0" fill="{ink}"/>')
     for k in range(it.dashes):

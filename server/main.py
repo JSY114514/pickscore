@@ -25,7 +25,7 @@ TMP = BASE_DIR / "tmp"
 TMP.mkdir(exist_ok=True)
 CACHE_DIR = BASE_DIR / "cache"          # 同一份音频 + 同一套参数，第二次直接秒出
 CACHE_DIR.mkdir(exist_ok=True)
-CACHE_VERSION = "0.7.0"          # 0.7.0：调性表改 24 调 + 装饰音分类，旧缓存不能复用
+CACHE_VERSION = "0.8.0a"          # 0.7.0：调性表改 24 调 + 装饰音分类，旧缓存不能复用
 
 
 def _cache_key(audio_sha1: str, engine: str, separate: str, mode: str) -> str:
@@ -66,7 +66,7 @@ SEG_HOP = CFG["seg_hop"]                # 每段前进步长，8→12 可省 1/3
 SEP_MODEL = CFG["sep_model"]            # 人声/伴奏分离，2-stem，CPU 可跑
 DEMUCS_MODEL = CFG["demucs_model"]      # 6-stem，能单独把钢琴轨拿出来的就是它
 
-app = FastAPI(title="拾谱 API", version="0.7.0")
+app = FastAPI(title="拾谱 API", version="0.8.0")
 
 # 网页版（豆包托管 / 本地 html）要能跨域调本机后端；后端只监听 127.0.0.1，不对外
 app.add_middleware(
@@ -537,17 +537,21 @@ def midi_to_abc(midi: int, key_sig: dict, flat=False) -> str:
     return s
 
 
-def build_abc(notes, title='未命名', key_name='C', key_sig=None, bpm=100, time_sig=(4, 4), flat=False):
-    """按制谱规矩出 ABC 谱。
+def build_abc(notes, title='未命名', key_name='C', key_sig=None, bpm=100,
+              time_sig=(4, 4), flat=False, dyn=True, hands=None, trace=False,
+              pedals=None):
+    """按制谱规矩出 ABC：钢琴大谱表（高音 + 低音谱号）、两轨小节严格对齐。
 
-    以前这里写死 M:4/4、每小节 16 格，所有音符用空格隔开 —— 于是 3/4 的曲子
-    小节线整体错位，符杠一根都没有（abcjs 只把相邻无空格的音连成符杠），
-    复调长音还会把一小节撑出 26 格、小节线全乱。现在：
-      · M: 跟真实拍号，每小节格数按 unit 换算（6/8 = 12 格）；
-      · 单声部化：每个音的时长截到下一个起音，保证一小节刚好填满；
-      · 符杠按拍分组：同一拍内的八分/十六分连写，拍与拍之间断开；
-      · 跨小节的长音按小节线拆开，用 `-` 连成延音线；
-      · 每小节都补齐休止，一行 4 小节。
+    v0.8.0 起改成双声部。以前是单声部，左手那些 A1–G2 的音全挂在同一个高音
+    谱号下面，要五六条加线才写得下 —— 音高对，但没有任何制谱师会这么印。
+    现在按音高分两只手（边界区跟着上一个音走，避免同一只手来回跳），
+    各自单声部化、各自补齐休止，两轨小节数与小节内格数完全一致。
+
+    力度不靠猜：每个小节取起音的平均 velocity 分六档（pp/p/mp/mf/f/ff），
+    档位变了才在小节头写一次，不然每小节都印一个符号，比不写更乱。
+
+    trace=True 时连「谱面上第几个音对应 notes 里第几号」一起返回，
+    前端点音符改错音就靠这张表定位 —— 靠音高猜会撞上同一小节里的同音反复。
     """
     key_sig = key_sig or {}
     beats, unit = (time_sig or (4, 4))
@@ -555,39 +559,51 @@ def build_abc(notes, title='未命名', key_name='C', key_sig=None, bpm=100, tim
     unit = 8 if int(unit) == 8 else 4
     bar_len = max(4, int(round(beats * 16.0 / unit)))
 
-    grouped, index = [], {}
-    for n in sorted(notes, key=lambda x: x["start"]):
-        st = int(n["start"])
-        gr = list(n.get("gr") or [])
-        if st not in index:
-            index[st] = len(grouped)
-            grouped.append({"start": st, "dur": max(1, int(n["dur"])),
-                            "midis": [n["midi"]], "gr": gr, "orn": n.get("orn")})
-        else:
-            g = grouped[index[st]]
-            if n["midi"] not in g["midis"]:
-                g["midis"].append(n["midi"])
-            g["dur"] = max(g["dur"], int(n["dur"]))
-            if n.get("orn") and not g.get("orn"):
-                g["orn"] = n["orn"]
-            for m in gr:
-                if m not in g["gr"]:
-                    g["gr"].append(m)
+    order = sorted(range(len(notes)), key=lambda i: (notes[i]["start"], notes[i]["midi"]))
+    ordered = [notes[i] for i in order]
+    if hands is None:
+        hands, prev = [], None
+        for n in ordered:
+            prev = hand_of(n["midi"], prev)
+            hands.append(prev)
 
-    # 单声部化：同一时刻只能有一个事件在响，长音遇到后面的起音就截断
-    for i, g in enumerate(grouped):
-        if i + 1 < len(grouped):
-            g["dur"] = max(1, min(g["dur"], grouped[i + 1]["start"] - g["start"]))
-        g["dur"] = min(g["dur"], bar_len * 4)
+    # 小节力度：小节内起音的平均力度 → 六档
+    DYN = ((30, 'pp'), (45, 'p'), (58, 'mp'), (72, 'mf'), (92, 'f'), (10 ** 6, 'ff'))
 
-    # 倚音占走的那一格从上一个音里借：谱上它本来就是前一个音的尾巴。
-    # 借出来小节总格数不变，整首谱不会越往后越偏一格。
-    for i, g in enumerate(grouped):
-        if i == 0 or not g.get("gr"):
-            continue
-        prev = grouped[i - 1]
-        if g["start"] - (prev["start"] + prev["dur"]) == 1:
-            prev["dur"] += 1
+    def bucket(v):
+        for lim, tag in DYN:
+            if v < lim:
+                return tag
+        return 'ff'
+
+    bar_vel = {}
+    for n in ordered:
+        bar_vel.setdefault(int(n["start"]) // bar_len, []).append(n.get("vel", 80))
+    bar_tag = dict((k, bucket(sum(v) / float(len(v)))) for k, v in bar_vel.items())
+
+    # 踏板：Transkun 给的区间是秒，换算成小节；记在低音谱表下面（Ped. / *）
+    pedal_mark = {}
+    if pedals:
+        unit_s = 60.0 / float(bpm) / 4.0
+        downs, ups = set(), set()
+        for pd in pedals:
+            try:
+                downs.add(int(round(float(pd["s"]) / unit_s)) // bar_len)
+                ups.add(int(round(float(pd["e"]) / unit_s)) // bar_len)
+            except Exception:
+                continue
+        # 每个「踩下」都标 Ped.，但「松开」只在真的空了整整一小节时才标 * ——
+        # 逐小节 Ped. 和 * 交替印，一页能挤八个记号，比不标还乱。
+        for b in sorted(downs):
+            pedal_mark.setdefault(b, []).append("Ped.")
+        for b in sorted(ups):
+            if b in downs or (b + 1) in downs:
+                continue
+            pedal_mark.setdefault(b, []).append("*")
+
+    end_unit = max([int(n["start"]) + int(n["dur"]) for n in ordered], default=0)
+    total_bars = max(1, (end_unit + bar_len - 1) // bar_len)
+    trail = []
 
     def token_of(g):
         if len(g["midis"]) == 1:
@@ -596,7 +612,7 @@ def build_abc(notes, title='未命名', key_name='C', key_sig=None, bpm=100, tim
             tok = "[" + "".join(midi_to_abc(m, key_sig, flat) for m in sorted(g["midis"])) + "]"
         if g.get("gr"):                       # 倚音：无时值，写在主音前面
             tok = "{" + "".join(midi_to_abc(m, key_sig, flat) for m in g["gr"]) + "}" + tok
-        if g.get("orn"):                      # 颤音 / 波音 / 回音：记在音符上方
+        if g.get("orn"):                      # 颤音 / 波音 / 回音
             tok = ORN_TAG.get(g["orn"], "") + tok
         return tok
 
@@ -604,70 +620,134 @@ def build_abc(notes, title='未命名', key_name='C', key_sig=None, bpm=100, tim
         d = int(max(1, d))
         return "" if d == 1 else str(d)
 
-    out, cur_bar, bars_line = [], 0, 0
-    last = None          # (kind, start, end, dur)
-    cursor = 0                       # 曲首不足一小节的留白补休止，保证每个小节都是满格
+    def render(hand_id, voice):
+        grouped, index = [], {}
+        for k, n in enumerate(ordered):
+            if hands[k] != hand_id:
+                continue
+            st0 = int(n["start"])
+            gr = list(n.get("gr") or [])
+            if st0 not in index:
+                index[st0] = len(grouped)
+                grouped.append({"start": st0, "dur": max(1, int(n["dur"])),
+                                "midis": [n["midi"]], "gr": gr, "orn": n.get("orn"),
+                                "idxs": [order[k]]})
+            else:
+                g = grouped[index[st0]]
+                if n["midi"] not in g["midis"]:
+                    g["midis"].append(n["midi"])
+                g["dur"] = max(g["dur"], int(n["dur"]))
+                g["idxs"].append(order[k])
+                if n.get("orn") and not g.get("orn"):
+                    g["orn"] = n["orn"]
+                for m in gr:
+                    if m not in g["gr"]:
+                        g["gr"].append(m)
+        # 这一轨的单声部化：同一只手同一时刻只能有一个事件
+        for i, g in enumerate(grouped):
+            if i + 1 < len(grouped):
+                g["dur"] = max(1, min(g["dur"], grouped[i + 1]["start"] - g["start"]))
+            g["dur"] = min(g["dur"], bar_len * 4)
+        for i, g in enumerate(grouped):
+            if i == 0 or not g.get("gr"):
+                continue
+            prev = grouped[i - 1]
+            if g["start"] - (prev["start"] + prev["dur"]) == 1:
+                prev["dur"] += 1
 
-    def flush_gap(upto):
-        """补休止：跨小节线要切开，否则小节数会错。"""
-        nonlocal cursor, cur_bar, bars_line, last
-        while cursor < upto:
-            while cursor // bar_len > cur_bar:
+        out = []
+        st = {"cursor": 0, "cur_bar": 0, "bars_line": 0, "last": None, "dyn": None,
+              "tok": {}, "ped": set()}
+
+        def close_bars(upto_bar):
+            while st["cur_bar"] < upto_bar:
                 out.append("|")
-                cur_bar += 1
-                bars_line += 1
-                last = ("bar", cursor, cursor, 0)
-                if bars_line >= 4:
+                st["cur_bar"] += 1
+                st["bars_line"] += 1
+                st["last"] = ("bar", 0, 0, 0)
+                if st["bars_line"] >= 4:
                     out.append("\n")
-                    bars_line = 0
-            bar_end = (cursor // bar_len + 1) * bar_len
-            piece = max(1, min(upto, bar_end) - cursor)
-            if out and not (last and last[0] == "gap" and last[2] == cursor):
-                out.append(" ")
-            out.append("z" + dstr(piece))
-            cursor += piece
-            last = ("gap", cursor - piece, cursor, piece)
+                    st["bars_line"] = 0
 
-    for g in grouped:
-        st, en = g["start"], g["start"] + g["dur"]
-        if st > cursor:
-            flush_gap(st)
-            cursor = st
-        tok = token_of(g)
-        while st < en:
-            while st // bar_len > cur_bar:
-                out.append("|")
-                cur_bar += 1
-                bars_line += 1
-                last = ("bar", st, st, 0)
-                if bars_line >= 4:
-                    out.append("\n")
-                    bars_line = 0
-            bar_end = (st // bar_len + 1) * bar_len
-            piece = max(1, min(en, bar_end) - st)
-            tie = st + piece < en
-            beam = (last is not None and last[0] == "note"
-                    and last[2] == st and last[1] // 4 == st // 4
-                    and last[3] <= 2 and piece <= 2)
-            if out and not beam:
-                out.append(" ")
-            out.append(tok + dstr(piece) + ("-" if tie else ""))
-            last = ("note", st, st + piece, piece)
-            st += piece
-        cursor = max(cursor, en)
+        def ped_prefix(bar_i):
+            if voice != 2 or bar_i in st["ped"] or not pedal_mark.get(bar_i):
+                return ""
+            st["ped"].add(bar_i)
+            return "".join('"_%s"' % m for m in pedal_mark[bar_i])
 
-    # 末尾补满最后一个小节
-    if grouped:
-        total = cursor
-        flush_gap(((total + bar_len - 1) // bar_len) * bar_len)
-    out.append(" |")          # 前端按 "|" 重新分页，别用 |]，否则最后一段会多出一个裸 ]
+        def dyn_prefix(bar_i):
+            # 力度只写在低音谱表下面：两条轨各写一遍，谱面上就会出现上下两排 p/mf
+            if not dyn or voice != 2:
+                return ""
+            tag = bar_tag.get(bar_i)
+            if tag and tag != st["dyn"]:
+                st["dyn"] = tag
+                return "!" + tag + "!"
+            return ""
+
+        def next_tok(bar_i):
+            t = st["tok"].get(bar_i, 0)
+            st["tok"][bar_i] = t + 1
+            return t
+
+        def flush_gap(upto):
+            while st["cursor"] < upto:
+                close_bars(st["cursor"] // bar_len)
+                bar_end = (st["cursor"] // bar_len + 1) * bar_len
+                piece = max(1, min(upto, bar_end) - st["cursor"])
+                if out and not (st["last"] and st["last"][0] == "gap" and st["last"][2] == st["cursor"]):
+                    out.append(" ")
+                out.append(ped_prefix(st["cursor"] // bar_len) + dyn_prefix(st["cursor"] // bar_len)
+                           + "z" + dstr(piece))
+                next_tok(st["cursor"] // bar_len)
+                st["cursor"] += piece
+                st["last"] = ("gap", st["cursor"] - piece, st["cursor"], piece)
+
+        for g in grouped:
+            s0, en = g["start"], g["start"] + g["dur"]
+            if s0 > st["cursor"]:
+                flush_gap(s0)
+                st["cursor"] = s0
+            tok = token_of(g)
+            first = True
+            while s0 < en:
+                close_bars(s0 // bar_len)
+                bar_end = (s0 // bar_len + 1) * bar_len
+                piece = max(1, min(en, bar_end) - s0)
+                tie = s0 + piece < en
+                beam = (st["last"] is not None and st["last"][0] == "note"
+                        and st["last"][2] == s0 and st["last"][1] // 4 == s0 // 4
+                        and st["last"][3] <= 2 and piece <= 2)
+                if out and not beam:
+                    out.append(" ")
+                out.append(ped_prefix(s0 // bar_len) + dyn_prefix(s0 // bar_len) + tok
+                           + dstr(piece) + ("-" if tie else ""))
+                if trace:
+                    trail.append({"v": voice, "b": s0 // bar_len,
+                                  "t": next_tok(s0 // bar_len), "n": list(g["idxs"]),
+                                  "c": 0 if first else 1})
+                else:
+                    next_tok(s0 // bar_len)
+                st["last"] = ("note", s0, s0 + piece, piece)
+                st["cursor"] = max(st["cursor"], en)
+                s0 += piece
+                first = False
+
+        # 两轨都必须收在同一个终点：空格补到全曲最后一小节的末尾
+        flush_gap(total_bars * bar_len)
+        return "".join(out)
 
     if unit == 8:
         q = "Q:3/8=" + str(int(round(bpm * 1.5)))
     else:
         q = "Q:1/4=" + str(int(round(bpm)))
-    header = ["X:1", "T:" + title, "M:%d/%d" % (beats, unit), "L:1/16", q, "K:" + key_name]
-    return "\n".join(header + ["".join(out)])
+    head = ["X:1", "T:" + title, "M:%d/%d" % (beats, unit), "L:1/16", q, "K:" + key_name,
+            "%%score {1 2}", "V:1 clef=treble", "V:2 clef=bass"]
+    body = ["V:1", render(1, 1), "V:2", render(2, 2)]
+    abc = "\n".join(head + body)
+    if trace:
+        return abc, {"bars": total_bars, "barLen": bar_len, "tokens": trail}
+    return abc
 
 
 # ============================================================
@@ -980,6 +1060,15 @@ def to_grand_staff(xml_text, notes, pedals, bpm, split=58, fifths=None, upb=16):
         staff_of.setdefault(n["midi"], s)
         prev = s
 
+    # 1.5) 装饰音：MusicXML 用 <ornaments>，和 ABC 的 !trill! 一一对应。
+    # 按「同一音高的第几次出现」配对 —— 文件里的块顺序会变，出现次序不会变。
+    orn_plan, _cnt = {}, {}
+    for n in sorted(notes, key=lambda x: (x["start"], x["midi"])):
+        k = _cnt.get(n["midi"], 0)
+        _cnt[n["midi"]] = k + 1
+        if n.get("orn"):
+            orn_plan[(n["midi"], k)] = n["orn"]
+
     # 2) 逐音插入 <staff>。先按出现顺序切块，音高从 <pitch><step>/<octave>/<alter> 还原
     name2pc = {"C": 0, "D": 2, "E": 4, "F": 5, "G": 7, "A": 9, "B": 11}
     note_re = re.compile(r"<note\b.*?</note>", re.S)
@@ -1028,8 +1117,28 @@ def to_grand_staff(xml_text, notes, pedals, bpm, split=58, fifths=None, upb=16):
         # MusicXML 顺序要求 staves 在 clef 之前
         return blk.replace("<staves>2</staves>", "<staves>2</staves>" + clefs)
 
+    ORN_XML = {"trill": "trill-mark", "umordent": "inverted-mordent",
+               "mordent": "mordent", "turn": "turn"}
+    orn_seen = {}
+
+    def add_note(block):
+        block = add_staff(block)
+        midi = midi_of(block)
+        if midi is None:
+            return block
+        k = orn_seen.get(midi, 0)
+        orn_seen[midi] = k + 1
+        tag = ORN_XML.get(orn_plan.get((midi, k)))
+        if not tag or "<ornaments>" in block:
+            return block
+        frag = "<ornaments><%s/></ornaments>" % tag
+        if "<notations" in block:
+            return re.sub(r"<notations([^>]*)>", lambda m: "<notations%s>%s" % (m.group(1), frag),
+                          block, count=1)
+        return block.replace("</note>", "<notations>%s</notations></note>" % frag)
+
     out = re.sub(r"<attributes>.*?</attributes>", fix_attrs, xml_text, count=1, flags=re.S)
-    out = note_re.sub(lambda m: add_staff(m.group(0)), out)
+    out = note_re.sub(lambda m: add_note(m.group(0)), out)
 
     # 4) 踏板：按时间找到所在小节，在该小节开头插入 direction（精度到小节，够看）
     if pedals:
@@ -1448,8 +1557,8 @@ def transcribe(wav_path: pathlib.Path, title='未命名', engine='auto', separat
             time_sig = (4, 4)
     time_sig = (int(time_sig[0]), int(time_sig[1]))
 
-    abc = build_abc(notes, title=title, key_name=key_name, key_sig=key_sig, bpm=bpm,
-                    time_sig=time_sig, flat=key_flat)
+    abc, abc_map = build_abc(notes, title=title, key_name=key_name, key_sig=key_sig, bpm=bpm,
+                             time_sig=time_sig, flat=key_flat, trace=True, pedals=pedals)
 
     _pg("theory", "调性 %s · %d/%d" % (key_name, time_sig[0], time_sig[1]))
 
@@ -1477,6 +1586,7 @@ def transcribe(wav_path: pathlib.Path, title='未命名', engine='auto', separat
 
     return {
         "abc": abc,
+        "abcMap": abc_map,
         "jianpuSvg": jianpu_svg,
         "timeSig": {"beats": time_sig[0], "unit": time_sig[1]},
         "notes": [{k: n[k] for k in ("start", "dur", "midi", "vel", "trip", "tpos", "gr", "orn") if k in n} for n in notes],
@@ -1536,7 +1646,7 @@ def download_audio(url: str, outdir: pathlib.Path) -> pathlib.Path:
 def health():
     import importlib.util as _iu
     return {
-        "ok": True, "name": "pickscore", "version": "0.7.1",
+        "ok": True, "name": "pickscore", "version": "0.8.0",
         "engines": ["auto", "piano", "basic"],
         "modes": ["fast", "refine"],
         "separators": {
@@ -1610,6 +1720,102 @@ html,body {{ margin:0; padding:0; background:#fff; }}
 <script>window.addEventListener('load',function(){{ setTimeout(function(){{ window.print(); }}, 350); }});</script>
 </body></html>"""
         return HTMLResponse(html)
+    except HTTPException:
+        raise
+    except Exception as e:
+        traceback.print_exc()
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+class RebuildIn(BaseModel):
+    notes: list = []
+    bpm: float = 100
+    keyName: str = "C"
+    keyFifths: int = 0
+    timeSig: dict = {"beats": 4, "unit": 4}
+    title: str = "未命名"
+    pedals: list = []
+    musicxml: bool = False
+
+
+@app.post("/api/rebuild")
+async def api_rebuild(body: RebuildIn):
+    """在线改谱：前端把改过的 notes 发回来，重排 ABC 与简谱（可选 MusicXML）。
+
+    不碰音频、不进转录队列，改一个音也就几十毫秒。改错音之所以能立刻看到
+    结果，是因为谱面本来就是从 notes 现算的 —— 只要 notes 变了，排版跟着变。
+    """
+    try:
+        bpm = float(body.bpm or 100)
+        unit_s = 60.0 / bpm / 4.0          # 一个十六分格多少秒
+        notes = []
+        for n in body.notes[:20000]:
+            try:
+                mi = int(round(float(n["midi"])))
+            except Exception:
+                continue
+            if not (21 <= mi <= 108):
+                continue
+            if n.get("dur") is not None:
+                # 前端改谱回传的是「十六分格」单位
+                try:
+                    st = int(round(float(n["start"])))
+                    du = int(round(float(n["dur"])))
+                except Exception:
+                    continue
+            else:
+                # 只有秒的输入（外部调用 / 手写测试）按秒换算成格
+                try:
+                    s0 = float(n["start"])
+                    s1 = float(n.get("end", s0 + unit_s))
+                except Exception:
+                    continue
+                st = int(round(s0 / unit_s))
+                du = int(round((s1 - s0) / unit_s))
+            item = {"start": max(0, st), "dur": max(1, du), "midi": mi,
+                    "vel": int(n.get("vel", n.get("velocity", 80)) or 80)}
+            if n.get("orn"):
+                item["orn"] = n["orn"]
+            if n.get("gr"):
+                try:
+                    item["gr"] = [int(x) for x in n["gr"]][:4]
+                except Exception:
+                    pass
+            notes.append(item)
+        if not notes:
+            raise HTTPException(status_code=400, detail="没有可用音符")
+
+        ts = (int(body.timeSig.get("beats", 4)), int(body.timeSig.get("unit", 4)))
+        fifths = int(body.keyFifths or 0)
+        key_sig = dict((l, 1) for l in sig_letters(fifths))
+        title = (body.title or "未命名")[:60]
+
+        abc, abc_map = await run_in_threadpool(
+            lambda: build_abc(notes, title=title, key_name=body.keyName or "C",
+                              key_sig=key_sig, bpm=bpm, time_sig=ts,
+                              flat=fifths < 0, trace=True,
+                              pedals=body.pedals or []))
+        svg = None
+        try:
+            import jianpu as JI
+            svg = await run_in_threadpool(
+                lambda: JI.render_jianpu(notes, bpm=bpm, key_name=body.keyName or "C",
+                                         time_sig=ts, width=CFG["jianpu_width"],
+                                         title=title))
+        except Exception:
+            traceback.print_exc()
+        xml = None
+        if body.musicxml:
+            try:
+                tmp = pathlib.Path(tempfile.mkdtemp(dir=TMP)) / "edit"
+                xml = await run_in_threadpool(
+                    lambda: build_musicxml(notes, bpm, tmp, pedals=body.pedals or [],
+                                           fifths=fifths, time_sig=ts))
+            except Exception:
+                traceback.print_exc()
+        return {"ok": True, "abc": abc, "abcMap": abc_map, "jianpuSvg": svg, "musicxml": xml,
+                "notes": notes, "bpm": round(bpm),
+                "totalUnits": max(n["start"] + n["dur"] for n in notes)}
     except HTTPException:
         raise
     except Exception as e:
