@@ -46,6 +46,29 @@ def _tonic(key_name: str) -> int:
     return KEY_TONIC.get(k, 0)
 
 
+_FLAT_LETTER = ["C", "Db", "D", "Eb", "E", "F", "Gb", "G", "Ab", "A", "Bb", "B"]
+_SHARP_LETTER = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
+_FLAT_MAJOR = (1, 3, 5, 6, 8, 10)      # Db Eb F Gb Ab Bb
+
+
+def _key_letter(tonic: int, key_name: str) -> str:
+    """1=X 里那个字母：降号调写 Bb、升号调写 A#，别一律写成升号。
+
+    旧写法用 13 个名字的表去索引 12 个半音，F 往上整段差一个半音（Gm 会印成 1=A），
+    凡是调号带两个以上升降号的曲子，简谱左上角都是错的。
+    """
+    k = (key_name or "C").strip()
+    base = k[:-3] if k.endswith("min") else (k[:-1] if k.endswith("m") else k)
+    flat = None
+    if "#" in base:
+        flat = False
+    elif len(base) > 1 and base[1] == "b":
+        flat = True
+    if flat is None:
+        flat = (tonic % 12) in _FLAT_MAJOR       # 调用方已把调性换成关系大调
+    return (_FLAT_LETTER if flat else _SHARP_LETTER)[tonic % 12]
+
+
 def _deg(midi: int, tonic: int, base_oct=4):
     """MIDI → (数字, 变音记号, 八度层数)。1 落在 tonic + 12*base_oct。"""
     ref = tonic + 12 * base_oct
@@ -533,8 +556,7 @@ def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
     line_h = [t + g + bot + (62 if two_staff else 34) for (t, g, bot) in geo]
     total_h = header_h + sum(line_h) + 36
 
-    letters = "C C# D D# E E F F# G G# A A# B".split()
-    sig = f'1={letters[tonic % 12]}　{beats}/{unit}　速度 {int(round(bpm))}'
+    sig = f'1={_key_letter(tonic, key_name)}　{beats}/{unit}　速度 {int(round(bpm))}'
     cont_top = 48                          # 续页顶部留白
 
     # ---- 分页：按行高累加，装不下就换页 ----

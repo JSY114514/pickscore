@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-拾谱后端 v0.14.0
+拾谱后端 v0.14.1
 两条引擎，自动选路：
   piano  —— Transkun v2（半 CRF 事件级钢琴转录，MAESTRO v3 onset+offset F1 0.983）
   basic  —— basic-pitch（通用单声部 / 轻复音，兜底）
@@ -25,7 +25,7 @@ TMP = BASE_DIR / "tmp"
 TMP.mkdir(exist_ok=True)
 CACHE_DIR = BASE_DIR / "cache"          # 同一份音频 + 同一套参数，第二次直接秒出
 CACHE_DIR.mkdir(exist_ok=True)
-CACHE_VERSION = "0.14.0"           # 0.11.0：MusicXML 改为按格自建，旧缓存里的谱面时间轴是错的，必须重算
+CACHE_VERSION = "0.14.1"           # 0.11.0：MusicXML 改为按格自建，旧缓存里的谱面时间轴是错的，必须重算
 
 
 def _code_stamp() -> str:
@@ -49,9 +49,11 @@ def _code_stamp() -> str:
 CODE_STAMP = _code_stamp()
 
 
-def _cache_key(audio_sha1: str, engine: str, separate: str, mode: str) -> str:
+def _cache_key(audio_sha1: str, engine: str, separate: str, mode: str,
+               title: str = "") -> str:
     m = hashlib.sha1()
-    m.update(f"{audio_sha1}|{engine}|{separate}|{mode}|{CACHE_VERSION}|{CODE_STAMP}".encode("utf-8"))
+    m.update(f"{audio_sha1}|{engine}|{separate}|{mode}|{CACHE_VERSION}|{CODE_STAMP}|{title}"
+             .encode("utf-8"))
     return m.hexdigest()[:24]
 
 
@@ -87,7 +89,7 @@ SEG_HOP = CFG["seg_hop"]                # 每段前进步长，8→12 可省 1/3
 SEP_MODEL = CFG["sep_model"]            # 人声/伴奏分离，2-stem，CPU 可跑
 DEMUCS_MODEL = CFG["demucs_model"]      # 6-stem，能单独把钢琴轨拿出来的就是它
 
-app = FastAPI(title="拾谱 API", version="0.14.0")
+app = FastAPI(title="拾谱 API", version="0.14.1")
 
 # 网页版（豆包托管 / 本地 html）要能跨域调本机后端；后端只监听 127.0.0.1，不对外
 app.add_middleware(
@@ -219,7 +221,7 @@ def _cleanup_old_tmp(days=None):
 
 @app.on_event("startup")
 def _on_start():
-    _LOG.info("拾谱后端 0.14.0 启动，tmp=%s", TMP)
+    _LOG.info("拾谱后端 0.14.1 启动，tmp=%s", TMP)
     _cleanup_old_tmp()
 
 
@@ -459,6 +461,23 @@ def key_of(root, is_minor):
     return (MINOR_KEYS if is_minor else MAJOR_KEYS).get(int(root) % 12,
                                                       ('Cm' if is_minor else 'C',
                                                        -3 if is_minor else 0))
+
+
+NAME_FIFTHS = {}
+for _tbl in (MAJOR_KEYS, MINOR_KEYS):
+    for _v in _tbl.values():
+        NAME_FIFTHS[_v[0]] = int(_v[1])
+
+
+def fifths_of(key_name):
+    """调名 → 五度数。前端/第三方只给调名、没给 keyFifths 时兜底：
+    否则在线改谱会写出 <fifths>0</fifths>，谱面调号凭空消失、音符全靠临时记号。"""
+    k = (key_name or "C").strip()
+    if k in NAME_FIFTHS:
+        return NAME_FIFTHS[k]
+    if k.endswith("min"):
+        return NAME_FIFTHS.get(k[:-3] + "m", 0)
+    return 0
 
 
 MAJ_PROFILE = [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88]
@@ -1982,7 +2001,7 @@ def download_audio(url: str, outdir: pathlib.Path) -> pathlib.Path:
 def health():
     import importlib.util as _iu
     return {
-        "ok": True, "name": "pickscore", "version": "0.14.0",
+        "ok": True, "name": "pickscore", "version": "0.14.1",
         "engines": ["auto", "piano", "basic"],
         "modes": ["fast", "refine"],
         "separators": {
@@ -2067,7 +2086,7 @@ class RebuildIn(BaseModel):
     notes: list = []
     bpm: float = 100
     keyName: str = "C"
-    keyFifths: int = 0
+    keyFifths: int = None      # 不给就按 keyName 反查，别默认成 0（那是 C 大调）
     timeSig: dict = {"beats": 4, "unit": 4}
     title: str = "未命名"
     pedals: list = []
@@ -2131,7 +2150,8 @@ async def api_rebuild(body: RebuildIn):
             raise HTTPException(status_code=400, detail="没有可用音符")
 
         ts = (int(body.timeSig.get("beats", 4)), int(body.timeSig.get("unit", 4)))
-        fifths = int(body.keyFifths or 0)
+        fifths = (int(body.keyFifths) if body.keyFifths is not None
+                  else fifths_of(body.keyName))
         key_sig = dict((l, 1) for l in sig_letters(fifths))
         title = (body.title or "未命名")[:60]
 
@@ -2173,7 +2193,8 @@ async def api_rebuild(body: RebuildIn):
 
 @app.post("/api/transcribe")
 async def api_transcribe(file: UploadFile = File(...), engine: str = "auto",
-                         separate: str = "0", mode: str = "fast", job: str = ""):
+                         separate: str = "0", mode: str = "fast", job: str = "",
+                         title: str = ""):
     work = pathlib.Path(tempfile.mkdtemp(dir=TMP))
 
     def _p(stage, label, extra=None):
@@ -2200,7 +2221,10 @@ async def api_transcribe(file: UploadFile = File(...), engine: str = "auto",
             if got == 0:
                 raise HTTPException(status_code=400, detail="文件是空的")
 
-            key = _cache_key(h.hexdigest(), engine, separate, mode)
+            # 曲名优先用调用方给的（文件名常是拼音/哈希，谱头会很难看）
+            title = (title or "").strip()[:80] or \
+                pathlib.Path(file.filename or "未命名").stem[:80]
+            key = _cache_key(h.hexdigest(), engine, separate, mode, title)
             hit = cache_get(key)
             if hit is not None:
                 _p("done", "命中缓存，直接出谱")
@@ -2210,7 +2234,6 @@ async def api_transcribe(file: UploadFile = File(...), engine: str = "auto",
 
             _p("decode", "转成 44.1k 单声道 wav…")
             wav = await run_in_threadpool(to_wav, src, work / "in.wav")
-            title = pathlib.Path(file.filename or "未命名").stem[:80]
             result = await run_in_threadpool(
                 lambda: transcribe(wav, title=title, engine=engine, separate=separate,
                                    mode=mode, progress=_p))
