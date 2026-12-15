@@ -26,6 +26,7 @@ KEY_TONIC = {"C": 0, "C#": 1, "Db": 1, "D": 2, "D#": 3, "Eb": 3, "E": 4, "F": 5,
              "Bb": 10, "B": 11}
 
 DIGIT_W = 15.0
+DIGIT_UP = 15.0      # 20px 字号的上伸
 ACC_W = 7.5
 DASH_W = 21.0
 DOT_W = 8.0
@@ -339,22 +340,45 @@ def _esc(s):
     return str(s).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
-def _dyn_y(it0, yy):
-    """力度记号默认在首音正上方；若首音和弦里有变音记号/高八度点占位，就往上错一格。
-    以前固定 yy-32，遇到二音和弦的降号会正好压在 mf 上（差 2 px）。"""
-    busy = []
-    for i, _d in enumerate(it0.digits):
-        cy = yy - i * CHORD_GAP
-        if it0.accs[i]:
-            busy.append(cy - 6)
-        if it0.octs[i] > 0:
-            for k in range(min(it0.octs[i], 3)):
-                busy.append(cy - 17 - 7 * k)
-    for dy in (-32.0, -46.0, -60.0, -74.0):
-        y = yy + dy
-        if all(abs(y - b) > 14 for b in busy):
-            return y
-    return yy - 74.0
+def _up_extent(it):
+    """一个 item 在基线之上占多高（像素，正值向上）。力度记号靠这个躲开音符。
+    高八度点长在「最上面那个音」的头上，所以必须从和弦顶部再往上数。"""
+    n = max(0, len(it.digits) - 1)
+    up = DIGIT_UP + n * CHORD_GAP
+    octu = max(it.octs or [0])
+    if octu > 0:
+        up = max(up, n * CHORD_GAP + 25 + 7 * (min(octu, 3) - 1))
+    if getattr(it, "orn", None):
+        up = max(up, 31)
+    if getattr(it, "trip", 0):
+        up = max(up, 29)
+    return up
+
+
+def _dn_extent(it):
+    """一个 item 在基线之下占多深（下加点、下划线）。"""
+    dn = 5.0
+    if it.under:
+        dn = max(dn, 8 + it.under * 4.6 + 5)
+    octd = max([-o for o in (it.octs or [])] or [0])
+    if octd > 0:
+        dn = max(dn, 32 + 7 * (min(octd, 3) - 1))
+    return dn
+
+
+def _arc_y(it, yy):
+    """延音弧的高度：越过整个和弦的顶端（含高八度点），否则会横穿上面那个音。"""
+    n = max(0, len(it.digits) - 1)
+    octu = max(it.octs or [0])
+    return yy - n * CHORD_GAP - 22 - (7 * min(octu, 3) if octu > 0 else 0)
+
+
+def _dyn_extent(items, x0, x1):
+    """力度记号横向占 [x0, x1] 时，左右两侧的重叠范围要躲多高/多深。"""
+    near = [it for it in items if it.x + it.w >= x0 - 1 and it.x <= x1 + 1]
+    ups = [_up_extent(it) for it in near]
+    dns = [_dn_extent(it) for it in near]
+    return (max(ups) if ups else DIGIT_UP), (max(dns) if dns else 5.0)
 
 
 def _draw_item(it, y, ink, draw_under=True):
@@ -370,7 +394,7 @@ def _draw_item(it, y, ink, draw_under=True):
         octv = it.octs[i]
         if octv > 0:
             for k in range(min(octv, 3)):
-                p.append(f'<circle cx="{x+DIGIT_W/2:.1f}" cy="{cy-17-k*7:.1f}" r="1.7" fill="{ink}"/>')
+                p.append(f'<circle cx="{x+DIGIT_W/2:.1f}" cy="{cy-19-k*7:.1f}" r="1.7" fill="{ink}"/>')
         elif octv < 0:
             base = cy + 26 + (it.under * 4.8 if draw_under else 10)
             for k in range(min(-octv, 3)):
@@ -482,12 +506,12 @@ def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
     for a, b in lines:
         hR = max([stack(mR[i]) if i < len(mR) else 1 for i in range(a, b)] or [1])
         hL = max([stack(mL[i]) if i < len(mL) else 1 for i in range(a, b)] or [1])
-        top = (hR - 1) * CHORD_GAP + 40          # 上加点、延音弧、力度记号都要地方
+        top = max(56.0, (hR - 1) * CHORD_GAP + 42)   # 上加点、延音弧、力度记号、段落字母都要地方
         gap = max(52, 44 + (hL - 1) * CHORD_GAP) if two_staff else 0
         geo.append((top, gap, (hL - 1) * CHORD_GAP))
 
     header_h = 96 if title else 68
-    line_h = [t + g + bot + 30 for (t, g, bot) in geo]
+    line_h = [t + g + bot + (62 if two_staff else 34) for (t, g, bot) in geo]
     total_h = header_h + sum(line_h) + 36
 
     letters = "C C# D D# E E F F# G G# A A# B".split()
@@ -534,7 +558,7 @@ def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
 
             buf.append(f'<text x="{ml-34}" y="{((yr-30)+(yl+22))/2+4:.1f}" font-size="10.5" fill="{faint}" text-anchor="end">{a+1}</text>')
 
-            for ms, yy in ((mR, yr), (mL, yl)):
+            for ms, yy, side in ((mR, yr, "top"), (mL, yl, "bot")):
                 if not two_staff and ms is mL:
                     continue
                 carry = {}
@@ -547,10 +571,7 @@ def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
                     bar_start = mi * upb
                     _place_bar(items, bar_x, bar_w, bar_start, upb)
                     last_bar = mi == len(ms) - 1
-                    if mi in sec_start and (ms is mR or not two_staff):
-                        buf.append(f'<text x="{bar_x:.1f}" y="{yy-38:.1f}" font-size="13" '
-                                   f'font-weight="700" fill="{accent}" opacity=".9">'
-                                   f'{sec_letter.get(mi, "")}</text>')
+                    is_sec = mi in sec_start and (ms is mR or not two_staff)
 
                     # 三连音：组内三个音等距排开，上方标一个小 3
                     trips = {}
@@ -568,14 +589,28 @@ def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
                             it.x = x0 + step * k
                         trip_marks.append((x0, x1))
 
+                    # 力度记号：上声部往上让、下声部往下让，各自躲开自己这一行的
+                    # 上加点 / 下加点 / 和弦 / 装饰音 / 三连音（v0.11.1 修遮挡）
                     d_now = _dyn_of(items)
-                    if d_now and d_now != dyn_state:
-                        it0 = next((z for z in items if not z.rest), None)
-                        if it0 is not None:
-                            buf.append(f'<text x="{it0.x:.1f}" y="{_dyn_y(it0, yy):.1f}" font-size="14.5" '
-                                       f'font-style="italic" font-weight="600" fill="{accent}" '
-                                       f'opacity=".92">{d_now}</text>')
+                    dyn_y = None
+                    it0 = next((z for z in items if not z.rest), None)
+                    if d_now and d_now != dyn_state and it0 is not None:
+                        dw = max(11.0, 7.8 * len(d_now))
+                        ups, dns = _dyn_extent(items, it0.x, it0.x + dw)
+                        if side == "top":
+                            dyn_y = min(yy - 34.0, yy - ups - 9.0)
+                        else:
+                            dyn_y = max(yy + 34.0, yy + dns + 17.0)
+                        buf.append(f'<text x="{it0.x:.1f}" y="{dyn_y:.1f}" font-size="14.5" '
+                                   f'font-style="italic" font-weight="600" fill="{accent}" '
+                                   f'opacity=".92">{d_now}</text>')
                         dyn_state = d_now
+
+                    if is_sec:
+                        ly = (dyn_y - 15.0) if dyn_y is not None else (yy - 38.0)
+                        buf.append(f'<text x="{bar_x:.1f}" y="{ly:.1f}" font-size="13" '
+                                   f'font-weight="700" fill="{accent}" opacity=".9">'
+                                   f'{sec_letter.get(mi, "")}</text>')
 
                     # 跨小节延音：上一小节末尾 → 本小节首音
                     first = items[0]
@@ -584,7 +619,7 @@ def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
                             x1, y1 = carry[m]
                             a2 = first.midi.index(m)
                             x2 = first.x + DIGIT_W / 2
-                            y2 = yy - a2 * CHORD_GAP - 22
+                            y2 = _arc_y(first, yy)
                             buf.append(f'<path d="M{x1:.1f} {y1:.1f} C{x1+10:.1f} {y1-9:.1f}, '
                                        f'{x2-10:.1f} {y2-9:.1f}, {x2:.1f} {y2:.1f}" fill="none" '
                                        f'stroke="{accent}" stroke-width="1.2" opacity=".85"/>')
@@ -616,8 +651,8 @@ def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
                             a2 = cu.midi.index(m)
                             x1 = pv.x + DIGIT_W / 2
                             x2 = cu.x + DIGIT_W / 2
-                            y1 = yy - a1 * CHORD_GAP - 22
-                            y2 = yy - a2 * CHORD_GAP - 22
+                            y1 = _arc_y(pv, yy)
+                            y2 = _arc_y(cu, yy)
                             buf.append(f'<path d="M{x1:.1f} {y1:.1f} C{x1+7:.1f} {y1-8:.1f}, '
                                        f'{x2-7:.1f} {y2-8:.1f}, {x2:.1f} {y2:.1f}" fill="none" '
                                        f'stroke="{accent}" stroke-width="1.1" opacity=".8"/>')
@@ -628,7 +663,7 @@ def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
                         for m in last.tie_to:
                             if m in last.midi:
                                 a1 = last.midi.index(m)
-                                carry[m] = (last.x + DIGIT_W - 2, yy - a1 * CHORD_GAP - 22)
+                                carry[m] = (last.x + DIGIT_W - 2, _arc_y(last, yy))
 
                     # 小节线
                     bx = bar_x + bar_w
