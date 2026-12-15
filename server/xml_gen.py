@@ -60,9 +60,10 @@ def spell(midi, key_sig=None, flat=False):
     return step, alter, octave
 
 
-# 合法时值（ticks）：整、附点。注意这个 Verovio 构建是**按 <type>+<dot/> 算长度**的，
-# 不看 <duration>，也不认 <time-modification>（三连音会被当成普通八分）。
-# 所以这里只允许「能被 type 精确表达」的时值：6 的倍数（外加 3）。
+# 合法时值（ticks）：整、附点。这个 Verovio 构建**按 <type>+<dot/> 算长度**，
+# 不看 <duration>（2026-12 用 8 个时值的对照实验确认，<time-modification> 会被
+# 正确识别并按 3/2 缩放，见 _group_events 的说明）。所以这里只允许「能被 type
+# 精确表达」的时值：6 的倍数（外加 3）。
 _LEGAL = [96, 72, 48, 36, 24, 18, 12, 9, 6, 3]
 _COINS = _LEGAL
 
@@ -148,9 +149,13 @@ def _sec_to_units(sec, bpm, grid_times):
 def _group_events(notes, hands):
     """按手分轨，同一格上同时起的音并成和弦。
 
-    三连音不写成 <time-modification>：这个 Verovio 构建不认，会当成普通八分，
-    整首的时间轴就歪了。网格本来就是 1/1/2 的近似，直接按格写即可（听感由播放器
-    那边按 1/3 拍精确摆位，谱面是给人看的近似）。
+    三连音暂不写成 <time-modification>。Verovio 本身是认的（2026-12 实验：
+    三连八分写成 <type>eighth</type> + time-modification 3/2，timemap 的
+    qstamp 恰好等于小节长度，谱面也确实画出带 3 的连音括号），真正的限制在
+    我们这一侧：量化网格是 1/16 拍，一拍三分的三个音（0、1/3、2/3 拍）落不到
+    整数格上，硬写 time-modification 会让谱面时值和播放器位置对不上。要用上
+    三连音，得先把网格提到 1/12（TPQ 24 → 36），属于下一版的事。现在按最近的
+    十六分格写，听感由播放器按 trip/tpos 精确摆位。
     """
     ev = {1: {}, 2: {}}
     for i, n in enumerate(notes):

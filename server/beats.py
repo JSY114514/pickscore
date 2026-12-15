@@ -223,6 +223,14 @@ def track(wav_path, dur=None) -> dict | None:
         c["cover"] = min(1.0, c["beats"][-1] / max(dur, 1e-6)) if dur > 1 else 1.0
         c["score"] = c["errMs"] + 600.0 * (1.0 - c["cover"])     # 没覆盖到的尾巴也算偏差
     cands.sort(key=lambda c: c["score"])
+    # 两个候选是 2× 关系、分数又接近时，取拍点更密的那个：
+    # 粗拍点永远能「解释」细拍点的音符，反过来不行。librosa 在慢速 3/4 上
+    # 常把半小节当一拍（肖邦玛祖卡 94 vs 真值 189），光看平均偏差会误选它。
+    if len(cands) > 1:
+        a, b = cands[0], cands[1]
+        ratio = a["bpm"] / max(b["bpm"], 1e-6)
+        if (abs(ratio - 2.0) < 0.4 or abs(ratio - 0.5) < 0.12) and b["score"] <= a["score"] * 1.25:
+            cands[0], cands[1] = b, a
     best = cands[0]
     for c in cands:
         LOG.info("候选 %s：平均偏差 %.0f ms，覆盖 %.0f%%，%d 拍，%.1f BPM",
@@ -282,21 +290,24 @@ def _meter_from(downbeats, beats, oenv=None, sr=22050, hop=256):
     return n, 4
 
 
-def quantize(raw, info, subdiv=4):
-    """把秒级原始音符吸附到拍网格。
+def _quantize_once(raw, info, subdiv=4, force_meter=None):
+    """把秒级原始音符吸附到拍网格（单次，按 info 里给的拍点）。
 
-    返回 (notes, bpm, meter)。notes 的 start/dur 单位是十六分音符，
-    与前端、ABC、简谱渲染器的既有约定一致；第 0 格对齐到一个小节线，
-    因此曲首的不完整小节会自然变成前置休止，而不是整首错位。
+    返回 (notes, bpm, meter, tempos, grid)。notes 的 start/dur 单位是十六分音符，
+    与前端、ABC、简谱渲染器的既有约定一致；第 0 格对齐到 0 秒（见下面 grid 的
+    负时间裁剪），否则曲首弱起会让整首往后错几拍。
     """
     if not raw:
-        return [], float(info.get("bpm") or 110.0), (4, 4)
+        return [], float(info.get("bpm") or 110.0), (4, 4), [], []
 
     beats = list(info["beats"])
     downbeats = [d for d in info.get("downbeats", []) if d <= beats[-1] + 0.05]
     bpm = float(info.get("bpm") or 110.0)
-    bpm = max(40.0, min(220.0, bpm))
-    meter_n, meter_unit = _meter_from(downbeats, beats, oenv=info.get("oenv"))
+    bpm = max(20.0, min(300.0, bpm))
+    if force_meter:
+        meter_n, meter_unit = int(force_meter[0]), int(force_meter[1])
+    else:
+        meter_n, meter_unit = _meter_from(downbeats, beats, oenv=info.get("oenv"))
     bar_units = max(4, int(round(meter_n * subdiv * 4.0 / meter_unit)))
 
     # 拍长中位数，用于向前/向后补齐拍点序列
@@ -318,6 +329,15 @@ def quantize(raw, info, subdiv=4):
         tail.append(t)
         t += med
     grid = head + beats + tail
+    # 前置补齐只允许「少于一小节」：再多就是拍点跟踪把开头切坏了，宁可从头起算。
+    if grid and len(grid) > 1:
+        k = 0
+        while k < len(grid) - 1 and grid[k + 1] < -0.001:
+            k += 1
+        if k >= max(1, meter_n):
+            LOG.warning("曲首前置补了 %d 拍（超过一小节），从第一个真实拍点起算", k)
+            grid = grid[k:]
+            head_k = 0
     base = head_k                                # grid[base] 是 beats[0]
 
     # 1) 起音簇：0.45 个十六分为阈（用局部拍长，慢速段落不会被切碎）
@@ -366,9 +386,14 @@ def quantize(raw, info, subdiv=4):
         local[j] = float(np.median(pool))
 
     units = []
+    _res = []
     for j, f, v in beat_pos:
         d = local.get(j, phi)
         units.append(max(0, j * subdiv + int(round(v - d))))
+        span = grid[j + 1] - grid[j] if j + 1 < len(grid) else 0.0
+        if span > 0:
+            _res.append(abs(v - d - round(v - d)) * span / subdiv)   # 吸附残差（秒）
+    snap_err_ms = 1000.0 * float(np.mean(_res)) if _res else 9999.0
     for k in range(1, len(units)):
         if units[k] <= units[k - 1]:
             units[k] = units[k - 1] + 1
@@ -590,7 +615,50 @@ def quantize(raw, info, subdiv=4):
     # 分段线性插值就是精确的；只给逐小节 BPM 会有约 2% 的累计误差。
     return (notes, bpm, (meter_n, meter_unit),
             _tempo_curve(beats, bpm, meter_n, meter_unit, dbi),
-            [float(x) for x in grid])
+            [float(x) for x in grid], snap_err_ms)
+
+
+def quantize(raw, info, subdiv=4):
+    """按拍网格量化，并在「原拍长 / 拍长折半（速度×2）」之间选吸附更准的那个。
+
+    节拍跟踪在慢速 3/4、玛祖卡、散板前奏这类曲子上常把半小节当成一拍，
+    BPM 少一半：肖邦玛祖卡实测被记成 94 BPM（真值 189），十六分格从 80 ms
+    变成 160 ms，一半的音摆不准，谱面听着也慢一倍、跟播也追不上。
+    判据用「吸附残差」：把每个起音吸到最近十六分格的位移取平均（毫秒）。
+    残差腰斩（<55%）才换成折半的拍长，避免把正常的慢板也翻倍。
+    """
+    out = _quantize_once(raw, info, subdiv)
+    try:
+        beats = list(info.get("beats") or [])
+        if len(beats) < 8 or not out[4]:
+            return out
+        bpm0 = float(out[1])
+        err0 = float(out[5]) if len(out) > 5 else 9999.0
+        if bpm0 > 115.0 or err0 < 6.0:
+            return out
+        beats2 = []
+        for i in range(len(beats) - 1):
+            beats2.append(beats[i])
+            beats2.append(0.5 * (beats[i] + beats[i + 1]))
+        beats2.append(beats[-1])
+        info2 = dict(info)
+        info2["beats"] = beats2
+        info2["bpm"] = min(300.0, bpm0 * 2.0)
+        info2["oenv"] = None                # 包络是按旧拍点算的，别拿来投票
+        out2 = _quantize_once(raw, info2, subdiv, force_meter=out[2])
+        err2 = float(out2[5]) if len(out2) > 5 else 9999.0
+        if err2 < err0 * 0.55 and len(out2[0]) >= len(out[0]) * 0.9:
+            LOG.info("拍长折半：吸附残差 %.0f ms → %.0f ms，速度 %.0f → %.0f BPM",
+                     err0, err2, bpm0, out2[1])
+            return out2
+    except Exception:
+        traceback_log()
+    return out
+
+
+def traceback_log():
+    import traceback
+    LOG.warning("拍长校正失败，用原结果\n%s", traceback.format_exc())
 
 
 def _tempo_curve(beats, bpm, meter_n, meter_unit, dbi=0):

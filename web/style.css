@@ -428,6 +428,10 @@ input[type=text]::placeholder{color:var(--faint)}
 .note-edit button:hover{ background:rgba(120,180,240,.22); border-color:rgba(150,200,240,.5) }
 .note-edit button.ne-del{ color:#FFC9C9; border-color:rgba(230,140,140,.36) }
 .note-edit button.ne-del:hover{ background:rgba(220,90,90,.26) }
+.note-edit .ne-ts{ align-items:center; gap:4px; margin-top:2px;
+  padding-top:7px; border-top:1px solid rgba(150,190,225,.16) }
+.note-edit .ne-ts .ne-lb{ font-size:11px; color:#8FA6BC; flex:0 0 auto; padding-right:2px }
+.note-edit .ne-hint{ font-size:10.5px; line-height:1.45; color:#7E93A8; padding:1px 2px 0 }
 @media (max-width:560px){ .note-edit{ width:210px } }
 /* ---------- v0.9.0 识谱跟播 ---------- */
 .ps-follow rect{

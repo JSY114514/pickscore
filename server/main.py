@@ -25,7 +25,7 @@ TMP = BASE_DIR / "tmp"
 TMP.mkdir(exist_ok=True)
 CACHE_DIR = BASE_DIR / "cache"          # 同一份音频 + 同一套参数，第二次直接秒出
 CACHE_DIR.mkdir(exist_ok=True)
-CACHE_VERSION = "0.11.1"           # 0.11.0：MusicXML 改为按格自建，旧缓存里的谱面时间轴是错的，必须重算
+CACHE_VERSION = "0.12.1"           # 0.11.0：MusicXML 改为按格自建，旧缓存里的谱面时间轴是错的，必须重算
 
 
 def _cache_key(audio_sha1: str, engine: str, separate: str, mode: str) -> str:
@@ -66,7 +66,7 @@ SEG_HOP = CFG["seg_hop"]                # 每段前进步长，8→12 可省 1/3
 SEP_MODEL = CFG["sep_model"]            # 人声/伴奏分离，2-stem，CPU 可跑
 DEMUCS_MODEL = CFG["demucs_model"]      # 6-stem，能单独把钢琴轨拿出来的就是它
 
-app = FastAPI(title="拾谱 API", version="0.11.1")
+app = FastAPI(title="拾谱 API", version="0.12.1")
 
 # 网页版（豆包托管 / 本地 html）要能跨域调本机后端；后端只监听 127.0.0.1，不对外
 app.add_middleware(
@@ -1629,6 +1629,14 @@ def transcribe(wav_path: pathlib.Path, title='未命名', engine='auto', separat
     """
     t_all = time.time()
 
+    _tm = [time.time()]
+
+    def _t(tag):
+        """分段耗时（写日志，不发前端）。排查「某几首特别慢」时直接看这条。"""
+        now = time.time()
+        LOG.info("[T] %-12s %6.1fs  cum %6.1fs", tag, now - _tm[-1], now - _tm[0])
+        _tm.append(now)
+
     def _pg(stage, label, **extra):
         if progress:
             try:
@@ -1706,6 +1714,7 @@ def transcribe(wav_path: pathlib.Path, title='未命名', engine='auto', separat
         used = 'basic'
 
     _pg("transcribe", "识别结束", notes=len(raw), audioSec=round(dur, 1))
+    _t("transcribe")
 
     if not raw:
         raise RuntimeError("没识别出音符。换一段更清晰、更短的音频试试")
@@ -1722,6 +1731,7 @@ def transcribe(wav_path: pathlib.Path, title='未命名', engine='auto', separat
     raw = clean_raw(raw)
     if not raw:
         raise RuntimeError("没识别出音符")
+    _t("refine_onset")
 
     notes, tempo_map, bpm = [], [], 110.0
     tempos = []                        # 逐小节实际速度（rubato 曲线）
@@ -1772,6 +1782,7 @@ def transcribe(wav_path: pathlib.Path, title='未命名', engine='auto', separat
     except Exception:
         traceback.print_exc()
     _pg("quantize", "量化完成", notes=len(notes), bpm=round(bpm))
+    _t("beat+quantize")
     _pg("theory", "判调性与拍号…")
 
     root, is_minor = detect_key(notes)
@@ -1799,6 +1810,7 @@ def transcribe(wav_path: pathlib.Path, title='未命名', engine='auto', separat
                              time_sig=time_sig, flat=key_flat, trace=True, pedals=pedals)
 
     _pg("theory", "调性 %s · %d/%d" % (key_name, time_sig[0], time_sig[1]))
+    _t("abc")
 
     # 简谱（专业版）：SVG 直接给前端，也能单独导出去打印
     _pg("layout", "排版简谱与 MusicXML…")
@@ -1811,6 +1823,8 @@ def transcribe(wav_path: pathlib.Path, title='未命名', engine='auto', separat
     except Exception:
         traceback.print_exc()
 
+    _t("jianpu")
+
     musicxml = None
     try:
         musicxml = build_musicxml(notes, bpm, wav_path.with_suffix(""), pedals=pedals,
@@ -1822,6 +1836,7 @@ def transcribe(wav_path: pathlib.Path, title='未命名', engine='auto', separat
         musicxml = None
 
     _pg("layout", "排版完成")
+    _t("musicxml")
     label = {'piano': '钢琴专用 Transkun', 'basic': '通用 basic-pitch'}.get(used, used)
 
     return {
@@ -1888,7 +1903,7 @@ def download_audio(url: str, outdir: pathlib.Path) -> pathlib.Path:
 def health():
     import importlib.util as _iu
     return {
-        "ok": True, "name": "pickscore", "version": "0.11.1",
+        "ok": True, "name": "pickscore", "version": "0.12.1",
         "engines": ["auto", "piano", "basic"],
         "modes": ["fast", "refine"],
         "separators": {

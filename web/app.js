@@ -1197,7 +1197,15 @@ function ensureEditor(){
     '<div class="ne-row">' +
       '<button data-op="undo" title="退回上一步改谱">撤销</button>' +
       '<button data-op="close">关闭</button>' +
-    '</div>';
+    '</div>' +
+    '<div class="ne-row ne-ts">' +
+      '<span class="ne-lb">拍号</span>' +
+      '<button data-op="ts-2/4">2/4</button>' +
+      '<button data-op="ts-3/4">3/4</button>' +
+      '<button data-op="ts-4/4">4/4</button>' +
+      '<button data-op="ts-6/8">6/8</button>' +
+    '</div>' +
+    '<div class="ne-hint">拍号自动判断不准时手改，小节线与简谱分组立刻重排</div>';
   d.addEventListener('click', function(ev){
     var b = ev.target.closest ? ev.target.closest('button') : null;
     if (!b) return;
@@ -1242,6 +1250,18 @@ function doEdit(op){
   var d = document.getElementById('noteEdit');
   if (op === 'close'){ if (d) d.style.display = 'none'; return }
   if (!BACKEND_OK){ toastEdit('改谱要本地后端在跑（server\\启动.bat）'); return }
+  /* 拍号不属于「某个音」，不用选中音符：直接改 state 再重排。
+     自动判拍号在弱起、散板、复拍子上会错，留一个手改的出口比死磕算法划算。 */
+  if (op.indexOf('ts-') === 0){
+    var p = op.slice(3).split('/');
+    var beats = parseInt(p[0], 10) || 4, unit = parseInt(p[1], 10) || 4;
+    if (!state.timeSig || state.timeSig.beats !== beats || state.timeSig.unit !== unit){
+      state.timeSig = { beats: beats, unit: unit };
+      if (d) d.style.display = 'none';
+      rebuildScore('拍号改为 ' + beats + '/' + unit + '，重新排版…');
+    }
+    return;
+  }
   if (op === 'undo'){
     if (!editHist.length){ toastEdit('没有可以撤销的改动'); return }
     state.notes = JSON.parse(editHist.pop());
