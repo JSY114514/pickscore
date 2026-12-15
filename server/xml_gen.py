@@ -76,7 +76,7 @@ def _type_info(ticks):
     return _TH[best]
 
 
-_COINS = [96, 72, 48, 36, 32, 24, 18, 16, 12, 9, 8, 6, 4, 3, 2]
+_COINS = [96, 72, 48, 36, 24, 18, 12, 9, 8, 6, 3]
 
 
 def decompose(ticks):
@@ -89,7 +89,9 @@ def decompose(ticks):
     ticks = max(0, int(round(ticks)))
     if ticks <= 0:
         return []
-    ticks = max(3, (ticks // 3) * 3)          # 只往下取，绝不把时值撑大
+    # 8 / 16 / 32 这些三连音时值本身就是合法写法（配 <time-modification>），
+    # 以前一律先按 3 的倍数向下取整，会把三连八分（8）压成十六分（6），
+    # 一拍的 8+8+8 变成 6+6+6，小节就短了 6 tick。这里先认表里有的值。
     if ticks in _TH:
         return [ticks]
     INF = 10 ** 9
@@ -101,8 +103,20 @@ def decompose(ticks):
             if c <= t and dp[t - c] + 1 < dp[t]:
                 dp[t] = dp[t - c] + 1
                 back[t] = c
-    if dp[ticks] >= INF:                      # 理论上到不了这
-        return [ticks]
+    if dp[ticks] >= INF:                      # 拆不出来（只剩 1 tick 这种），向下取整兜底
+        ticks = max(3, (ticks // 3) * 3)
+        if ticks in _TH:
+            return [ticks]
+        dp = [INF] * (ticks + 1)
+        back = [0] * (ticks + 1)
+        dp[0] = 0
+        for t in range(2, ticks + 1):
+            for c in _COINS:
+                if c <= t and dp[t - c] + 1 < dp[t]:
+                    dp[t] = dp[t - c] + 1
+                    back[t] = c
+        if dp[ticks] >= INF:
+            return [ticks]
     out, t = [], ticks
     while t > 0:
         out.append(back[t])
@@ -149,33 +163,48 @@ def _sec_to_units(sec, bpm, grid_times):
 def _group_events(notes, hands):
     """按手分轨，同一格上同时起的音并成和弦。
 
-    三连音暂不写成 <time-modification>。Verovio 本身是认的（2026-12 实验：
-    三连八分写成 <type>eighth</type> + time-modification 3/2，timemap 的
-    qstamp 恰好等于小节长度，谱面也确实画出带 3 的连音括号），真正的限制在
-    我们这一侧：量化网格是 1/16 拍，一拍三分的三个音（0、1/3、2/3 拍）落不到
-    整数格上，硬写 time-modification 会让谱面时值和播放器位置对不上。要用上
-    三连音，得先把网格提到 1/12（TPQ 24 → 36），属于下一版的事。现在按最近的
-    十六分格写，听感由播放器按 trip/tpos 精确摆位。
+    三连音（v0.13.0）：量化网格是 1/16 拍，一拍三分的三个音不落在整数格上，
+    所以位置不从 start 反推，而用 beats.py 给的 tb（拍头）+ tpos（第几分）：
+    tick = tb×6 + tpos×8，时值固定 8（= 八分 + <time-modification>3/2）。
+    这样一拍 8+8+8 = 24 tick，与四分音符恰好相等，小节线不会往回缩。
     """
     ev = {1: {}, 2: {}}
+    TPT = TPQ // 3                   # 一拍三分里的一分 = 1/12 拍 = 8 tick
     for i, n in enumerate(notes):
         h = int(hands[i] or 1)
         st = float(n['start'])
         du = float(max(1, n['dur']))
-        key = int(round(st * _UNIT))
-        end = key + max(_UNIT, int(round(du * _UNIT)))
+        tp = n.get('trip')
+        tpos = int(n.get('tpos') or 0)
+        if tp and n.get('tb') is not None:
+            # 三连音：位置 = 拍头 + pos×8，时值固定 8 tick（八分 + time-modification 3/2）。
+            # 不能用「十六分格 × 6」算——一拍三分的三个音在 1/16 网格上不落整数格，
+            # 硬取整会变成 0/6/18，这一拍少掉 6 tick，全曲小节线就往回缩。
+            key = int(round(float(n['tb']) * _UNIT)) + tpos * TPT
+            end = key + TPT
+        else:
+            key = int(round(st * _UNIT))
+            end = key + max(_UNIT, int(round(du * _UNIT)))
         e = ev[h].get(key)
         if e is None:
             ev[h][key] = {'tick': key, 'end': end,
                           'midis': [int(n['midi'])],
                           'vel': [int(n.get('vel', 80))],
                           'orn': n.get('orn') or None,
+                          'trip': tp or 0, 'tpos': tpos if tp else -1,
                           'gr': [int(x) for x in (n.get('gr') or [])[:4]]}
         else:
             if int(n['midi']) not in e['midis']:
                 e['midis'].append(int(n['midi']))
             e['vel'].append(int(n.get('vel', 80)))
             e['end'] = max(e['end'], end)
+            # 三连音拍上常有一只手的长音和连音的第一个音同时响：先来的可能是
+            # 普通音，靠它决定事件就丢了 tuplet 括号，整拍塌成 6 tick 的十六分。
+            # 合并时以三连音信息为准。
+            if tp and not e.get('trip'):
+                e['trip'] = tp
+                e['tpos'] = tpos
+                e['end'] = end
             if n.get('orn') and not e['orn']:
                 e['orn'] = n['orn']
             for m in (n.get('gr') or [])[:4]:
@@ -184,9 +213,10 @@ def _group_events(notes, hands):
     for h in (1, 2):
         seq = [ev[h][k] for k in sorted(ev[h])]
         for i, e in enumerate(seq):
+            mn = TPT if e.get('trip') else _UNIT      # 三连音的最小单位是 1/3 拍
             if i + 1 < len(seq):                 # 单声部化：同轨不许叠
                 e['end'] = min(e['end'], seq[i + 1]['tick'])
-            e['end'] = max(e['tick'] + _UNIT, min(e['end'], e['tick'] + 96))
+            e['end'] = max(e['tick'] + mn, min(e['end'], e['tick'] + 96))
         ev[h] = seq
     return ev
 
@@ -421,9 +451,14 @@ def build_score_xml(notes, time_sig=(4, 4), fifths=0, bpm=148, pedals=None,
                         head.append('<slur type="start" number="%d"/>' % e['slur_s'])
                     if first and e.get('orn') in ORN_XML:
                         head.append('<ornaments><%s/></ornaments>' % ORN_XML[e['orn']])
+                    # 三连音括号：拍头画开始，第三分画收尾
+                    if first and e.get('trip') and int(e.get('tpos', -1)) == 0:
+                        head.append('<tuplet type="start" number="1" bracket="yes"/>')
                     tail = []                     # 只写在最后一块上
                     if it['last'] and e.get('slur_e'):
                         tail.append('<slur type="stop" number="%d"/>' % e['slur_e'])
+                    if it['last'] and e.get('trip') and int(e.get('tpos', -1)) == 2:
+                        tail.append('<tuplet type="stop" number="1"/>')
                     # 倚音：无时值，写在主音前面
                     if first and k == 0 and e.get('gr'):
                         for gm in e['gr']:

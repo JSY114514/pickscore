@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-拾谱后端 v0.12.1
+拾谱后端 v0.13.1
 两条引擎，自动选路：
   piano  —— Transkun v2（半 CRF 事件级钢琴转录，MAESTRO v3 onset+offset F1 0.983）
   basic  —— basic-pitch（通用单声部 / 轻复音，兜底）
@@ -25,12 +25,33 @@ TMP = BASE_DIR / "tmp"
 TMP.mkdir(exist_ok=True)
 CACHE_DIR = BASE_DIR / "cache"          # 同一份音频 + 同一套参数，第二次直接秒出
 CACHE_DIR.mkdir(exist_ok=True)
-CACHE_VERSION = "0.12.1"           # 0.11.0：MusicXML 改为按格自建，旧缓存里的谱面时间轴是错的，必须重算
+CACHE_VERSION = "0.13.1"           # 0.11.0：MusicXML 改为按格自建，旧缓存里的谱面时间轴是错的，必须重算
+
+
+def _code_stamp() -> str:
+    """渲染与量化相关源码的指纹，自动进缓存键。
+
+    以前只认 CACHE_VERSION 一个字串，改完 beats.py 忘了改版本号，就会拿旧缓存
+    回放旧结果（本轮踩过：三连音改完仍返回 0 组）。现在任何一处改动都会让
+    缓存失效，不用靠人记着升版本。
+    """
+    h = hashlib.sha1()
+    for name in ("beats.py", "xml_gen.py", "jianpu.py", "main.py"):
+        p = BASE_DIR / name
+        try:
+            st = p.stat()
+            h.update(("%s|%d|%d;" % (name, st.st_mtime_ns, st.st_size)).encode())
+        except OSError:
+            h.update(("%s|?;" % name).encode())
+    return h.hexdigest()[:8]
+
+
+CODE_STAMP = _code_stamp()
 
 
 def _cache_key(audio_sha1: str, engine: str, separate: str, mode: str) -> str:
     m = hashlib.sha1()
-    m.update(f"{audio_sha1}|{engine}|{separate}|{mode}|{CACHE_VERSION}".encode("utf-8"))
+    m.update(f"{audio_sha1}|{engine}|{separate}|{mode}|{CACHE_VERSION}|{CODE_STAMP}".encode("utf-8"))
     return m.hexdigest()[:24]
 
 
@@ -66,7 +87,7 @@ SEG_HOP = CFG["seg_hop"]                # 每段前进步长，8→12 可省 1/3
 SEP_MODEL = CFG["sep_model"]            # 人声/伴奏分离，2-stem，CPU 可跑
 DEMUCS_MODEL = CFG["demucs_model"]      # 6-stem，能单独把钢琴轨拿出来的就是它
 
-app = FastAPI(title="拾谱 API", version="0.12.1")
+app = FastAPI(title="拾谱 API", version="0.13.1")
 
 # 网页版（豆包托管 / 本地 html）要能跨域调本机后端；后端只监听 127.0.0.1，不对外
 app.add_middleware(
@@ -198,7 +219,7 @@ def _cleanup_old_tmp(days=None):
 
 @app.on_event("startup")
 def _on_start():
-    _LOG.info("拾谱后端 0.12.1 启动，tmp=%s", TMP)
+    _LOG.info("拾谱后端 0.13.1 启动，tmp=%s", TMP)
     _cleanup_old_tmp()
 
 
@@ -634,6 +655,8 @@ def build_abc(notes, title='未命名', key_name='C', key_sig=None, bpm=100,
                 index[st0] = len(grouped)
                 grouped.append({"start": st0, "dur": max(1, int(n["dur"])),
                                 "midis": [n["midi"]], "gr": gr, "orn": n.get("orn"),
+                                "trip": n.get("trip"), "tpos": n.get("tpos"),
+                                "tb": n.get("tb"),
                                 "idxs": [order[k]]})
             else:
                 g = grouped[index[st0]]
@@ -643,6 +666,8 @@ def build_abc(notes, title='未命名', key_name='C', key_sig=None, bpm=100,
                 g["idxs"].append(order[k])
                 if n.get("orn") and not g.get("orn"):
                     g["orn"] = n["orn"]
+                if n.get("trip") and not g.get("trip"):
+                    g["trip"], g["tpos"], g["tb"] = n.get("trip"), n.get("tpos"), n.get("tb")
                 for m in gr:
                     if m not in g["gr"]:
                         g["gr"].append(m)
@@ -706,7 +731,50 @@ def build_abc(notes, title='未命名', key_name='C', key_sig=None, bpm=100,
                 st["cursor"] += piece
                 st["last"] = ("gap", st["cursor"] - piece, st["cursor"], piece)
 
-        for g in grouped:
+        # 三连音：同一拍的三分音收成一组，写成 (3:2:2，三个音各按八分书写，
+        # 实际的 2/3 缩放交给 ABC —— 一拍正好落回 4 个十六分格，小节不会被撑长。
+        trip_at = {}
+        for _gi, _g in enumerate(grouped):
+            if _g.get("trip") and _g.get("tb") is not None:
+                trip_at.setdefault(int(_g["tb"]), {})[int(_g.get("tpos") or 0)] = _gi
+        trip_done = set()
+
+        gi = 0
+        while gi < len(grouped):
+            g = grouped[gi]
+            tb = int(g["tb"]) if g.get("tb") is not None else None
+            mem = trip_at.get(tb) if tb is not None else None
+            contig = (mem and set(mem) == {0, 1, 2}
+                      and sorted(mem.values()) == list(range(min(mem.values()),
+                                                             max(mem.values()) + 1)))
+            if contig and tb not in trip_done:
+                trip_done.add(tb)
+                s0 = tb
+                if s0 > st["cursor"]:
+                    flush_gap(s0)
+                    st["cursor"] = s0
+                close_bars(s0 // bar_len)
+                if out:
+                    out.append(" ")
+                out.append("(3:2:2")
+                for t in (0, 1, 2):
+                    gg = grouped[mem[t]]
+                    pref = (ped_prefix(s0 // bar_len) + dyn_prefix(s0 // bar_len)) if t == 0 else ""
+                    # 圆滑线照常开闭：三连音里的音也可能是乐句的头或尾，
+                    # 漏掉就会出现只有 ( 没有 ) 的半截弧，ABC 直接报错
+                    sl_o = "(" if any(x in slur_open for x in gg["idxs"]) else ""
+                    sl_c = ")" if any(x in slur_close for x in gg["idxs"]) else ""
+                    out.append(pref + sl_o + token_of(gg) + "2" + sl_c)
+                    if trace:
+                        trail.append({"v": voice, "b": s0 // bar_len,
+                                      "t": next_tok(s0 // bar_len),
+                                      "n": list(gg["idxs"]), "c": 0})
+                    else:
+                        next_tok(s0 // bar_len)
+                st["last"] = ("note", s0, s0 + 4, 4)
+                st["cursor"] = max(st["cursor"], s0 + 4)
+                gi = max(mem.values()) + 1
+                continue
             s0, en = g["start"], g["start"] + g["dur"]
             if s0 > st["cursor"]:
                 flush_gap(s0)
@@ -737,6 +805,7 @@ def build_abc(notes, title='未命名', key_name='C', key_sig=None, bpm=100,
                 st["cursor"] = max(st["cursor"], en)
                 s0 += piece
                 first = False
+            gi += 1
 
         # 两轨都必须收在同一个终点：空格补到全曲最后一小节的末尾
         flush_gap(total_bars * bar_len)
@@ -1216,11 +1285,17 @@ def legato_chains(notes, order, hands, bar_len, max_gap=6, max_step=5, max_len=8
             if chord:
                 i += 1
                 continue
+            # 三连音本身已经有一条连音符括号，再叠圆滑线会画成两层弧
+            if cur.get("trip"):
+                i += 1
+                continue
             chain = [seq[i]]
             j = i + 1
             while j < len(seq) and len(chain) < max_len:
                 a = chain[-1][1]
                 b = seq[j][1]
+                if b.get("trip"):
+                    break
                 if b["start"] <= a["start"]:
                     break
                 if b["start"] - a["start"] > max_gap:
@@ -1844,7 +1919,7 @@ def transcribe(wav_path: pathlib.Path, title='未命名', engine='auto', separat
         "abcMap": abc_map,
         "jianpuSvg": jianpu_svg,
         "timeSig": {"beats": time_sig[0], "unit": time_sig[1]},
-        "notes": [{k: n[k] for k in ("start", "dur", "midi", "vel", "trip", "tpos", "gr", "orn") if k in n} for n in notes],
+        "notes": [{k: n[k] for k in ("start", "dur", "midi", "vel", "trip", "tpos", "tb", "gr", "orn") if k in n} for n in notes],
         "tempos": tempos,
         "gridTimes": ([round(x - grid[0], 3) for x in grid] if grid else []),
         "gridSubdiv": 4,
@@ -1903,7 +1978,7 @@ def download_audio(url: str, outdir: pathlib.Path) -> pathlib.Path:
 def health():
     import importlib.util as _iu
     return {
-        "ok": True, "name": "pickscore", "version": "0.12.1",
+        "ok": True, "name": "pickscore", "version": "0.13.1",
         "engines": ["auto", "piano", "basic"],
         "modes": ["fast", "refine"],
         "separators": {
@@ -1952,7 +2027,7 @@ async def api_jianpu_print(body: PrintIn):
         ts = (int(body.timeSig.get("beats", 4)), int(body.timeSig.get("unit", 4)))
         # 190mm 版心 ÷ 1120px → 277mm 版心高 ≈ 1630px
         page_h = int(round(1630 * (1120.0 / width)))
-        notes = [{k: n[k] for k in ("start", "dur", "midi", "vel", "trip", "tpos") if k in n} for n in body.notes]
+        notes = [{k: n[k] for k in ("start", "dur", "midi", "vel", "trip", "tpos", "tb") if k in n} for n in body.notes]
         pages = await run_in_threadpool(
             lambda: JI.render_jianpu(notes, bpm=float(body.bpm), key_name=body.keyName,
                                      time_sig=ts, width=width, title=body.title[:60],

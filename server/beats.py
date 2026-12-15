@@ -19,6 +19,7 @@ import os
 import pathlib
 
 LOG = logging.getLogger("pickscore")
+_TRIPDBG = bool(os.environ.get("PS_TRIPDBG"))
 
 _MODEL = None
 _MODEL_ERR = None
@@ -403,6 +404,11 @@ def _quantize_once(raw, info, subdiv=4, force_meter=None):
     #      不扣的话三连音会被整体平移，判据永远不成立。
     beat_of = [j for j, f, v in beat_pos]
     pos = [j * subdiv + v for j, f, v in beat_pos]     # 连续位置（未取整）
+    if _TRIPDBG:
+        print("[trip] grid[:6] %s  notes %d" % ([round(x, 3) for x in grid[:6]], len(raw)))
+        for i in range(min(9, len(pos))):
+            print("   c%-2d t=%.3f j=%d f=%.3f pos=%.2f"
+                  % (i, clusters[i]["t"], beat_pos[i][0], beat_pos[i][1], pos[i]))
 
     # 先把几乎同时的起音并成一簇（低音与旋律同一瞬间常被分成两个事件）
     merged = []
@@ -411,38 +417,58 @@ def _quantize_once(raw, info, subdiv=4, force_meter=None):
             merged[-1].append(i)
         else:
             merged.append([i])
-    beat_cnt = {}
-    for grp in merged:
-        b = beat_of[grp[0]]
-        beat_cnt[b] = beat_cnt.get(b, 0) + 1
+    per_beat = {}
+    for gi, grp in enumerate(merged):
+        per_beat.setdefault(beat_of[grp[0]], []).append(gi)
 
     trip_of, trip_rank = {}, {}
+    trip_base = {}          # 簇号 → 这一拍的拍头（十六分格），写谱时要靠它定位
+    trip_band = {}          # 组号 → (低音高, 高音高)，只有这个音区里的音算三连音成员
     trip_id = 0
-    cands = []      # [(beat, [idx...])]
-    used = set()
+    cands = []      # [(beat, [簇号...])]
     spans = [grid[j + 1] - grid[j] for j in range(len(grid) - 1)]
     med_span = float(np.median(spans)) if spans else 0.0
-    for m in range(len(merged) - 2):
-        a, b_, c = merged[m], merged[m + 1], merged[m + 2]
-        bb = beat_of[a[0]]
-        if beat_cnt.get(bb, 0) != 3:      # 这一拍除了这三下还有别的，不判
-            continue
-        if a[0] in used or b_[0] in used or c[0] in used:
-            continue
-        if not (beat_of[b_[0]] == bb and beat_of[c[0]] in (bb, bb + 1)):
+    tmpl = (0.0, subdiv / 3.0, 2 * subdiv / 3.0)
+    for bb in sorted(per_beat):
+        gidx = per_beat[bb]
+        # 三连音那一拍通常是 3 簇；低音和旋律撞在同一瞬间会并簇，带和弦时是 4 簇，
+        # 所以放宽到 3–5 簇，再从里面挑最像 (0, 1/3, 2/3) 的三个（v0.13）。
+        if not (3 <= len(gidx) <= 5):
             continue
         # 拍点局部不可信（这一拍比全曲中位拍长差太多）时不做判断，
         # 否则「拍被切错」会被误当成三连音。
         if med_span > 0 and bb < len(spans) and abs(spans[bb] / med_span - 1) > 0.25:
             continue
-        vv = sorted(pos[x] - bb * subdiv for x in (a[0], b_[0], c[0]))
-        tmpl = (0.0, subdiv / 3.0, 2 * subdiv / 3.0)
-        err = sum(abs(vv[k] - tmpl[k]) for k in range(3))
-        even = abs((vv[1] - vv[0]) - (vv[2] - vv[1]))
-        if (all(abs(vv[k] - tmpl[k]) <= 0.45 for k in range(3))
-                and err <= 0.55 and even <= 0.3):
-            cands.append((bb, [a[0], b_[0], c[0]]))
-            used.update((a[0], b_[0], c[0]))
+        vv = sorted((pos[merged[g][0]] - bb * subdiv, g) for g in gidx)
+        if _TRIPDBG:
+            print("[trip] beat %d 簇位置 %s" % (bb, [round(v[0], 2) for v in vv]))
+        best = None
+        for a in range(len(vv) - 2):
+            for m1 in range(a + 1, len(vv) - 1):
+                for m2 in range(m1 + 1, len(vv)):
+                    t3 = (vv[a][0], vv[m1][0], vv[m2][0])
+                    gap1, gap2 = t3[1] - t3[0], t3[2] - t3[1]
+                    # 三等分：两段间隔都得接近 1/3 拍。这一条是防误判的主力 ——
+                    # 十六分跑动间隔是 1/4 拍，八分是 1/2 拍，都过不去。
+                    if (abs(gap1 - subdiv / 3.0) > 0.35
+                            or abs(gap2 - subdiv / 3.0) > 0.35):
+                        continue
+                    # 三个音必须落在同一拍里：跨拍的那一组（1/3、2/3、下一拍头）
+                    # 间隔也「等距」，不挡它就会把低音吃进三连音、整组错一格。
+                    if t3[0] < -0.4 or t3[2] > subdiv - 0.3:
+                        continue
+                    # 拍点跟踪常把整拍挪 1/4~1/3 拍，允许整组平移 d 再比残差
+                    # （0.35 拍以内算「拍点抖了」，再大就当不是三连音）
+                    d = float(np.median([t3[k] - tmpl[k] for k in range(3)]))
+                    if abs(d) > 1.4:
+                        continue
+                    err = sum(abs(t3[k] - tmpl[k] - d) for k in range(3))
+                    if err <= 0.45 and (best is None or err < best[0]):
+                        best = (err, [vv[a][1], vv[m1][1], vv[m2][1]])
+        if best:
+            # 组内按位置排序，pos 序号就是 1/3 拍的序号
+            order = [merged[g][0] for g in best[1]]
+            cands.append((bb, order))
 
     # 跑动闸门：真三连音是成段出现的，孤零零一拍凑出来的不算。
     # 只保留「附近 ±8 拍内还有别的候选」的组，再要求整曲至少 3 组。
@@ -459,9 +485,16 @@ def _quantize_once(raw, info, subdiv=4, force_meter=None):
     if len(cands) >= 3:
         for _b, order in cands:
             trip_id += 1
+            # 三连音归属的音区：拿三个簇里最高的那个音当参考，±12 半音以内才算
+            # 成员。拍头常同时响一个低音（伴奏），它和旋律撞成一簇，不设音区闸门
+            # 的话左手那记四分音符会被截成 8 tick，谱面上整拍塌掉。
+            refs = [max(r["midi"] for r in clusters[i]["notes"]) for i in order]
+            ref = float(np.median(refs))
+            trip_band[trip_id] = (ref - 12.0, ref + 12.0)
             for rank, i in enumerate(order):
                 trip_of[i] = trip_id
                 trip_rank[i] = rank
+                trip_base[i] = _b * subdiv      # 拍头（十六分格），三个音共用一个
 
     # 2.7) 装饰音：颤音 / 上波音 / 下波音 / 回音
     #      判据全部落在「真实的音高序列 + 真实的秒数」上，不信量化后的格子——
@@ -605,8 +638,24 @@ def _quantize_once(raw, info, subdiv=4, force_meter=None):
             if grace_pend:
                 note["gr"] = list(grace_pend)
             if k in trip_of:
-                note["trip"] = trip_of[k]
+                _tid = trip_of[k]
+                _lo, _hi = trip_band.get(_tid, (-999.0, 999.0))
+                if not (_lo <= r["midi"] <= _hi):
+                    notes.append(note)          # 伴奏低音：照原来的时值写，不进三连音
+                    continue
+                note["trip"] = _tid
                 note["tpos"] = trip_rank[k]
+                tb = trip_base.get(k, (u // 4) * subdiv)
+                note["tb"] = tb
+                # 三连音的音在 1/16 网格上没有整数格（一拍三分落在 8/9.33/10.67），
+                # 直接把 start 留在取整后的格子（9/11/12）会让 ABC 和简谱逐音错位、
+                # 时值也留着「到下一簇」的 9~11 格，压到下一拍上。这里统一改成
+                # 拍内序号 tb+tpos、时值 1 格：显示与播放按顺序排，写谱再用 tb/tpos
+                # 精确落 tick（MusicXML：tb×6 + tpos×8）。
+                note["start"] = tb + trip_rank[k]
+                # 最后一分吃掉到拍尾剩下的格子（第三音在 tb+2，拍尾是 tb+subdiv），
+                # 不然简谱会在三连音后面凭空多画一个十六分休止「0」。
+                note["dur"] = (subdiv - trip_rank[k]) if trip_rank[k] == 2 else 1
             notes.append(note)
         grace_pend = []
 

@@ -173,11 +173,14 @@ def _layout(notes, units_per_bar, tonic, rest=True):
                 it.accs.append(acc)
                 it.octs.append(octv)
                 it.midi.append(m)
+            it.trip = next((t for _m, _e, _v, t, _o in grp if t), 0)
             it.under, it.dot, it.dashes = _dur_symbol((it.end - it.start) / 4.0)
+            if it.trip:
+                # 三连音按八分写一条减时线：三个音各占 1/3 拍，画两条会显得像十六分
+                it.under = 1
             it.w = _item_w(it)
             it.tie_from = head.get((bar, st), set())
             it.tie_to = tail.get((bar, st), set())
-            it.trip = next((t for _m, _e, _v, t, _o in grp if t), 0)
             it.vel = int(sum(v for _m, _e, v, _t, _o in grp) / max(1, len(grp)))
             items.append(it)
             cursor = max(cursor, it.end)
@@ -440,6 +443,22 @@ def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
     if two_staff:
         hand = {}
         prev = 60
+        # 三连音先规整成「连着的三个十六分格」：量化给的是拍头 + 0/1/3 格，
+        # 中间空出来的那一格会被当成休止，谱面上就多出一个「0」夹在三个音里。
+        # 这里只改简谱自己用的副本，前端播放仍用原来的 trip/tpos。
+        fixed = []
+        for n in notes:
+            if n.get("trip") and n.get("tb") is not None:
+                m = dict(n)
+                tpos = int(n.get("tpos") or 0)
+                m["start"] = int(n["tb"]) + tpos
+                # 最后一分铺到拍尾（tpos=2 时 2 格），三个音正好填满一拍，
+                # 拍尾不会空出一格又被写成休止「0」。
+                m["dur"] = 2 if tpos == 2 else 1
+                fixed.append(m)
+            else:
+                fixed.append(n)
+        notes = fixed
         for n in sorted(notes, key=lambda z: (z["start"], z["midi"])):
             m = n["midi"]
             h = 1 if m >= 62 else (2 if m <= split else (1 if prev >= 62 else 2))
