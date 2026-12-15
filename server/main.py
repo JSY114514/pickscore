@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-拾谱后端 v0.2
+拾谱后端 v0.12.1
 两条引擎，自动选路：
   piano  —— Transkun v2（半 CRF 事件级钢琴转录，MAESTRO v3 onset+offset F1 0.983）
   basic  —— basic-pitch（通用单声部 / 轻复音，兜底）
@@ -198,7 +198,7 @@ def _cleanup_old_tmp(days=None):
 
 @app.on_event("startup")
 def _on_start():
-    _LOG.info("拾谱后端 0.4.0 启动，tmp=%s", TMP)
+    _LOG.info("拾谱后端 0.12.1 启动，tmp=%s", TMP)
     _cleanup_old_tmp()
 
 
