@@ -231,6 +231,9 @@ def _on_start():
         _PIANO["loading"] = True
         try:
             get_piano_model()
+            # 试过在这里加一次 16s dummy 推理来吃掉「首轮慢 53%」的开销，
+            # 实测无效：预热推理后首次真实转录 81.0s，反比不预热的 75.0s 更慢，
+            # 还把启动到 ready 从 40s 拖到 54s。已回滚，别再试这条路。
             _LOG.info("piano 模型预热完成")
         except Exception as e:
             _LOG.warning("piano 预热失败：%s", e)
@@ -2036,7 +2039,9 @@ def health():
             "vocals": _iu.find_spec("audio_separator") is not None,
             "piano": _iu.find_spec("demucs") is not None,
         },
-        "pianoReady": _PIANO["model"] is not None,
+        # ready 必须等预热推理也跑完：只加载权重就报 true 的话，
+        # 用户会在 dummy 推理还在跑的时候提交任务，两边抢 CPU 反而更慢。
+        "pianoReady": (_PIANO["model"] is not None and not _PIANO["loading"]),
         "pianoWarm": ("loading" if _PIANO["loading"]
                       else ("ready" if _PIANO["model"] is not None else "idle")),
         "beatTracker": (importlib.util.find_spec("beat_this") is not None),
