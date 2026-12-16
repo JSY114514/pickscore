@@ -2,6 +2,8 @@
 server/.venv/
 **/__pycache__/
 *.pyc
+tools/node_modules/
+tools/_*.png
 
 # 中间文件与产物
 server/tmp/

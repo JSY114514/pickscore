@@ -53,7 +53,7 @@ function PostJson($uri, $obj) {
 }
 
 # ---------- 2. 本地要管的文件 ----------
-$skipDirs = @('.venv', 'tmp', 'logs', 'models', 'bin', '_debug', '曲谱', '__pycache__', 'cache', '_ref', 'maestro')
+$skipDirs = @('.venv', 'tmp', 'logs', 'models', 'bin', '_debug', '曲谱', '__pycache__', 'cache', '_ref', 'maestro', 'node_modules')
 $local = @{}
 Get-ChildItem -LiteralPath $root -Recurse -File | ForEach-Object {
     $rel   = $_.FullName.Substring($root.Length).TrimStart('\') -replace '\\', '/'
