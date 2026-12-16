@@ -325,7 +325,20 @@ def get_piano_model():
             model.load_state_dict(ck.get("best_state_dict", ck.get("state_dict")), strict=False)
             model.eval()
             torch.set_grad_enabled(False)
-            torch.set_num_threads(max(2, min(6, (os.cpu_count() or 4) // 2)))
+            # 线程数：实测（4C8T i5-10210U，Transkun 2.0，60s 音频）
+            #   2 线程 64.7s / 4 线程 36.6s / 6 线程 31.6s / 8 线程≈等同 6 线程
+            # 取 6：超线程到第 7、8 个开始争抢 AVX2 端口，收益反降。
+            # 原实现用 cpu_count//2=4（只吃物理核），实测吃 6 快 13.6%。
+            # PS_THREADS 可覆盖，便于换机器或压测时调。
+            _nt_env = 0
+            try:
+                _nt_env = int(os.environ.get("PS_THREADS", "0") or 0)
+            except ValueError:
+                _nt_env = 0
+            _nt = _nt_env if _nt_env > 0 else min(6, max(2, os.cpu_count() or 4))
+            torch.set_num_threads(_nt)
+            LOG.info("Transkun 推理线程数 = %d（cpu_count=%s, PS_THREADS=%s）",
+                     _nt, os.cpu_count(), _nt_env or "未设")
             _PIANO["model"] = model
         return _PIANO["model"]
 
