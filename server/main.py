@@ -8,7 +8,7 @@
 
 启动：  .venv\\Scripts\\python.exe -m uvicorn main:app --port 8000
 """
-import sys, os, math, pathlib, subprocess, tempfile, shutil, time, threading, traceback, importlib.util
+import sys, os, pathlib, subprocess, tempfile, shutil, time, threading, traceback, importlib.util
 import contextlib, ipaddress, socket, re, hashlib, json
 from urllib.parse import urlparse
 
@@ -226,11 +226,16 @@ def _on_start():
     # 冷启动预热：piano 模型是懒加载的，第一次点「开始」要干等 15~20 s。
     # 这里起个后台线程先把权重读进内存，用户上传的时候已经就绪。
     def _warm():
+        # loading 标志给 /api/health 用：冷启动那 45~60 秒里，前端能区分
+        # 「正在加载」和「没在加载」，不会误以为模型坏了。
+        _PIANO["loading"] = True
         try:
             get_piano_model()
             _LOG.info("piano 模型预热完成")
         except Exception as e:
             _LOG.warning("piano 预热失败：%s", e)
+        finally:
+            _PIANO["loading"] = False
     threading.Thread(target=_warm, name="warmup", daemon=True).start()
 
 
@@ -1077,46 +1082,6 @@ def quantize_sections(raw, default_bpm=110):
                         "bpm": int(round(b))})
             t += 30.0
     return notes, tempo_map, bpm
-
-
-def quantize(raw, bpm):
-    unit = 60.0 / bpm / 4.0        # 一个十六分音符的秒数
-
-    # 1) 起点相近的音并成一个起音簇，和弦落在同一簇
-    clusters = []
-    for r in sorted(raw, key=lambda x: x["s"]):
-        if clusters and abs(r["s"] - clusters[-1]["t"]) < unit * 0.45:
-            clusters[-1]["notes"].append(r)
-        else:
-            clusters.append({"t": r["s"], "notes": [r]})
-
-    # 2) 相邻簇相对间隔累加，避免绝对时间逐个取整造成的漂移
-    for i, c in enumerate(clusters):
-        if i == 0:
-            c["u"] = int(round(c["t"] / unit))
-        else:
-            d = (c["t"] - clusters[i - 1]["t"]) / unit
-            c["u"] = clusters[i - 1]["u"] + max(1, int(round(d)))
-
-    # 3) 时值：按实际长度取整，但不超过下一个起音簇
-    notes = []
-    for i, c in enumerate(clusters):
-        nxt = clusters[i + 1]["u"] if i + 1 < len(clusters) else None
-        for r in c["notes"]:
-            dur = max(1, int(round((r["e"] - r["s"]) / unit)))
-            if nxt is not None:
-                dur = min(dur, max(1, nxt - c["u"]))
-            notes.append({"start": c["u"], "dur": dur, "midi": r["midi"],
-                          "vel": r.get("vel", 80)})
-
-    seen, dedup = set(), []
-    for n in notes:
-        k = (n["start"], n["midi"])
-        if k in seen:
-            continue
-        seen.add(k)
-        dedup.append(n)
-    return dedup
 
 
 def build_musicxml(notes, bpm, path_stem: pathlib.Path, pedals=None, two_staff=True, fifths=0,
@@ -2059,6 +2024,8 @@ def health():
             "piano": _iu.find_spec("demucs") is not None,
         },
         "pianoReady": _PIANO["model"] is not None,
+        "pianoWarm": ("loading" if _PIANO["loading"]
+                      else ("ready" if _PIANO["model"] is not None else "idle")),
         "beatTracker": (importlib.util.find_spec("beat_this") is not None),
         "quantizer": "beat" if CFG.get("use_beat_tracker", True) else "ioi",
         "jianpuPrint": True,

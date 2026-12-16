@@ -222,59 +222,8 @@ def estimate(wav_path, beats, units_per_beat=4, minim=1, flat=True, root_hint=No
     return out, info
 
 
-def to_musicxml(notes, chords):
-    """把和弦符号写进已经排好的 MusicXML 文本。
-
-    做法：MusicXML 里的音符按顺序出现，这里按「单位位置」重建一个累加时间轴，
-    数到和弦起点就把 <harmony> 插到那个音符前面。不改动其它任何节点。
-    """
-    import re
-
-    if not chords:
-        return notes
-    xml = notes
-    # 逐个 <measure> 统计已走过的时值（用 <duration>），找到每个 unit 的入口
-    unit_of = {}          # 单位槽位 → 第几个 <note> 之前插入
-    pos = 0
-    idx = 0
-    starts = sorted({(c["start"], i) for i, c in enumerate(chords)})
-    ci = 0
-    out_parts = []
-    last = 0
-    for m in re.finditer(r"<note\b.*?</note>", xml, flags=re.S):
-        block = m.group(0)
-        while ci < len(starts) and starts[ci][0] <= pos:
-            chord = chords[starts[ci][1]]
-            out_parts.append((m.start(), _harmony_xml(chord)))
-            ci += 1
-        d = re.search(r"<duration>(\d+)</duration>", block)
-        if d:
-            pos += int(d.group(1)) / 6.0        # TPQ 24：十六分 = 6 tick
-    if not out_parts:
-        return xml
-    buf = []
-    p = 0
-    for at, frag in out_parts:
-        buf.append(xml[p:at])
-        buf.append(frag)
-        p = at
-    buf.append(xml[p:])
-    return "".join(buf)
-
-
 _KIND = {"": "major", "m": "minor", "7": "dominant", "m7": "minor-seventh",
          "maj7": "major-seventh", "sus4": "suspended-fourth", "dim": "diminished",
          "m7b5": "half-diminished", "dim7": "diminished-seventh", "6": "major-sixth",
          "m6": "minor-sixth", "aug": "augmented"}
 
-
-def _harmony_xml(chord):
-    pc = int(chord["root"]) % 12
-    flat = "b" in chord["label"]
-    names = PC_NAMES_FLAT if flat else PC_NAMES_SHARP
-    nm = names[pc]
-    step, alter = nm[0], (1 if nm.endswith("#") else (-1 if nm.endswith("b") else 0))
-    kind = _KIND.get(chord["quality"], "major")
-    return ('<harmony><root><root-step>%s</root-step>%s</root>'
-            '<kind>%s</kind></harmony>'
-            % (step, ("<root-alter>%d</root-alter>" % alter) if alter else "", kind))
