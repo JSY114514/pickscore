@@ -185,6 +185,164 @@ def _meter_from_accent(beats, oenv, sr=22050, hop=256):
     return best[0], best[2]
 
 
+def _accent_vec(raw, beats, med):
+    """把原始音符落到拍序列上，返回「重音强度」向量。
+
+    重音 = 起音个数 + 1.2×低音（midi≤55）个数。低音加倍是因为钢琴谱里
+    左手低音基本都弹在小节线/强拍上，而右手旋律的起音分布很平均，单看
+    起音数经常把 3/4 和 4/4 判反。
+    """
+    n = len(beats)
+    v = np.zeros(n)
+    tol = 0.35 * max(med, 1e-3)
+    j = 0
+    for r in sorted(raw, key=lambda x: x["s"]):
+        s = r["s"]
+        while j + 1 < n and abs(beats[j + 1] - s) <= abs(beats[j] - s):
+            j += 1
+        if abs(beats[j] - s) > tol:
+            continue
+        v[j] += 1.0
+        if r["midi"] <= 55:
+            v[j] += 1.2
+    if v.std() < 1e-6:
+        return None
+    return (v - v.mean()) / v.std()
+
+
+def _period_scores(v):
+    """对 2/3/4/6 拍各求「最佳相位的强拍-弱拍对比」。"""
+    n = len(v)
+    out = {}
+    for P in (2, 3, 4, 6):
+        if n < P * 3:
+            out[P] = -9.0
+            continue
+        best = -9.0
+        for ph in range(P):
+            idx = np.arange(ph, n, P)
+            mask = np.ones(n, dtype=bool)
+            mask[idx] = False
+            c = float(v[idx].mean() - v[mask].mean()) if mask.any() else -9.0
+            if c > best:
+                best = c
+        out[P] = best
+    return out
+
+
+def _six_eight_score(v):
+    """6/8 必须是 3+3：一小节里第 1、第 4 拍都带重音，且都高于其余四拍。
+
+    只看周期 6 会被「两个 3/4 小节」骗到（6 是 3 的倍数，相位天然对齐），
+    所以 6 必须由这条独立判据把关，过不了就退回 3/4。
+    """
+    n = len(v)
+    if n < 18:
+        return -9.0
+    best = -9.0
+    for ph in range(6):
+        i1, i2 = np.arange(ph, n, 6), np.arange(ph + 3, n, 6)
+        if len(i1) < 3 or len(i2) < 3:
+            continue
+        oth = np.concatenate([np.arange(ph + o, n, 6) for o in (1, 2, 4, 5)])
+        if not len(oth):
+            continue
+        a, b, o = float(v[i1].mean()), float(v[i2].mean()), float(v[oth].mean())
+        if b < o:
+            continue
+        best = max(best, min(a - o, b - o))
+    return best
+
+
+def _bass_vec(raw, beats, med):
+    """只看低音（midi≤55）的重音向量，用来交叉验「低音落在第几拍」。"""
+    n = len(beats)
+    v = np.zeros(n)
+    tol = 0.35 * max(med, 1e-3)
+    j = 0
+    for r in sorted(raw, key=lambda x: x["s"]):
+        s = r["s"]
+        while j + 1 < n and abs(beats[j + 1] - s) <= abs(beats[j] - s):
+            j += 1
+        if abs(beats[j] - s) > tol or r["midi"] > 55:
+            continue
+        v[j] += 1.0
+    if v.std() < 1e-6:
+        return None
+    return (v - v.mean()) / v.std()
+
+
+def _meter_from_feats(raw, beats, med):
+    """用音符重音分布判拍号，返回 (n, unit) 或 None（判不出）。"""
+    v = _accent_vec(raw, beats, med)
+    if v is None:
+        return None
+    s = _period_scores(v)
+    s6 = _six_eight_score(v)
+    body = {2: s[2], 3: s[3], 4: s[4]}
+    best = max(body, key=lambda k: body[k])
+    if s[2] < -8 or s[3] < -8:
+        LOG.info("拍号特征：%d 拍不足，跳过（P4 %.2f）", len(v), s[4])
+        return None
+    LOG.info("拍号特征：%d 拍  P2 %.2f  P3 %.2f  P4 %.2f  P6(3+3) %.2f  首选 %d",
+             len(v), s[2], s[3], s[4], s6, best)
+    bv = _bass_vec(raw, beats, med)
+    bs = None
+    if bv is not None:
+        bs = _period_scores(bv)
+        LOG.info("低音特征：P2 %.2f  P3 %.2f  P4 %.2f  P6 %.2f",
+                 bs[2], bs[3], bs[4], bs[6])
+    # 4/4 前提：推翻它需要「足够强 + 赢得够多」，两条都满足才算数
+    # （巴赫 BWV66.6 P3 0.32 / P4 0.25、贝多芬 op.18-4 P2 0.24 / P4 0.20
+    #  这种「谁也没赢」的弱证据一律留在 4/4）
+    def _strong(k, need, margin):
+        return body[k] >= need and body[k] >= body[4] + margin
+
+    cand = None
+    if best == 3 and _strong(3, 0.35, 0.10):
+        cand = 3
+    elif best == 2 and _strong(2, 0.35, 0.12):
+        cand = 2
+
+    # 6/8 只在 3+3 成立、且明显强于 4 拍时接管
+    if s6 > -8.0 and s6 >= 0.30 and s6 >= max(body[2], body[3], body[4]) + 0.10:
+        if cand != 6 and (bs is None or bs[6] >= max(bs[2], bs[3], bs[4]) - 0.02):
+            LOG.info("拍号：3+3 成立且最强 → 6/8")
+            return 6, 8
+
+    if cand and bs is not None:
+        # 低音交叉验证：低音也指向同一个周期才算数；
+        # 除非起音证据压倒性（分数 ≥0.6 且领先 ≥0.3）
+        b_agree = bs[cand] >= max(bs[2], bs[3], bs[4]) - 0.02
+        overwhelming = body[cand] >= 0.60 and body[cand] >= body[4] + 0.30
+        if not b_agree and not overwhelming:
+            LOG.info("拍号：起音指向 %d 拍但低音不同意，保守取 4/4", cand)
+            return 4, 4
+        LOG.info("拍号：起音+低音一致指向 %d 拍", cand)
+        return cand, 4
+    return 4, 4
+
+
+def _fix_pulse(beats, bpm):
+    """拍点八度纠正：检测 BPM 高到不像四分音符时，插值把网格加密一倍。
+
+    beat_this 偶尔把八分音符当拍（克拉拉·舒曼波兰舞曲实测 220 BPM / 真值
+    120），这时整首的音符时值都只有一半、拍号也会被算成 6 拍。插中点把
+    「一拍」还原成四分音符，BPM 减半，后面的量化/拍号/时值全部回到正常刻度。
+    """
+    if not beats or bpm < 190.0 or len(beats) < 8:
+        return beats, bpm, False
+    out = []
+    for i in range(len(beats) - 1):
+        out.append(beats[i])
+        out.append(0.5 * (beats[i] + beats[i + 1]))
+    out.append(beats[-1])
+    diffs = sorted(out[i + 1] - out[i] for i in range(len(out) - 1))
+    med = diffs[len(diffs) // 2]
+    out.append(out[-1] + med)
+    return out, bpm / 2.0, True
+
+
 def track(wav_path, dur=None) -> dict | None:
     """返回 {"beats", "downbeats", "bpm", "source"} 或 None。
 
@@ -305,22 +463,44 @@ def _quantize_once(raw, info, subdiv=4, force_meter=None):
     downbeats = [d for d in info.get("downbeats", []) if d <= beats[-1] + 0.05]
     bpm = float(info.get("bpm") or 110.0)
     bpm = max(20.0, min(300.0, bpm))
+
+    # 拍号在「原始拍点」上判：加密后插入的中点没有起音，会把 P2 顶到最高，
+    # 一旦在这里用加密网格判就必然判成 2 拍（克拉拉波兰舞曲实测 P2 1.60）。
+    _dd0 = sorted(beats[i + 1] - beats[i] for i in range(len(beats) - 1))
+    _med0 = _dd0[len(_dd0) // 2] if _dd0 else 0.5
+    guess = None
+    if not force_meter and len(raw) >= 40:
+        guess = _meter_from_feats(raw, beats, _med0)
+
+    beats, bpm, _pulse = _fix_pulse(beats, bpm)
+
+    # 拍长中位数，用于向前/向后补齐拍点序列
+    _dd = sorted(beats[i + 1] - beats[i] for i in range(len(beats) - 1))
+    _med = _dd[len(_dd) // 2] if _dd else 0.5
+
     if force_meter:
         meter_n, meter_unit = int(force_meter[0]), int(force_meter[1])
+    elif guess:
+        meter_n, meter_unit = guess
     else:
         meter_n, meter_unit = _meter_from(downbeats, beats, oenv=info.get("oenv"))
     bar_units = max(4, int(round(meter_n * subdiv * 4.0 / meter_unit)))
+    if not force_meter:
+        LOG.info("拍号 %d/%d（网格 %d，脉冲%s）", meter_n, meter_unit, subdiv,
+                 "加密" if _pulse else "原速")
 
-    # 拍长中位数，用于向前/向后补齐拍点序列
-    diffs = sorted(beats[i + 1] - beats[i] for i in range(len(beats) - 1))
-    med = diffs[len(diffs) // 2] if diffs else 0.5
+    # 拍长中位数（上面已算过，这里沿用）
+    diffs = _dd
+    med = _med
 
     # 强拍相位：让「第一个真实强拍」落在小节线上（第 0 格 = 小节线）
     if downbeats:
         dbi = min(range(len(beats)), key=lambda k: abs(beats[k] - downbeats[0]))
+        if _pulse:
+            dbi -= dbi % 2                       # 加密后的偶数格才是真拍点
     else:
         dbi = 0
-    head_k = (-dbi) % meter_n                    # 向前补几拍相位才对得齐
+    head_k = (-dbi) % max(1, bar_units // subdiv)   # 向前补几拍相位才对得齐
     head = [beats[0] - med * (head_k - k) for k in range(head_k)] if head_k else []
 
     t_max = raw[-1]["e"] + 2.0
