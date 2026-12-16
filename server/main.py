@@ -11,6 +11,7 @@
 import sys, os, pathlib, subprocess, tempfile, shutil, time, threading, traceback, importlib.util
 import contextlib, ipaddress, socket, re, hashlib, json
 from urllib.parse import urlparse
+import urllib.request
 
 from fastapi import FastAPI, UploadFile, File, HTTPException
 from fastapi.responses import RedirectResponse, JSONResponse, HTMLResponse
@@ -1620,16 +1621,49 @@ def refine_onsets(raw, wav_path: pathlib.Path, win=0.06, hop=128):
     return out
 
 
+UVR_MANIFEST_URL = ("https://raw.githubusercontent.com/TRvlvr/application_data/"
+                    "main/filelists/download_checks.json")
+UVR_MIRROR = "https://ghfast.top/"
+
+
+def _ensure_uvr_manifest(models: pathlib.Path) -> None:
+    """audio-separator 的 load_model() 每次都要先取一份模型清单 json，
+    而它在 raw.githubusercontent.com 上——国内经常直接握手超时 300 秒，
+    表现出来就是「点了分离，进程卡住十几分钟然后没了」。
+    清单文件只要存在，库就跳过网络请求，所以这里负责把清单补齐。
+    顺序：已有 → 镜像 → 直连；两次都失败就抛清楚的中文错误，不干等 5 分钟。"""
+    manifest = models / "download_checks.json"
+    if manifest.is_file() and manifest.stat().st_size > 1024:
+        return
+    for url in (UVR_MIRROR + UVR_MANIFEST_URL, UVR_MANIFEST_URL):
+        try:
+            with urllib.request.urlopen(url, timeout=20) as r:
+                data = r.read()
+            json.loads(data.decode("utf-8"))          # 先确认是完整 json 再落盘
+            manifest.write_bytes(data)
+            LOG.info("已补齐 UVR 模型清单 %d 字节（来源 %s）", len(data), url.split("/")[2])
+            return
+        except Exception as e:
+            LOG.warning("UVR 清单获取失败 %s: %s", url.split("/")[2], e)
+    raise RuntimeError("拿不到 UVR 模型清单（download_checks.json），"
+                       "人声分离无法启动；请检查网络或手动把清单放到 "
+                       f"{manifest}")
+
+
 def separate_instrumental(wav_path: pathlib.Path, outdir: pathlib.Path) -> pathlib.Path:
     """把人声分出去，只留伴奏给钢琴模型。唱得再准的音高对抄谱都是噪声。
 
-    用 audio-separator 的 UVR-MDX-NET Inst HQ 3（ONNX，CPU 可跑，约 60 MB）。
-    第一次调用会从 GitHub 下模型，之后走本地缓存。
+    用 audio-separator 的 UVR-MDX-NET Inst HQ 3（ONNX，CPU 可跑，63.7 MB）。
+    模型与清单都落在 server\\models\\uvr（持久目录），首次之后不再联网。
     """
     from audio_separator.separator import Separator
 
-    models = outdir / "models"
+    # 模型目录必须是持久的。原来写的是 outdir/"models"，而 outdir 是每任务一个
+    # 临时目录（tmp\<job>），任务结束连同模型一起被清掉，导致每次分离都要从
+    # GitHub 重新下 63.7 MB（实测 80 KB/s，约 14 分钟），用户看到的就是「卡住」。
+    models = BASE_DIR / "models" / "uvr"
     models.mkdir(parents=True, exist_ok=True)
+    _ensure_uvr_manifest(models)
     sep = Separator(model_file_dir=str(models), output_dir=str(outdir),
                     output_single_stem="Instrumental", sample_rate=44100)
     sep.load_model(model_filename=SEP_MODEL)
