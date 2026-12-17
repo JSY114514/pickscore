@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-拾谱后端 v0.20.0
+拾谱后端 v0.20.1
 两条引擎，自动选路：
   piano  —— Transkun v2（半 CRF 事件级钢琴转录，MAESTRO v3 onset+offset F1 0.983）
   basic  —— basic-pitch（通用单声部 / 轻复音，兜底）
@@ -26,7 +26,7 @@ TMP = BASE_DIR / "tmp"
 TMP.mkdir(exist_ok=True)
 CACHE_DIR = BASE_DIR / "cache"          # 同一份音频 + 同一套参数，第二次直接秒出
 CACHE_DIR.mkdir(exist_ok=True)
-CACHE_VERSION = "0.20.0"           # 0.11.0：MusicXML 改为按格自建，旧缓存里的谱面时间轴是错的，必须重算
+CACHE_VERSION = "0.20.1"           # 0.11.0：MusicXML 改为按格自建，旧缓存里的谱面时间轴是错的，必须重算
 
 
 def _code_stamp() -> str:
@@ -37,7 +37,8 @@ def _code_stamp() -> str:
     缓存失效，不用靠人记着升版本。
     """
     h = hashlib.sha1()
-    for name in ("beats.py", "xml_gen.py", "jianpu.py", "main.py"):
+    # chords.py 决定和弦、config.py 决定简谱宽度等排版参数，改了同样要重算
+    for name in ("beats.py", "xml_gen.py", "jianpu.py", "chords.py", "config.py", "main.py"):
         p = BASE_DIR / name
         try:
             st = p.stat()
@@ -90,7 +91,7 @@ SEG_HOP = CFG["seg_hop"]                # 每段前进步长，8→12 可省 1/3
 SEP_MODEL = CFG["sep_model"]            # 人声/伴奏分离，2-stem，CPU 可跑
 DEMUCS_MODEL = CFG["demucs_model"]      # 6-stem，能单独把钢琴轨拿出来的就是它
 
-app = FastAPI(title="拾谱 API", version="0.20.0")
+app = FastAPI(title="拾谱 API", version="0.20.1")
 
 # 网页版（豆包托管 / 本地 html）要能跨域调本机后端；后端只监听 127.0.0.1，不对外
 app.add_middleware(
@@ -222,7 +223,7 @@ def _cleanup_old_tmp(days=None):
 
 @app.on_event("startup")
 def _on_start():
-    _LOG.info("拾谱后端 0.20.0 启动，tmp=%s", TMP)
+    _LOG.info("拾谱后端 0.20.1 启动，tmp=%s", TMP)
     _cleanup_old_tmp()
     # 冷启动预热：piano 模型是懒加载的，第一次点「开始」要干等 15~20 s。
     # 这里起个后台线程先把权重读进内存，用户上传的时候已经就绪。
@@ -2034,12 +2035,20 @@ def transcribe(wav_path: pathlib.Path, title='未命名', engine='auto', separat
                  (chord_info or {}).get("tuning"), (chord_info or {}).get("meanConf"))
         _t("chords")
 
+    # 乐句级速度记号：ABC / 简谱 / MusicXML / 返回体四处都要用同一份。
+    # 以前每处各调一次 tempo_marks（长曲几千小节就白算四遍），这里算一次复用。
+    # bpm 缺失时一律当成「没有速度基准」返回空表，不让它把转录打成 500。
+    try:
+        tempo_marks = BEAT.tempo_marks(tempos, bpm) if (tempos and bpm) else []
+    except Exception:
+        traceback.print_exc()
+        tempo_marks = []
+    tm_dict = {m["bar"]: m["kind"] for m in tempo_marks}
+
     abc, abc_map = build_abc(notes, title=title, key_name=key_name, key_sig=key_sig, bpm=bpm,
                              time_sig=time_sig, flat=key_flat, trace=True, pedals=pedals,
                              chords=chords, sub=grid_sub,
-                             tempo_marks={m["bar"]: m["kind"]
-                                          for m in (BEAT.tempo_marks(tempos, bpm)
-                                                    if tempos else [])})
+                             tempo_marks=tm_dict)
 
     _pg("theory", "调性 %s · %d/%d" % (key_name, time_sig[0], time_sig[1]))
     _t("abc")
@@ -2052,8 +2061,7 @@ def transcribe(wav_path: pathlib.Path, title='未命名', engine='auto', separat
         jianpu_svg = JI.render_jianpu(notes, bpm=bpm, key_name=key_name,
                                      time_sig=time_sig, width=CFG["jianpu_width"],
                                      title=title, sub=grid_sub, chords=chords,
-                                     tempo_marks={m["bar"]: m["kind"] for m in
-                                                  (BEAT.tempo_marks(tempos, bpm) if tempos else [])})
+                                     tempo_marks=tm_dict)
     except Exception:
         traceback.print_exc()
 
@@ -2065,9 +2073,7 @@ def transcribe(wav_path: pathlib.Path, title='未命名', engine='auto', separat
                                   fifths=fifths, time_sig=time_sig,
                                   grid_times=([x - grid[0] for x in grid] if grid else None),
                                   title=title, flat=key_flat, chords=chords, sub=grid_sub,
-                                  tempo_marks={m["bar"]: m["kind"]
-                                               for m in (BEAT.tempo_marks(tempos, bpm)
-                                                         if tempos else [])})
+                                  tempo_marks=tm_dict)
     except Exception:
         traceback.print_exc()
         musicxml = None
@@ -2085,7 +2091,7 @@ def transcribe(wav_path: pathlib.Path, title='未命名', engine='auto', separat
         "tempos": tempos,
         # 乐句级的 rit. / accel. 段落（连续 ≥3 小节单向、总幅度 ≥6%），
         # 谱面靠它在对应小节上方标字，而不是把整条速度曲线画成一堆小数点
-        "tempoMarks": (BEAT.tempo_marks(tempos, bpm) if tempos else []),
+        "tempoMarks": tempo_marks,
         "gridTimes": ([round(x - grid[0], 3) for x in grid] if grid else []),
         # 网格是相对「第一拍」给的（谱面从第一拍开始，前置的静音不要），
         # 所以得把第一拍的绝对秒数单独交代出去 —— 试听要对齐原音轨、
@@ -2149,7 +2155,7 @@ def download_audio(url: str, outdir: pathlib.Path) -> pathlib.Path:
 def health():
     import importlib.util as _iu
     return {
-        "ok": True, "name": "pickscore", "version": "0.20.0",
+        "ok": True, "name": "pickscore", "version": "0.20.1",
         "engines": ["auto", "piano", "basic"],
         "modes": ["fast", "refine"],
         "separators": {
