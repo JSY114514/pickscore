@@ -332,8 +332,13 @@ def _place_bar(items, bar_x, bar_w, bar_start, upb, beat=4, beat_gap=0.62):
             for it in items:
                 it.x -= over
             if items[0].x < bar_x + 2:
+                # 整体平移到左边界，保持相对间距。
+                # 以前这里写 it.x = max(bar_x + 2, it.x) —— 越界的项全被压到
+                # 同一个 x，整小节叠成一坨（实测用户那份有 3 处 3 和 0 完全重合）。
+                # 宁可右边轻微越过小节线，也不能让字叠在一起。
+                shift = bar_x + 2 - items[0].x
                 for it in items:
-                    it.x = max(bar_x + 2, it.x)
+                    it.x += shift
     return items
 
 
@@ -433,22 +438,21 @@ def _dn_extent(it):
     return dn
 
 
-def _arc_y(it, yy):
-    """延音弧的高度：越过整个和弦的顶端（含高八度点），否则会横穿上面那个音。"""
-    n = max(0, len(it.digits) - 1)
-    octu = max(it.octs or [0])
-    return yy - n * CHORD_GAP - 22 - (7 * min(octu, 3) if octu > 0 else 0)
-
-
 def _arc_y_at(it, yy, idx):
     """和弦里第 idx 个音自己的弧高。
 
     以前跨小节延音一律用 _arc_y（整个和弦的顶端），和弦有四五个音时弧从最高音
-    头上起飞，落到下一个音的头顶，看着就像一条谁也不挨着的斜线穿过去。"""
+    头上起飞，落到下一个音的头顶，看着就像一条谁也不挨着的斜线穿过去。
+
+    只按自己算又走到另一个极端：和弦低音的弧画在自己上方 22px，正好横穿同一列
+    更高的那个音（碰撞检测实测 178 条弧穿过数字）。所以两者取更靠上的那个 ——
+    弧要横着走，就必须越过高它整列，否则一定压字。"""
     idx = max(0, min(idx, len(it.digits) - 1))
     cy = yy - idx * CHORD_GAP
     o = it.octs[idx] if idx < len(it.octs) else 0
-    return cy - 22 - (7 * min(o, 3) if o > 0 else 0)
+    y = cy - 22 - (7 * min(o, 3) if o > 0 else 0)
+    top_y = yy - max(0, len(it.digits) - 1) * CHORD_GAP - 22
+    return min(y, top_y)
 
 
 def _dyn_extent(items, x0, x1):
@@ -663,16 +667,26 @@ def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
         l_items = [it for i in range(a, b) if i < len(mL) for it in mL[i]]
         r_up, r_dn = _line_ext(r_items)
         l_up, l_dn = _line_ext(l_items)
-        # 行顶：右手最高的东西之上留 14px
-        top = max(48.0, r_up + 14) + ch_pad + tm_pad
-        # 右手基线 → 左手基线：以前固定 52px，只按左手和弦高度撑，完全没算右手
-        # 下加点。右手 -1 层 + 3 条减时线时深到 58px，再往上叠左手和弦（26px）
-        # 必然糊在一起。改成「右手最深 + 左手最高 + 16px」，按实际谱面撑。
-        gap = (r_dn + l_up + 16) if two_staff else 0
-        geo.append((top, gap, l_dn))
+        # 左手这一行有没有真实音符才算数：_layout 会给空拍补 0（休止），
+        # 只按 len(l_items) 判断的话，整首都在右手区也会撑出一行空白 + 一个空括号。
+        # 右手同理 —— 分声部把 59~61 的中间音按「跟着前一个音」归手，整首落在
+        # 左手区时右手会整行为空，那时也要折叠成单行，别留半截空括号。
+        has_r = any(not it.rest for it in r_items)
+        has_l = any(not it.rest for it in l_items)
+        if has_r:
+            # 行顶：右手最高的东西之上留 14px
+            top = max(48.0, r_up + 14) + ch_pad + tm_pad
+            # 右手基线 → 左手基线：以前固定 52px，只按左手和弦高度撑，完全没算右手
+            # 下加点。右手 -1 层 + 3 条减时线时深到 58px，再往上叠左手和弦（26px）
+            # 必然糊在一起。改成「右手最深 + 左手最高 + 16px」，按实际谱面撑。
+            gap = (r_dn + l_up + 16) if (two_staff and has_l) else 0
+        else:
+            top = max(48.0, l_up + 14) + ch_pad + tm_pad
+            gap = 0
+        geo.append((top, gap, (l_dn if has_l else 0.0), r_up, has_r, has_l))
 
     header_h = 96 if title else 68
-    line_h = [t + g + b + (34 if two_staff else 24) for (t, g, b) in geo]
+    line_h = [t + g + b + (34 if g > 0 else 24) for (t, g, b, _ru, _hr, _hl) in geo]
     total_h = header_h + sum(line_h) + 36
 
     sig = f'1={_key_letter(tonic, key_name)}　{beats}/{unit}　速度 {int(round(bpm))}'
@@ -704,23 +718,35 @@ def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
             buf.append(f'<text x="{ml}" y="24" font-size="12.5" fill="{faint}">{_esc(title or "")}（续）</text>')
         for li in idxs:
             a, b = lines[li]
-            top, gap, bot = geo[li]
+            # 声部有无要按「这一行」取：以前直接用 geo 循环遗留的 has_r/has_l，
+            # 那是最后一行的值，把整份谱所有行都按最后一行处理了。
+            top, gap, bot, r_up, has_r, has_l = geo[li]
             yr = y + top
             yl = yr + gap
-            if two_staff:
-                y0, y1 = yr - 30, yl + 26
+            if two_staff and gap > 0:
+                # 谱表大括号要包住这一行所有实际内容。以前写死 yr-30 / yl+26，
+                # 右手叠三个下加点时最低到 yl+58，括号短了一截、点露在括号外面。
+                # 左手整行没音（单声部曲子）时也不画，否则括号指着一行空白。
+                y0, y1 = yr - r_up - 6, yl + bot + 10
                 mid = (y0 + y1) / 2
                 k = min(26, (y1 - y0) / 4)
                 buf.append(
-                    f'<path d="M{ml-9} {y0} C{ml-21} {y0+k*0.6}, {ml-23} {mid-k*0.5}, {ml-12} {mid} '
-                    f'C{ml-23} {mid+k*0.5}, {ml-21} {y1-k*0.6}, {ml-9} {y1}" '
+                    f'<path d="M{ml-9} {y0:.1f} C{ml-21} {y0+k*0.6:.1f}, {ml-23} {mid-k*0.5:.1f}, {ml-12} {mid:.1f} '
+                    f'C{ml-23} {mid+k*0.5:.1f}, {ml-21} {y1-k*0.6:.1f}, {ml-9} {y1:.1f}" '
                     f'fill="none" stroke="{ink}" stroke-width="1.6"/>')
 
             buf.append(f'<text x="{ml-34}" y="{((yr-30)+(yl+22))/2+4:.1f}" font-size="10.5" fill="{faint}" text-anchor="end">{a+1}</text>')
 
-            for ms, yy, side in ((mR, yr, "top"), (mL, yl, "bot")):
-                if not two_staff and ms is mL:
-                    continue
+            # 一行里只排真正有音的那一侧。以前无条件遍历 mR / mL：左手整行只有
+            # 补出来的休止符时 gap=0，那些 0 会叠在右手数字上（实测 3 处 3 和 0
+            # 完全同坐标）；右手整行为空时又反过来，小节号 / 力度全落在一个不
+            # 存在的"上声部"上，一个字都不画。
+            rows = []
+            if has_r:
+                rows.append((mR, yr, "top"))
+            if has_l:
+                rows.append((mL, yl, "top" if not has_r else "bot"))
+            for ms, yy, side in rows:
                 carry = {}
                 dyn_state = ""
                 for mi in range(a, min(b, len(ms))):
@@ -731,7 +757,7 @@ def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
                     bar_start = mi * upb
                     _place_bar(items, bar_x, bar_w, bar_start, upb, beat=sub)
                     last_bar = mi == len(ms) - 1
-                    is_sec = mi in sec_start and (ms is mR or not two_staff)
+                    is_sec = mi in sec_start and side == "top"
 
                     # 三连音：组内三个音等距排开，上方标一个小 3
                     trips = {}
