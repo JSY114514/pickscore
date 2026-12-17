@@ -138,13 +138,13 @@ function parseMidi(buffer){
           if (prev){
             // 同通道同音高没关就重击：按标准语义先把前一个关掉。
             // 以前直接覆盖 open[key]，前一个音凭空消失（颤音、踏板共鸣处会丢音）。
-            raw.push({midi: note, tick: prev.tick, durTick: Math.max(tick - prev.tick, 1), vel: prev.vel});
+            raw.push({midi: note, tick: prev.tick, durTick: Math.max(tick - prev.tick, 1), vel: prev.vel, ch: ch});
           }
           open[key] = {tick: tick, vel: vel};
         } else {
           var o = open[key];
           if (o){
-            raw.push({midi: note, tick: o.tick, durTick: Math.max(tick - o.tick, 1), vel: vel || o.vel});
+            raw.push({midi: note, tick: o.tick, durTick: Math.max(tick - o.tick, 1), vel: vel || o.vel, ch: ch});
             delete open[key];
           }
         }
@@ -161,14 +161,35 @@ function parseMidi(buffer){
     for (var k in open){
       var left = open[k];
       raw.push({midi: parseInt(k.slice(k.indexOf(':') + 1), 10),
-                tick: left.tick, durTick: Math.max(tick - left.tick, 1), vel: left.vel});
+                tick: left.tick, durTick: Math.max(tick - left.tick, 1), vel: left.vel,
+                ch: parseInt(k.slice(0, k.indexOf(':')), 10)});
     }
     p = end;
   }
 
-  if (!raw.length) throw new Error('这个 MIDI 里没有音符');
+  // 通道 10（0-based 通道号 9）是 GM 打击乐轨。那里的「音高」字节表示鼓件编号
+  // （35=底鼓、42=闭镲、49=吊镲…），不是音高，排成五线谱就是一堆毫无意义的音。
+  // 整轨剔除；如果剔完一个音都不剩，说明拖进来的是纯鼓 MIDI，直接拒绝并说清原因。
+  var drumCount = 0;
+  raw = raw.filter(function(n){
+    if (n.ch === 9){ drumCount++; return false; }
+    return true;
+  });
+
+  if (!raw.length){
+    if (drumCount){
+      throw new Error('这是鼓轨 MIDI：' + drumCount + ' 个音符全在通道 10（打击乐），' +
+                      '音高字节代表鼓件编号而不是音高，排不出钢琴谱。' +
+                      '请导入钢琴或旋律声部的 MIDI。');
+    }
+    throw new Error('这个 MIDI 里没有音符');
+  }
+  if (drumCount){
+    console.warn('[拾谱] 已剔除通道 10 打击乐轨的 ' + drumCount + ' 个音符');
+  }
+
   return { raw: raw, division: division, tempos: tempos,
-           timeSigs: timeSigs, keySigs: keySigs };
+           timeSigs: timeSigs, keySigs: keySigs, drumsDropped: drumCount };
 }
 
 /* 从拍号事件里挑一个可用的：取第一个分母是 2 的幂、分子在 1..12 的 */
