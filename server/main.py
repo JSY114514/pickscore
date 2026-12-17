@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-拾谱后端 v0.20.6
+拾谱后端 v0.20.7
 两条引擎，自动选路：
   piano  —— Transkun v2（半 CRF 事件级钢琴转录，MAESTRO v3 onset+offset F1 0.983）
   basic  —— basic-pitch（通用单声部 / 轻复音，兜底）
@@ -13,7 +13,7 @@ import contextlib, ipaddress, socket, re, hashlib, json
 from urllib.parse import urlparse
 import urllib.request
 
-from fastapi import FastAPI, UploadFile, File, HTTPException
+from fastapi import FastAPI, UploadFile, File, HTTPException, Response
 from fastapi.responses import RedirectResponse, JSONResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
@@ -26,7 +26,7 @@ TMP = BASE_DIR / "tmp"
 TMP.mkdir(exist_ok=True)
 CACHE_DIR = BASE_DIR / "cache"          # 同一份音频 + 同一套参数，第二次直接秒出
 CACHE_DIR.mkdir(exist_ok=True)
-CACHE_VERSION = "0.20.6"           # 0.11.0：MusicXML 改为按格自建，旧缓存里的谱面时间轴是错的，必须重算
+CACHE_VERSION = "0.20.7"           # 0.11.0：MusicXML 改为按格自建，旧缓存里的谱面时间轴是错的，必须重算
 
 
 def _code_stamp() -> str:
@@ -91,7 +91,7 @@ SEG_HOP = CFG["seg_hop"]                # 每段前进步长，8→12 可省 1/3
 SEP_MODEL = CFG["sep_model"]            # 人声/伴奏分离，2-stem，CPU 可跑
 DEMUCS_MODEL = CFG["demucs_model"]      # 6-stem，能单独把钢琴轨拿出来的就是它
 
-app = FastAPI(title="拾谱 API", version="0.20.6")
+app = FastAPI(title="拾谱 API", version="0.20.7")
 
 # 网页版（豆包托管 / 本地 html）要能跨域调本机后端；后端只监听 127.0.0.1，不对外
 app.add_middleware(
@@ -104,7 +104,9 @@ app.add_middleware(
 
 _JOB_SEM = threading.Semaphore(1)          # 本机 8 GB 内存，两个重任务并行就换页了
 _JOB_START = [0.0]                         # 当前任务开始时间，用来识别卡死的僵尸任务
-_JOB_STALE = 2400                          # 超过 40 分钟仍不释放，判定为僵尸并接管
+_JOB_STALE = 900                           # 超过 15 分钟仍不释放，判定为僵尸并接管
+# 以前是 2400 秒（40 分钟）。实测卡死一次要等 40 分钟才自愈，期间所有请求全是 409，
+# 用户看到的就是「一直报错」。最长一首歌转谱约 5~6 分钟，15 分钟足够兜住。
 _LOG = CFGMOD.setup_logging().getChild("api")
 
 
@@ -223,7 +225,7 @@ def _cleanup_old_tmp(days=None):
 
 @app.on_event("startup")
 def _on_start():
-    _LOG.info("拾谱后端 0.20.6 启动，tmp=%s", TMP)
+    _LOG.info("拾谱后端 0.20.7 启动，tmp=%s", TMP)
     _cleanup_old_tmp()
     # 冷启动预热：piano 模型是懒加载的，第一次点「开始」要干等 15~20 s。
     # 这里起个后台线程先把权重读进内存，用户上传的时候已经就绪。
@@ -2155,7 +2157,7 @@ def download_audio(url: str, outdir: pathlib.Path) -> pathlib.Path:
 def health():
     import importlib.util as _iu
     return {
-        "ok": True, "name": "pickscore", "version": "0.20.6",
+        "ok": True, "name": "pickscore", "version": "0.20.7",
         "engines": ["auto", "piano", "basic"],
         "modes": ["fast", "refine"],
         "separators": {
@@ -2507,6 +2509,12 @@ WEB_DIR = PROJECT_DIR / "web"            # 前端独立目录：只有这里对�
 def legacy_entry():
     """老书签 / 老链接兼容：跳到新的前端入口。"""
     return RedirectResponse(url="/")
+
+
+@app.get("/favicon.ico", include_in_schema=False)
+def favicon():
+    """浏览器每次开页面都来要一次。以前落到 StaticFiles 上返回 404，控制台一直红一条。"""
+    return Response(status_code=204)
 
 
 app.mount("/", StaticFiles(directory=str(WEB_DIR), html=True), name="web")
