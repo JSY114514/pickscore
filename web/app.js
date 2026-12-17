@@ -232,6 +232,49 @@ function markTriplets(notes, sb){
   return notes;
 }
 
+/* 五连音 / 七连音：一拍里等间隔的 5 个或 7 个音。
+   12 格网格装不下（12/5 = 2.4 格），但 abcjs 的 (p:4:p 内部写十六分就能精确画出来，
+   p 个正好占满一拍，谱面显示为标准 tuplet 括号，试听也按真实等分播，两边一致。
+   标记字段与三连音同构：tupl = 5|7，tpos = 拍内第几个，tb = 拍头格。
+   先测 7 再测 5：5 个音凑不齐 7 个同拍的音，天然互斥。 */
+function markTuplets(notes, sb){
+  if (sb !== 12) return notes;
+  [7, 5].forEach(function(n){
+    var sorted = notes.slice().sort(function(a,b){ return a.start - b.start || a.midi - b.midi });
+    var step = sb / n;                                  // 理论间隔（格）
+    var tol = step * 0.55;                              // 量化误差容忍
+    for (var i = 0; i + n - 1 < sorted.length; i++){
+      var g0 = sorted[i];
+      if (g0.trip || g0.tupl) continue;                 // 已归组的不重复标记
+      var beat = Math.floor(g0.start / sb);
+      if (Math.abs(g0.start - beat * sb) > step * 0.55) continue;   // 组首必须贴拍头
+      var ok = true, prev = g0;
+      for (var k = 1; ok && k < n; k++){
+        var g = sorted[i + k];
+        if (!g || g.trip || g.tupl || Math.floor(g.start / sb) !== beat){ ok = false; break; }
+        if (Math.abs(g.start - prev.start - step) > tol){ ok = false; break; }
+        if (Math.abs(g.dur - g0.dur) > 2){ ok = false; break; }     // 组内时值应相近
+        prev = g;
+      }
+      if (ok){
+        /* 组后若还有音留在本拍内，说明这是 6/8 连音之类，不是纯 5/7 连音 */
+        var nxt = sorted[i + n];
+        if (nxt && Math.floor(nxt.start / sb) === beat &&
+            nxt.start < beat * sb + sb - step * 0.5) ok = false;
+      }
+      if (!ok) continue;
+      var tb = beat * sb;
+      for (var k2 = 0; k2 < n; k2++){
+        sorted[i + k2].tupl = n;
+        sorted[i + k2].tpos = k2;
+        sorted[i + k2].tb = tb;
+      }
+      i += n - 1;
+    }
+  });
+  return notes;
+}
+
 /* 把 MIDI 原始音符量化到网格，单位 = 1/sub 拍。
    sub = 4 是十六分音符（老口径）；sub = 12 时十六分占 3 格、三连音占 4 格，
    两者能共存 —— 三连音的真实 tick 是 division/3，只有 12 格量化才不会
@@ -483,6 +526,24 @@ function buildAbc(notes, opt){
       out.push('z' + durStr(snapAbcDur(g.start - cur, sb)));
       cur = g.start;
       pushBar();
+    }
+    /* 五连音 / 七连音：n 个音占一整拍，内部每个写 3（=十六分），
+       (n:4:n 自动把 5×3/48 压回 4×3/48 = 一整拍。符头是十六分，括号正确。 */
+    if ((g.tupl === 5 || g.tupl === 7) && g.tpos === 0){
+      var nT = g.tupl, okT = (i + nT - 1 < grouped.length);
+      for (var kk = 0; kk < nT && okT; kk++){
+        var gk = grouped[i + kk];
+        if (!gk || gk.tupl !== nT || gk.tpos !== kk) okT = false;
+      }
+      if (okT){
+        var tk = [];
+        for (var k2 = 0; k2 < nT; k2++) tk.push(tokenOf(grouped[i + k2]) + '3');
+        out.push('(' + nT + ':4:' + nT + ' ' + tk.join(' '));
+        cur = g.start + sb;
+        pushBar();
+        i += nT;
+        continue;
+      }
     }
     if (isTripUnit(g.dur) && i + 2 < grouped.length){
       var g2 = grouped[i + 1], g3 = grouped[i + 2];
@@ -2648,6 +2709,7 @@ function finish(notes, opt){
 
   state.notes = notes;
   markTriplets(notes, state.gridSubdiv);    // 三连音补 trip/tpos/tb：改谱走 /api/rebuild 时要靠它
+  markTuplets(notes, state.gridSubdiv);     // 五连音 / 七连音补 tupl/tpos/tb
   state.abc = abc;
   state.title = opt.title || '未命名';
   state.bpm = opt.bpm || 100;
