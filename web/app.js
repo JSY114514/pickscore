@@ -76,12 +76,19 @@ function parseMidi(buffer){
   function vlq(){ var v=0,b; do{ b = dv.getUint8(p++); v = (v<<7) | (b & 0x7f); } while(b & 0x80); return v; }
 
   if (tag() !== 'MThd') throw new Error('这不是 MIDI 文件（找不到 MThd 头）');
-  var hlen = u32(), ntrks = u16(); u16();
+  // MThd 之后依次是 format(2) / ntrks(2) / division(2)。
+  // 这里原来写成 `ntrks = u16(); u16();`，ntrks 实际拿到的是 format（0 或 1），
+  // 真正的轨道数被丢掉了：format 1 只解析第一条 tempo 轨（没有音符），
+  // format 0 则一个轨都不解析，两种都必然抛「这个 MIDI 里没有音符」。
+  var hlen = u32(); u16();          // 跳过 format
+  var ntrks = u16();
   var division = u16();
   p += hlen - 6;
 
   var raw = [];   // {midi, tick, durTick, vel}
   var tempos = [];
+  var timeSigs = [];   // {tick, num, den}  —— 来自 meta FF 58
+  var keySigs  = [];   // {tick, sf, minor} —— 来自 meta FF 59
 
   for (var t = 0; t < ntrks; t++){
     if (p + 8 > buffer.byteLength) break;
@@ -101,6 +108,13 @@ function parseMidi(buffer){
         if (meta === 0x51 && mlen === 3){
           var us = (dv.getUint8(p) << 16) | (dv.getUint8(p+1) << 8) | dv.getUint8(p+2);
           tempos.push({tick: tick, us: us});
+        } else if (meta === 0x58 && mlen >= 2){
+          // FF 58 04 nn dd cc bb —— 拍号 nn / 2^dd。以前整段被跳过，
+          // 于是 3/4 圆舞曲、6/8 复拍子一律被当成 4/4，小节线全错。
+          timeSigs.push({tick: tick, num: dv.getUint8(p), den: Math.pow(2, dv.getUint8(p+1))});
+        } else if (meta === 0x59 && mlen >= 2){
+          // FF 59 02 sf mi —— sf 为正表示升号个数，为负表示降号个数
+          keySigs.push({tick: tick, sf: dv.getInt8(p), minor: dv.getUint8(p+1)});
         }
         p += mlen;
         if (meta === 0x2F) break;
@@ -130,7 +144,30 @@ function parseMidi(buffer){
   }
 
   if (!raw.length) throw new Error('这个 MIDI 里没有音符');
-  return { raw: raw, division: division, tempos: tempos };
+  return { raw: raw, division: division, tempos: tempos,
+           timeSigs: timeSigs, keySigs: keySigs };
+}
+
+/* 从拍号事件里挑一个可用的：取第一个分母是 2 的幂、分子在 1..12 的 */
+function pickTimeSig(timeSigs){
+  if (!timeSigs || !timeSigs.length) return null;
+  for (var i = 0; i < timeSigs.length; i++){
+    var t = timeSigs[i];
+    var den = Math.round(t.den);
+    if (t.num >= 1 && t.num <= 12 && den >= 1 && den <= 16) {
+      return { beats: t.num, unit: den };
+    }
+  }
+  return null;
+}
+
+/* FF 59 的 sf 是升降号个数，-7..+7 对应 Cb..C# */
+var KEY_BY_FIFTHS = ['Cb','Gb','Db','Ab','Eb','Bb','F','C','G','D','A','E','B','F#','C#'];
+function pickKeySig(keySigs){
+  if (!keySigs || !keySigs.length) return null;
+  var k = keySigs[0];
+  if (k.sf < -7 || k.sf > 7) return null;
+  return { name: KEY_BY_FIFTHS[k.sf + 7], fifths: k.sf, minor: k.minor };
 }
 
 /* 把 MIDI 原始音符量化到十六分音符网格，单位 = 1/16 */
@@ -312,7 +349,8 @@ function buildAbc(notes, opt){
   var keyName = opt.keyName || 'C';
   var keySig = opt.keySig || {};
   var bpm = opt.bpm || 100;
-  var barLen = 16;   // 4/4 拍，单位 1/16
+  var barLen = opt.barLen || 16;   // 一小节几格：4/4=16，3/4=12，6/8=12
+  var ts = opt.timeSig || { beats: 4, unit: 4 };
 
   // 把同起点的音合并成和弦
   var grouped = [], mapStart = {};
@@ -362,7 +400,7 @@ function buildAbc(notes, opt){
   return [
     'X:1',
     'T:' + title,
-    'M:4/4',
+    'M:' + ts.beats + '/' + ts.unit,
     'L:1/16',
     'Q:1/4=' + bpm,
     'K:' + keyName,
@@ -427,8 +465,8 @@ function jpEvent(cells, dur, isRest){
   return h;
 }
 
-function renderJianpu(notes, keyName){
-  var barLen = 16;                                   // 4/4，单位十六分音符
+function renderJianpu(notes, keyName, barLen){
+  barLen = barLen || 16;                             // 一小节几格：4/4=16，3/4=12，6/8=12
   var base = 60 + (JP_PC[keyName] !== undefined ? JP_PC[keyName] : 0);
 
   // 同起点合并成和弦
@@ -491,7 +529,9 @@ function renderJianpuView(){
     return;
   }
   try{
-    box.innerHTML = renderJianpu(state.notes, state.keyName || 'C');
+    box.innerHTML = renderJianpu(state.notes, state.keyName || 'C',
+                                    Math.max(4, Math.round((state.timeSig && state.timeSig.beats || 4) * 4
+                                            / (state.timeSig && state.timeSig.unit || 4) * gsub())));
   }catch(e){
     box.innerHTML = '<div class="jp-empty">简谱渲染失败：' + (e.message || e) + '</div>';
   }
@@ -1825,7 +1865,10 @@ function makeTimeMap(bpm, timeSig, tempos, speed, grid){
   var beatsN = (timeSig && timeSig.beats) || 4;
   var unitD  = (timeSig && timeSig.unit) || 4;
   var sb = gsub();
-  var barLen = Math.max(sb, Math.round(beatsN * sb * 4 / (unitD === 8 ? 8 : 4)));
+  // 一小节 = beats × (4/unit) 个四分音符，再乘每拍格数。
+  // 原来写成 `beatsN * sb * 4 / (unitD === 8 ? 8 : 4)`，在 2/2、4/2 这类
+  // 以二分音符为单位的拍子上会算成一半，小节线和 finish() 对不上。
+  var barLen = Math.max(sb, Math.round(beatsN * 4 / unitD * sb));
   var sp = speed || 1;
   function barBpm(i){
     if (tempos && tempos.length){
@@ -2337,13 +2380,27 @@ function hideProgress(){
 }
 
 function finish(notes, opt){
+  opt = opt || {};
   if (!notes.length) throw new Error('没有识别出音符');
+
+  // 拍号：MIDI 文件自带就照抄，没有才退回 4/4。
+  // 以前这里完全不看拍号，state.timeSig 一直是默认的 4/4，
+  // 结果 3/4 圆舞曲、6/8 复拍子的小节线全部错位。
+  state.gridSubdiv = 4;                       // 本地导入一律按十六分格
+  state.timeSig = opt.timeSig || { beats: 4, unit: 4 };
+  var barLen = Math.max(4, Math.round(state.timeSig.beats * 4 / state.timeSig.unit * 4));
 
   var maxEnd = 0;
   notes.forEach(function(n){ maxEnd = Math.max(maxEnd, n.start + n.dur) });
 
   var root = detectKey(notes);
   var k = SHARP_KEYS[root] || ['C', []];
+  // MIDI 自带升号调就优先用它（文件里的调号是作者的意图，统计推断只是兜底）。
+  // 降号调这里接不了——midiToAbc 只用 ^ 表示升号，没有降号拼写，仍走统计推断。
+  if (opt.keySig && typeof opt.keySig.fifths === 'number' && opt.keySig.fifths >= 0){
+    var pcKey = ((opt.keySig.fifths * 7) % 12 + 12) % 12;
+    if (SHARP_KEYS[pcKey]) k = SHARP_KEYS[pcKey];
+  }
   var sig = {};
   k[1].forEach(function(l){ sig[l] = 1 });
 
@@ -2351,7 +2408,9 @@ function finish(notes, opt){
     title: opt.title || '未命名',
     keyName: k[0],
     keySig: sig,
-    bpm: opt.bpm || 100
+    bpm: opt.bpm || 100,
+    barLen: barLen,
+    timeSig: state.timeSig
   });
 
   state.notes = notes;
@@ -2360,7 +2419,6 @@ function finish(notes, opt){
   state.bpm = opt.bpm || 100;
   state.tempos = null;
   state.gridTimes = null;
-  state.gridSubdiv = 4;      // 本地导入/示例一律按十六分格
   state.keyName = k[0];
   state.keySig = sig;
   state.duration = maxEnd;
@@ -2375,7 +2433,7 @@ function finish(notes, opt){
   document.getElementById('mCost').textContent = '—';
   state.jianpuSvg = null;                       // 本地结果用简易简谱渲染
   var tsEl0 = document.getElementById('mTimeSig');
-  if (tsEl0) tsEl0.textContent = '—';
+  if (tsEl0) tsEl0.textContent = state.timeSig.beats + '/' + state.timeSig.unit;
 
   renderScore(abc);
   renderJianpuView();
@@ -2475,7 +2533,9 @@ async function handleFile(file){
       setProgress(0.85, '量化音符…');
       var unitNotes = midiToUnitNotes(parsed.raw, parsed.division);
       setProgress(1, '排版中…');
-      finish(unitNotes, { title: name, bpm: bpm });
+      finish(unitNotes, { title: name, bpm: bpm,
+                          timeSig: pickTimeSig(parsed.timeSigs),
+                          keySig: pickKeySig(parsed.keySigs) });
       hideProgress();
 
     } else if (await probeBackend()){
