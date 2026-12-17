@@ -359,9 +359,15 @@ def build_score_xml(notes, time_sig=(4, 4), fifths=0, bpm=148, pedals=None,
     if hands is None:
         order = sorted(range(len(notes)), key=lambda i: (notes[i]['start'], notes[i]['midi']))
         hands = [0] * len(notes)
-        prev = None
+        prev, prev_st = None, None
         for i in order:
-            prev = hand_of(notes[i]['midi'], prev)
+            st = notes[i]['start']
+            # 同一时刻起音的音各自按音高判（不跟上一条），否则「左手 C3 + 右手 C4」
+            # 这种八度齐奏，低音先被遍历，C4 跟着进左手，右手补成休止。
+            # build_abc 与 jianpu._layout 已经这么改过，这里是第三处。
+            p = prev if st != prev_st else None
+            prev = hand_of(notes[i]['midi'], p)
+            prev_st = st
             hands[i] = prev
 
     ev = _group_events(notes, hands, sub=sub)
