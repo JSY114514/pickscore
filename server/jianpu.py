@@ -498,7 +498,7 @@ def _draw_item(it, y, ink, draw_under=True):
 
 def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
                   title="", two_staff=True, split=58, theme=None, page_height=0, sub=4,
-                  chords=None):
+                  chords=None, tempo_marks=None):
     """notes: [{'start':16分单位,'dur':16分单位,'midi':int,'vel':int}] → SVG 字符串。
     page_height > 0 时按该高度分页，返回 SVG 字符串列表（每页一张，A4 打印用）。"""
     theme = theme or {}
@@ -512,6 +512,14 @@ def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
         tonic = (tonic + 3) % 12          # 小调按关系大调记 1=X
     beats, unit = time_sig
     upb = max(sub, int(round(beats * sub * 4.0 / unit)))
+
+    # 速度记号：dict 走 HTTP 过来 key 是字符串，统一转 int，否则永远取不到
+    _tm_map = {}
+    for _k, _v in (tempo_marks or {}).items():
+        try:
+            _tm_map[int(_k)] = "accel." if _v == "accel" else "rit."
+        except (TypeError, ValueError):
+            pass
 
     if two_staff:
         hand = {}
@@ -622,7 +630,8 @@ def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
         hR = max([stack(mR[i]) if i < len(mR) else 1 for i in range(a, b)] or [1])
         hL = max([stack(mL[i]) if i < len(mL) else 1 for i in range(a, b)] or [1])
         ch_pad = 18.0 if chords else 0.0               # 和弦符号要单独一层
-        top = max(56.0 + ch_pad, (hR - 1) * CHORD_GAP + 42 + ch_pad)   # 上加点、延音弧、力度记号、段落字母都要地方
+        tm_pad = 18.0 if _tm_map else 0.0              # rit./accel. 再单独一层，别压和弦
+        top = max(56.0 + ch_pad + tm_pad, (hR - 1) * CHORD_GAP + 42 + ch_pad + tm_pad)
         gap = max(52, 44 + (hL - 1) * CHORD_GAP) if two_staff else 0
         geo.append((top, gap, (hL - 1) * CHORD_GAP))
 
@@ -770,6 +779,12 @@ def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
                         buf.append(f'<text x="{bar_x:.1f}" y="{ly:.1f}" font-size="13" '
                                    f'font-weight="700" fill="{accent}" opacity=".9">'
                                    f'{sec_letter.get(mi, "")}</text>')
+
+                    # 速度记号：标在渐慢/渐快**开始**那一小节的左上，与 ABC/MusicXML 对齐
+                    if side == "top" and mi in _tm_map:
+                        buf.append(f'<text x="{bar_x:.1f}" y="{yy-62:.1f}" '
+                                   f'font-size="12" font-style="italic" fill="{accent}" '
+                                   f'opacity=".9">{_tm_map[mi]}</text>')
 
                     # 跨小节延音：上一小节末尾 → 本小节首音
                     first = items[0]
