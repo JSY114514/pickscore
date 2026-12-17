@@ -363,7 +363,7 @@ def _note_xml(step, alter, octave, ticks, staff, tie_stop=False, tie_start=False
 
 def build_score_xml(notes, time_sig=(4, 4), fifths=0, bpm=148, pedals=None,
                     grid_times=None, title='', flat=False, hands=None,
-                    dyn=True, pedal_marks=True, chords=None, sub=4):
+                    dyn=True, pedal_marks=True, chords=None, sub=4, tempo_marks=None):
     """音符数组 → 一份时间轴严格的钢琴大谱表 MusicXML（字符串）。
 
     sub 是「一拍分几格」：4 = 十六分格（默认），8 = 三十二分格。
@@ -548,6 +548,13 @@ def build_score_xml(notes, time_sig=(4, 4), fifths=0, bpm=148, pedals=None,
            '<part id="P1">']
 
     last_dyn = None
+    # key 从 JSON 来时是字符串，统一成 int，否则 .get(b) 永远落空
+    _tm_map = {}
+    for _k, _v in (tempo_marks or {}).items():
+        try:
+            _tm_map[int(_k)] = _v
+        except (TypeError, ValueError):
+            pass
     for b in range(bars):
         out.append('<measure number="%d">' % (b + 1))
         if b == 0:
@@ -563,6 +570,17 @@ def build_score_xml(notes, time_sig=(4, 4), fifths=0, bpm=148, pedals=None,
             out.append('<direction placement="above"><direction-type>'
                        '<words font-weight="bold">&#119135; = %d</words>'
                        '</direction-type></direction>' % int(bpm))
+
+        # 乐句级速度记号：rit. / accel. 只在该句起点标一次，
+        # 由 beats.tempo_marks 提前判出来（连续 ≥3 小节单向、总幅度 ≥6%）。
+        _tm = _tm_map.get(b)
+        if _tm:
+            # 挪到小节第 2 拍：小节头常被和弦符号/段落字母占着，同一层会压字。
+            # Verovio 这个构建不认 words 的 default-y，只能靠水平错开。
+            out.append('<direction placement="above"><direction-type>'
+                       '<words font-style="italic">%s</words>'
+                       '</direction-type><offset>%d</offset><staff>1</staff></direction>'
+                       % ("accel." if _tm == "accel" else "rit.", TPQ))
 
         # 力度：第 1 轨，小节头按平均力度分六档，档位变了才写
         if dyn:
