@@ -633,9 +633,16 @@ def build_abc(notes, title='未命名', key_name='C', key_sig=None, bpm=100,
     order = sorted(range(len(notes)), key=lambda i: (notes[i]["start"], notes[i]["midi"]))
     ordered = [notes[i] for i in order]
     if hands is None:
-        hands, prev = [], None
+        hands, prev, prev_start = [], None, None
         for n in ordered:
-            prev = hand_of(n["midi"], prev)
+            st = n["start"]
+            # 同一时刻起音的音各自按音高判，不跟上一个音。
+            # 否则「左手 C3 + 右手 C4 同时」这种最常见的八度齐奏，
+            # 低音先被遍历到（排序是 start, midi），C4 落在 55–62 边界区
+            # 就跟着 C3 进了左手，右手那一拍变空白休止，看起来像丢音。
+            p = prev if st != prev_start else None
+            prev = hand_of(n["midi"], p)
+            prev_start = st
             hands.append(prev)
 
     # 圆滑线：按乐句判据自动标（v0.10.0），不认识的段落就不标，不做满篇弧线
@@ -2126,7 +2133,8 @@ async def api_jianpu_print(body: PrintIn):
             lambda: JI.render_jianpu(notes, bpm=float(body.bpm), key_name=body.keyName,
                                      time_sig=ts, width=width, title=body.title[:60],
                                      page_height=page_h,
-                                     sub=(8 if int(body.gridSubdiv or 4) >= 8 else 4),
+                                     sub=(12 if int(body.gridSubdiv or 4) >= 12
+                                          else (8 if int(body.gridSubdiv or 4) >= 8 else 4)),
                                      chords=[{"start": c.get("start"), "label": c.get("label")}
                                              for c in (body.chords or [])]))
         if isinstance(pages, str):
@@ -2179,7 +2187,10 @@ async def api_rebuild(body: RebuildIn):
     """
     try:
         bpm = float(body.bpm or 100)
-        sub = 8 if int(body.gridSubdiv or 4) >= 8 else 4
+        # 12 格/拍是 MIDI 带三连音时前端给的网格（十六分 3 格、三连音 4 格），
+        # 这里以前一律 >=8 就压成 8，前端传来 12 会被静默降级，整首节奏错位。
+        _g = int(body.gridSubdiv or 4)
+        sub = 12 if _g >= 12 else (8 if _g >= 8 else 4)
         unit_s = 60.0 / bpm / float(sub)   # 一格多少秒
         notes = []
         for n in body.notes[:20000]:
@@ -2210,8 +2221,13 @@ async def api_rebuild(body: RebuildIn):
             # 三连音的三个字段必须原样带回去：谱面靠 tb/tpos 决定它落在拍内哪一格、
             # build_abc / MusicXML / 简谱 三处都靠 trip 决定要不要画「3」。
             # 以前不透传，改一个无关的音就把整首的三连音抹平了。
+            # trip 是「组号」不是布尔：简谱按它分组画括号，全压成 True 的话
+            # 整首的三连音会被并成一组，只有第一个括号画得出来。
             if n.get("trip"):
-                item["trip"] = True
+                try:
+                    item["trip"] = max(1, int(n["trip"]))
+                except Exception:
+                    item["trip"] = 1
                 for k in ("tpos", "tb"):
                     if n.get(k) is not None:
                         item[k] = int(n[k])
