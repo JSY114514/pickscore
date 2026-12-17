@@ -37,15 +37,32 @@ function gsub(){ return state.gridSubdiv || 4; }
 var LETTERS = ['C','D','E','F','G','A','B'];
 var PC_NAME = ['C','^C','D','^D','E','F','^F','G','^G','A','^A','B'];
 
-// 升号调：根音 pc → [ABC 调名, 被升高的字母表]
-var SHARP_KEYS = {
-  0:  ['C',  []],
-  7:  ['G',  ['F']],
-  2:  ['D',  ['F','C']],
-  9:  ['A',  ['F','C','G']],
-  4:  ['E',  ['F','C','G','D']],
-  11: ['B',  ['F','C','G','D','A']],
-  6:  ['F#', ['F','C','G','D','A','E']]
+// 12 个调的调号表：主音 pc → {ABC 调名, fifths, 被升高的音级, 被降低的音级}
+// 降号调是 v0.20.4 补的。以前只有 7 个升号调，Eb / Bb / F / Ab 这些
+// 一律被当成 C 调（无升降号），于是谱面上所有 Eb、Ab、Bb 都写成临时 #D / #G / #A，
+// 整页全是升号，读起来极其费劲，也完全不是作者的本意。
+var KEY_SIGS = {
+  0:  { name: 'C',  fifths: 0,  sharps: [],                 flats: [] },
+  7:  { name: 'G',  fifths: 1,  sharps: ['F'],               flats: [] },
+  2:  { name: 'D',  fifths: 2,  sharps: ['F','C'],           flats: [] },
+  9:  { name: 'A',  fifths: 3,  sharps: ['F','C','G'],       flats: [] },
+  4:  { name: 'E',  fifths: 4,  sharps: ['F','C','G','D'],   flats: [] },
+  11: { name: 'B',  fifths: 5,  sharps: ['F','C','G','D','A'], flats: [] },
+  6:  { name: 'F#', fifths: 6,  sharps: ['F','C','G','D','A','E'], flats: [] },
+  5:  { name: 'F',  fifths: -1, sharps: [], flats: ['B'] },
+  10: { name: 'Bb', fifths: -2, sharps: [], flats: ['B','E'] },
+  3:  { name: 'Eb', fifths: -3, sharps: [], flats: ['B','E','A'] },
+  8:  { name: 'Ab', fifths: -4, sharps: [], flats: ['B','E','A','D'] },
+  1:  { name: 'Db', fifths: -5, sharps: [], flats: ['B','E','A','D','G'] }
+};
+
+// 黑键的两种拼写：pc → [升号形, 降号形]
+var BLACK_SPELL = {
+  1:  ['^C', '_D'],
+  3:  ['^D', '_E'],
+  6:  ['^F', '_G'],
+  8:  ['^G', '_A'],
+  10: ['^A', '_B']
 };
 
 function clamp(v,a,b){ return Math.max(a, Math.min(b, v)) }
@@ -236,6 +253,28 @@ function detectTriplet(raw, division){
     if (Math.abs(f - 1/3) < 0.16 || Math.abs(f - 2/3) < 0.16) hit++;
   });
   return hit >= 6 && hit / ticks.length >= 0.15;
+}
+
+/* 这首 MIDI 需不需要 1/32 网格（8 格/拍）。
+   判据：起音落在「1/8 拍」上、却不在「1/4 拍」上 —— 也就是三十二分位置。
+   十六分网格（4 格/拍）装不下这类音：量化会把三十二分拉长成十六分（时值翻倍），
+   相邻的还会挤在一起被连音线串起来，整页谱糊成一团。
+   实测某份 1400 音的转录 MIDI（division=960，时值有 33 种、全是 120 的倍数、
+   起音落点遍布 0/120/.../840）在 4 格网格下就是那种"密密麻麻 + 一堆连音线"的样子。
+   阈值取 3%：低于这个比例的零星细偏移当手抖浮点误差忽略，
+   免得一个音把整首提到 8 格、符值全变碎。 */
+function detectFineGrid(raw, division){
+  if (!raw.length || !division) return false;
+  var eighth = division / 8;                 // 1/32 音符 = 1/8 拍
+  var sixteenth = division / 4;
+  if (eighth <= 0) return false;
+  var hit = 0;
+  raw.forEach(function(n){
+    var onEighth = Math.abs((n.tick / eighth) % 1) < 0.02;
+    var onSixteenth = Math.abs((n.tick / sixteenth) % 1) < 0.02;
+    if (onEighth && !onSixteenth) hit++;
+  });
+  return hit >= 8 && hit / raw.length >= 0.03;
 }
 
 /* 合法的格数：2 的幂，加上三连音会用到的那几个（3/6/12/24）。
@@ -475,30 +514,61 @@ function detectAudio(audioBuffer, onProgress){
 }
 
 /* ---------- 4. 音符 → ABC ---------- */
+/* 推断调性。返回主音 pc（0=C, 3=Eb, 10=Bb …）。
+
+   以前只按 Krumhansl 大调轮廓在 12 个旋转上打分取最大，但这招分不清
+   「主音在哪」和「哪些音根本不在调里」。实测某份 Eb 大调的 MIDI：
+   音级分布 C 31.5% / Bb 15.8% / G 13.5% / Eb 11.8% / D 11.7% / F 8.0% / Ab 7.7%，
+   E / A / B / F# / C# 全为 0 —— 七个音一个不多一个不少，正是 Eb 大调。
+   但 C 占比最高，轮廓分算出来 C 是 425.6、Eb 是 424.3，C 险胜，
+   于是整首被当成 C 调上谱，所有 Eb / Ab / Bb 都写成临时 #D / #G / #A。
+
+   改成先比「调外音比例」：Eb 调外音 0%，C 调外音 35.3%，一判就分开。
+   只有两者调外音比例接近（2 个百分点内）时才用轮廓分决胜负。 */
 function detectKey(notes){
   var hist = new Array(12).fill(0);
   notes.forEach(function(n){ hist[((n.midi % 12) + 12) % 12] += (n.dur || 1) });
-  var total = hist.reduce(function(a,b){ return a+b }, 0) || 1;
+  var total = hist.reduce(function(a,b){ return a + b }, 0) || 1;
 
   var MAJ = [6.35,2.23,3.48,2.33,4.38,4.09,2.52,5.19,2.39,3.66,2.29,2.88];
-  var best = 0, bestScore = -1e9;
+  var STEPS = [0,2,4,5,7,9,11];      // 大调自然音阶相对主音的半音位置
+
+  var best = 0, bestScore = -1e9, bestOut = 2;
   for (var r = 0; r < 12; r++){
+    var inSet = {}, inTotal = 0, outTotal = 0;
+    for (var q = 0; q < 7; q++) inSet[(r + STEPS[q]) % 12] = 1;
+    for (var p = 0; p < 12; p++){
+      if (inSet[p]) inTotal += hist[p]; else outTotal += hist[p];
+    }
+    var outRatio = outTotal / total;
+
     var s = 0;
     for (var i = 0; i < 12; i++) s += hist[(i + r) % 12] * MAJ[i];
     s = s / total;
-    if (s > bestScore){ bestScore = s; best = r; }
+
+    if (outRatio < bestOut - 0.02 ||
+        (Math.abs(outRatio - bestOut) <= 0.02 && s > bestScore)){
+      bestOut = outRatio; bestScore = s; best = r;
+    }
   }
   return best;
 }
 
-function midiToAbc(midi, keySig){
+function midiToAbc(midi, keySig, flatSig){
   var pc = ((midi % 12) + 12) % 12;
-  var name = PC_NAME[pc];
+  var name;
+  // 降号调优先用降号拼写（_E / _A / _B），升号调（或没给方向）仍用 ^ 
+  if (BLACK_SPELL[pc] && flatSig){
+    name = BLACK_SPELL[pc][1];
+  } else {
+    name = PC_NAME[pc];
+  }
   var letter = name.charAt(name.length - 1);
-  var hasSharp = name.indexOf('^') === 0;
+  var acc = name.length > 1 ? name.charAt(0) : '';
 
-  // 调号已经把这个音升高了，就不用再写还原记号
-  if (hasSharp && keySig[letter]) name = letter;
+  // 调号已经把这个音级升/降过了，就写裸字母，不用再挂临时记号
+  if (acc === '^' && keySig && keySig[letter]) name = letter;
+  if (acc === '_' && flatSig && flatSig[letter]) name = letter;
 
   var oct = Math.floor(midi / 12) - 1;
   var s = name;
@@ -538,6 +608,8 @@ function buildAbc(notes, opt){
   var title = opt.title || '未命名';
   var keyName = opt.keyName || 'C';
   var keySig = opt.keySig || {};
+  // 降号调时给 {B:1,E:1,A:1}：midiToAbc 据此选降号拼写、并省掉调号内的临时记号
+  var keyFlat = opt.keyFlat || null;
   var bpm = opt.bpm || 100;
   var sb = opt.gsub || gsub();           // 一拍分几格：4 十六分 / 8 三十二分 / 12 含三连音
   var barLen = opt.barLen || (sb * 4);    // 一小节几格：4/4=16，3/4=12，6/8=12
@@ -570,9 +642,9 @@ function buildAbc(notes, opt){
     }
   }
   function tokenOf(g){
-    if (g.midis.length === 1) return midiToAbc(g.midis[0], keySig);
+    if (g.midis.length === 1) return midiToAbc(g.midis[0], keySig, keyFlat);
     var sorted = g.midis.slice().sort(function(a,b){ return a - b });
-    return '[' + sorted.map(function(m){ return midiToAbc(m, keySig) }).join('') + ']';
+    return '[' + sorted.map(function(m){ return midiToAbc(m, keySig, keyFlat) }).join('') + ']';
   }
   /* 三连音单元：12 格制下 4 格 = 一拍三等分，2 格 = 半拍三等分。
      它的分母不是 2 的幂，abcjs 直接吃「4/48」会报 Duration not representable，
@@ -1608,7 +1680,7 @@ function doEdit(op){
   rebuildScore(op === 'del' ? '已删除' : '已改，重新排版…');
 }
 
-function rebuildScore(msg){
+function rebuildScore(msg, silent){
   if (editBusy) return;
   editBusy = true;
   var btnBar = document.querySelectorAll('.score-page');
@@ -1648,9 +1720,9 @@ function rebuildScore(msg){
     var sec = (state.duration || 0) * (60 / (state.bpm || 100)) / gsub();
     var md = document.getElementById('mDur');
     if (md) md.textContent = sec.toFixed(1) + ' 秒';
-    toastEdit('改好了 · 谱面已重排');
+    if (!silent) toastEdit('改好了 · 谱面已重排');
   }).catch(function(e){
-    toastEdit('重排失败：' + (e.message || e));
+    if (!silent) toastEdit('重排失败：' + (e.message || e));
   }).then(function(){ editBusy = false });
 }
 
@@ -2749,20 +2821,26 @@ function finish(notes, opt){
   notes.forEach(function(n){ maxEnd = Math.max(maxEnd, n.start + n.dur) });
 
   var root = detectKey(notes);
-  var k = SHARP_KEYS[root] || ['C', []];
-  // MIDI 自带升号调就优先用它（文件里的调号是作者的意图，统计推断只是兜底）。
-  // 降号调这里接不了——midiToAbc 只用 ^ 表示升号，没有降号拼写，仍走统计推断。
-  if (opt.keySig && typeof opt.keySig.fifths === 'number' && opt.keySig.fifths >= 0){
-    var pcKey = ((opt.keySig.fifths * 7) % 12 + 12) % 12;
-    if (SHARP_KEYS[pcKey]) k = SHARP_KEYS[pcKey];
+  var ks = KEY_SIGS[root] || KEY_SIGS[0];
+  // MIDI 自带调号就优先用它（文件里的调号是作者的意图，统计推断只是兜底）。
+  // fifths 可以为负（降号调），KEY_BY_FIFTHS 已经把 -7..+7 映射成调名。
+  if (opt.keySig && typeof opt.keySig.fifths === 'number' &&
+      opt.keySig.fifths >= -7 && opt.keySig.fifths <= 7){
+    var pcFromFifths = ((opt.keySig.fifths * 7) % 12 + 12) % 12;
+    if (KEY_SIGS[pcFromFifths]) ks = KEY_SIGS[pcFromFifths];
   }
-  var sig = {};
-  k[1].forEach(function(l){ sig[l] = 1 });
+  var sig = {}, flatSig = null;
+  ks.sharps.forEach(function(l){ sig[l] = 1 });
+  if (ks.flats.length){
+    flatSig = {};
+    ks.flats.forEach(function(l){ flatSig[l] = 1 });
+  }
 
   var abc = buildAbc(notes, {
     title: opt.title || '未命名',
-    keyName: k[0],
+    keyName: ks.name,
     keySig: sig,
+    keyFlat: flatSig,
     bpm: opt.bpm || 100,
     barLen: barLen,
     timeSig: state.timeSig,
@@ -2781,19 +2859,28 @@ function finish(notes, opt){
   // 本地/MIDI 结果没有速度曲线，就必须把上一次转录留下的 rit./accel. 一起清掉，
   // 否则换歌后旧曲的记号会标到新谱上（tempos 清了它却留着，是个漏项）
   state.tempoMarks = null;
-  state.keyName = k[0];
+  state.keyName = ks.name;
   state.keySig = sig;
+  state.keyFlat = flatSig;
+  // 改谱走 /api/rebuild 时要用 keyFifths 还原调号，这里不补就一直传 0，
+  // 于是 MIDI 自带调号的曲子，改一个音符后调号会掉（降号调同样要传负值）。
+  state.keyFifths = (opt.keySig && typeof opt.keySig.fifths === 'number' &&
+                     opt.keySig.fifths >= -7 && opt.keySig.fifths <= 7)
+                    ? opt.keySig.fifths : ks.fifths;
   state.duration = maxEnd;
 
   document.getElementById('resTitle').textContent = state.title;
   document.getElementById('mNotes').textContent = notes.length;
-  document.getElementById('mKey').textContent = k[0] + ' 大调';
+  document.getElementById('mKey').textContent = ks.name + ' 大调';
   document.getElementById('mBpm').textContent = state.bpm;
   var sec = maxEnd * (60 / state.bpm) / gsub();
   document.getElementById('mDur').textContent = sec.toFixed(1) + ' 秒';
   document.getElementById('mEngine').textContent = '本地识别';
   document.getElementById('mCost').textContent = '—';
   state.jianpuSvg = null;                       // 本地结果用简易简谱渲染
+  // 本地/MIDI 结果没有 MusicXML。不清的话，先转录一段音频再拖 MIDI，
+  // 切到「专业谱面」看到的是上一首的谱（和 tempoMarks / jianpuSvg 同一类串谱漏项）。
+  state.musicxml = null;
   var tsEl0 = document.getElementById('mTimeSig');
   if (tsEl0) tsEl0.textContent = state.timeSig.beats + '/' + state.timeSig.unit;
 
@@ -2902,7 +2989,11 @@ async function handleFile(file){
       // 有四分之一拍以外的三联音，十六分网格会把它们揉成 1-2-1，
       // 这时换成 12 格/拍；纯二分的曲子仍走 4 格，谱面符值更干净。
       var useTrip = detectTriplet(parsed.raw, parsed.division);
-      var sub = useTrip ? 12 : 4;
+      // 有三连音 → 12 格/拍（能同时装十六分和三连音）。
+      // 没有三连音但有三十二分位置 → 8 格/拍。4 格装不下三十二分，
+      // 会把时值翻倍、把相邻音用连音线串起来，谱面糊成一片。
+      var useFine = !useTrip && detectFineGrid(parsed.raw, parsed.division);
+      var sub = useTrip ? 12 : (useFine ? 8 : 4);
       var unitNotes = midiToUnitNotes(parsed.raw, parsed.division, sub);
       setProgress(1, '排版中…');
       finish(unitNotes, { title: name, bpm: bpm,
@@ -2910,6 +3001,11 @@ async function handleFile(file){
                           keySig: pickKeySig(parsed.keySigs),
                           gsub: sub });
       hideProgress();
+      // MIDI 是纯前端解析，本身没有 MusicXML，「专业谱面」标签会一直是空的。
+      // 借一次 /api/rebuild（和在线改谱同一个接口）请后端补出 MusicXML / 简谱。
+      // 不 await：本地 ABC 已经先渲出来了，后端结果到了再替换，用户不用干等。
+      // 后端没起来时这里会静默失败，五线谱和简谱照样能用。
+      rebuildScore(null, true);
 
     } else if (await probeBackend()){
       var job = 'j' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
