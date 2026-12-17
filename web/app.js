@@ -170,9 +170,75 @@ function pickKeySig(keySigs){
   return { name: KEY_BY_FIFTHS[k.sf + 7], fifths: k.sf, minor: k.minor };
 }
 
-/* 把 MIDI 原始音符量化到十六分音符网格，单位 = 1/16 */
-function midiToUnitNotes(raw, division){
-  var grid = division / 4;          // 一个十六分音符的 tick 数
+/* 这首 MIDI 里有没有三连音：看音符起点落在「十六分格」的 1/3、2/3 处占多大比例。
+   有就说明十六分网格装不下这些音，得换成 1/12 网格。 */
+function detectTriplet(raw, division){
+  if (!raw.length || !division) return false;
+  var third = division / 3;
+
+  // 主判据：找「连续三个起点，间隔都等于 division/3」的完整三连音组。
+  // 只数落点比例不行 —— 三连音只占一小节时（比如四分 + 三连音 + 八分），
+  // 落在 1/3、2/3 的音可能只有 4 个，比例也够，但阈值一卡就漏。
+  var ticks = raw.map(function(n){ return n.tick }).sort(function(a,b){ return a - b });
+  for (var i = 0; i + 2 < ticks.length; i++){
+    var d1 = ticks[i+1] - ticks[i], d2 = ticks[i+2] - ticks[i+1];
+    if (Math.abs(d1 - third) < third * 0.12 && Math.abs(d2 - third) < third * 0.12) return true;
+  }
+
+  // 兜底：三连音被拆散（中间夹了休止、或者不是整齐三连）时，看落点比例
+  var g4 = division / 4, hit = 0;
+  ticks.forEach(function(t){
+    var f = (t / g4) % 1;
+    if (Math.abs(f - 1/3) < 0.16 || Math.abs(f - 2/3) < 0.16) hit++;
+  });
+  return hit >= 6 && hit / ticks.length >= 0.15;
+}
+
+/* 合法的格数：2 的幂，加上三连音会用到的那几个（3/6/12/24）。
+   除此之外的格数 abcjs 画不出符头，会报 Duration not representable。 */
+var LEGAL_DURS = [1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96];
+function snapDur(d){
+  if (d <= 1) return 1;
+  var best = d, bd = 1e9;
+  for (var i = 0; i < LEGAL_DURS.length; i++){
+    var x = Math.abs(LEGAL_DURS[i] - d);
+    if (x < bd){ bd = x; best = LEGAL_DURS[i]; }
+  }
+  // 只修差一格的（短奏误差），差得多说明本来就是特殊时值，别乱动
+  return bd <= 1 ? best : d;
+}
+
+/* 给三连音音符补上后端要的三个字段。
+   后端 xml_gen 不按 start 反推三连音位置（1/16 网格上算不整），
+   而是用 tb（拍头格）+ tpos（拍内第几分），tick = tb*U + tpos*TPT。
+   所以改谱走 /api/rebuild 时，这三个字段必须带过去，否则一改音三连音就塌。 */
+function markTriplets(notes, sb){
+  if (sb !== 12) return notes;
+  var unit = sb / 3;                                  // 三连音的一分 = 4 格
+  var tid = 0;                                        // 组号：后端按它分组画括号，每组必须唯一
+  var sorted = notes.slice().sort(function(a,b){ return a.start - b.start || a.midi - b.midi });
+  for (var i = 0; i + 2 < sorted.length; i++){
+    var a = sorted[i], b = sorted[i+1], c = sorted[i+2];
+    if (a.dur === unit && b.dur === unit && c.dur === unit &&
+        b.start === a.start + unit && c.start === a.start + unit * 2){
+      var tb = Math.floor(a.start / sb) * sb;         // 这一组的拍头（格口径，与 sub 一致）
+      tid++;
+      a.trip = b.trip = c.trip = tid;
+      a.tpos = 0; b.tpos = 1; c.tpos = 2;
+      a.tb = b.tb = c.tb = tb;
+      i += 2;
+    }
+  }
+  return notes;
+}
+
+/* 把 MIDI 原始音符量化到网格，单位 = 1/sub 拍。
+   sub = 4 是十六分音符（老口径）；sub = 12 时十六分占 3 格、三连音占 4 格，
+   两者能共存 —— 三连音的真实 tick 是 division/3，只有 12 格量化才不会
+   被四舍五入成 1-2-1 的畸形节奏。 */
+function midiToUnitNotes(raw, division, sub){
+  var sb = sub || 4;
+  var grid = division / sb;
   var out = raw.map(function(n){
     return {
       start: Math.round(n.tick / grid),
@@ -188,6 +254,19 @@ function midiToUnitNotes(raw, division){
     if (seen[k]) return;
     seen[k] = 1; clean.push(n);
   });
+
+  /* 时值吸附：谱上写的时值是「这个音要占多久」，而 MIDI 里的实奏时长
+     往往只有 90%~95%（断奏更短）。4 格网格下差半格四舍五入就回去了，
+     但 12 格网格更细，四分音符 11.4 格会被舍成 11 —— 11/48 不是合法符值，
+     abcjs 直接报 Duration not representable。
+     规则：到下一个音只差 1 格以内、且比实奏时长更长时，就按那个间隔补齐。 */
+  for (var i = 0; i + 1 < clean.length; i++){
+    var gap = clean[i+1].start - clean[i].start;
+    if (gap > clean[i].dur && gap <= clean[i].dur + 1) clean[i].dur = gap;
+  }
+  // 曲末那个音没有「下一个音」可参照，单独把非法的格数拉回合法值
+  clean.forEach(function(n){ n.dur = snapDur(n.dur) });
+
   return clean;
 }
 
@@ -343,13 +422,31 @@ function durStr(n){
   return String(n);
 }
 
+/* abcjs 在 L:1/(4·sb) 下能画出的符值只有 2^k 和 3·2^k（附点）。
+   12 格制的 L 是 1/48，能画的只剩 3·2^k —— 4/48、2/48、8/48 这些
+   都是三连音系，只有套 (3:2:2 才成立，裸写会报 Duration not representable。
+   于是：三连音组内的音走 tuplet 不动；组外那些「凑不成三个」的残音和
+   不合法的休止，就近吸附到能画的符值上（差 2 格以内才修）。 */
+function snapAbcDur(d, sb){
+  var base = (sb === 12)
+    ? [3, 6, 12, 24, 48, 96, 192]
+    : [1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96];
+  var best = d, bd = 1e9;
+  for (var i = 0; i < base.length; i++){
+    var x = Math.abs(base[i] - d);
+    if (x < bd){ bd = x; best = base[i]; }
+  }
+  return bd <= 2 ? best : d;
+}
+
 function buildAbc(notes, opt){
   opt = opt || {};
   var title = opt.title || '未命名';
   var keyName = opt.keyName || 'C';
   var keySig = opt.keySig || {};
   var bpm = opt.bpm || 100;
-  var barLen = opt.barLen || 16;   // 一小节几格：4/4=16，3/4=12，6/8=12
+  var sb = opt.gsub || gsub();           // 一拍分几格：4 十六分 / 8 三十二分 / 12 含三连音
+  var barLen = opt.barLen || (sb * 4);    // 一小节几格：4/4=16，3/4=12，6/8=12
   var ts = opt.timeSig || { beats: 4, unit: 4 };
 
   // 把同起点的音合并成和弦
@@ -369,25 +466,41 @@ function buildAbc(notes, opt){
   function pushBar(){
     while (cur >= bar){ out.push('|'); bar += barLen; }
   }
+  function tokenOf(g){
+    if (g.midis.length === 1) return midiToAbc(g.midis[0], keySig);
+    var sorted = g.midis.slice().sort(function(a,b){ return a - b });
+    return '[' + sorted.map(function(m){ return midiToAbc(m, keySig) }).join('') + ']';
+  }
+  /* 三连音单元：12 格制下 4 格 = 一拍三等分，2 格 = 半拍三等分。
+     它的分母不是 2 的幂，abcjs 直接吃「4/48」会报 Duration not representable，
+     所以写成标准 tuplet 记号 (3:2:2 —— 里面每个音先按 3/2 放大（4→6、2→3），
+     再由 tuplet 缩回 2/3，三个合起来正好占满原时值。 */
+  function isTripUnit(d){ return sb === 12 && (d === 4 || d === 2 || d === 8); }
 
-  grouped.forEach(function(g){
+  for (var i = 0; i < grouped.length; ){
+    var g = grouped[i];
     if (g.start > cur){
-      var gap = g.start - cur;
-      out.push('z' + durStr(gap));
+      out.push('z' + durStr(snapAbcDur(g.start - cur, sb)));
       cur = g.start;
       pushBar();
     }
-    var token;
-    if (g.midis.length === 1){
-      token = midiToAbc(g.midis[0], keySig);
-    } else {
-      var sorted = g.midis.slice().sort(function(a,b){ return a - b });
-      token = '[' + sorted.map(function(m){ return midiToAbc(m, keySig) }).join('') + ']';
+    if (isTripUnit(g.dur) && i + 2 < grouped.length){
+      var g2 = grouped[i + 1], g3 = grouped[i + 2];
+      if (g2.dur === g.dur && g3.dur === g.dur &&
+          g2.start === g.start + g.dur && g3.start === g.start + g.dur * 2){
+        var nv = String(g.dur * 3 / 2);
+        out.push('(3:2:2 ' + tokenOf(g) + nv + ' ' + tokenOf(g2) + nv + ' ' + tokenOf(g3) + nv);
+        cur = g.start + g.dur * 3;
+        pushBar();
+        i += 3;
+        continue;
+      }
     }
-    out.push(token + durStr(g.dur));
-    cur += g.dur;
+    out.push(tokenOf(g) + durStr(snapAbcDur(g.dur, sb)));
+    cur = g.start + g.dur;
     pushBar();
-  });
+    i++;
+  }
 
   // 每 8 个 token 断一行，纯为可读性
   var lines = [], line = [];
@@ -401,7 +514,7 @@ function buildAbc(notes, opt){
     'X:1',
     'T:' + title,
     'M:' + ts.beats + '/' + ts.unit,
-    'L:1/16',
+    'L:1/' + (sb * 4),
     'Q:1/4=' + bpm,
     'K:' + keyName,
     lines.join('\n')
@@ -424,16 +537,37 @@ function jpDeg(midi, base){
   return { n: JP_DEG[p].n, acc: JP_DEG[p].acc, oct: Math.floor(d / 12) };
 }
 
-// 时值（单位：十六分音符）→ 一个数字该长什么样
+/* 时值 → 简谱记法。dur 的单位是「一格」，sb = 一拍几格，
+   先换算成「相对四分音符的倍数」再查表 —— 这样 4 格制、8 格制、
+   12 格制（含三连音）共用一套判断，不用给每种网格各写一遍。 */
+var JP_DUR_TABLE = [
+  // 相对四分音符, 延音线数 dash, 减时线条数 u, 是否附点
+  [4,     3, 0, false],   // 全音符
+  [3,     2, 0, false],   // 附点二分
+  [2,     1, 0, false],   // 二分
+  [1.5,   0, 0, true ],   // 附点四分
+  [1,     0, 0, false],   // 四分
+  [0.75,  0, 1, true ],   // 附点八分
+  [2/3,   0, 1, false],   // 三连音时长的一半
+  [0.5,   0, 1, false],   // 八分
+  [0.375, 0, 2, true ],   // 附点十六分
+  [1/3,   0, 1, false],   // 一拍三等分（三连音基本单位）
+  [0.25,  0, 2, false],   // 十六分
+  [0.125, 0, 3, false]    // 三十二分
+];
+
 function jpDur(dur){
-  if (dur >= 8 && dur % 4 === 0) return { dash: dur / 4 - 1, u: 0, aug: false };
-  if (dur === 6) return { dash: 0, u: 0, aug: true };    // 附点四分
-  if (dur === 4) return { dash: 0, u: 0, aug: false };   // 四分
-  if (dur === 3) return { dash: 0, u: 1, aug: true };    // 附点八分
-  if (dur === 2) return { dash: 0, u: 1, aug: false };   // 八分
-  if (dur === 1) return { dash: 0, u: 2, aug: false };   // 十六分
-  if (dur > 8) return { dash: Math.max(1, Math.round(dur / 4) - 1), u: 0, aug: false };
-  return { dash: 0, u: dur >= 2 ? 1 : 2, aug: false };
+  var r = dur / gsub();
+  var best = null, bestD = 1e9;
+  for (var i = 0; i < JP_DUR_TABLE.length; i++){
+    var d = Math.abs(JP_DUR_TABLE[i][0] - r);
+    if (d < bestD){ bestD = d; best = JP_DUR_TABLE[i]; }
+  }
+  if (best && bestD < 0.05) return { dash: best[1], u: best[2], aug: best[3] };
+  // 表外时值：退化成整拍延音线，至少不会画乱
+  var n = Math.round(r);
+  if (n >= 2) return { dash: n - 1, u: 0, aug: false };
+  return { dash: 0, u: n >= 1 ? 0 : 2, aug: false };
 }
 
 function jpNum(cell){
@@ -447,10 +581,12 @@ function jpNum(cell){
 }
 
 // 一个事件：单音、和弦（同起点叠成一列）、休止
-function jpEvent(cells, dur, isRest){
+function jpEvent(cells, dur, isRest, tripHead){
   var st = jpDur(dur);
   var cls = 'jp-chord' + (st.u === 1 ? ' u1' : st.u === 2 ? ' u2' : '');
-  var h = '<span class="jp-ev"><span class="' + cls + '">';
+  var h = '<span class="jp-ev">';
+  if (tripHead) h += '<span class="jp-trip">3</span>';
+  h += '<span class="' + cls + '">';
   if (isRest){
     h += '<span class="jp-num"><sup>&nbsp;</sup><span class="dg">0</span><sub>&nbsp;</sub></span>';
   } else {
@@ -497,6 +633,21 @@ function renderJianpu(notes, keyName, barLen){
     while (cur >= bar){ tokens.push({ type: 'bar' }); bar += barLen; }
   });
 
+  // 三连音：连续三个首尾相接、等长、时值是 1/3 或 1/6 拍的音。
+  // tokens 已按顺序铺开，中间夹了休止就不会相邻，所以相邻即连续。
+  var sb = gsub();
+  if (sb === 12){
+    for (var ti = 0; ti + 2 < tokens.length; ti++){
+      var t1 = tokens[ti], t2 = tokens[ti + 1], t3 = tokens[ti + 2];
+      if (t1.type === 'note' && t2.type === 'note' && t3.type === 'note' &&
+          t1.dur === t2.dur && t2.dur === t3.dur &&
+          (t1.dur === 4 || t1.dur === 2)){
+        t1.tripHead = true;
+        ti += 2;
+      }
+    }
+  }
+
   // 两小节一行
   var lines = [], line = [];
   tokens.forEach(function(tk){
@@ -509,7 +660,7 @@ function renderJianpu(notes, keyName, barLen){
   lines.forEach(function(items){
     var h = '';
     items.forEach(function(tk){
-      h += tk.type === 'rest' ? jpEvent(null, tk.dur, true) : jpEvent(tk.cells, tk.dur, false);
+      h += tk.type === 'rest' ? jpEvent(null, tk.dur, true) : jpEvent(tk.cells, tk.dur, false, tk.tripHead);
     });
     out += '<div class="jp-line">' + h + '</div>';
   });
@@ -1366,7 +1517,7 @@ function rebuildScore(msg){
     state.jianpuSvg = j.jianpuSvg || state.jianpuSvg;
     if (j.musicxml) state.musicxml = j.musicxml;
     state.duration = j.totalUnits || state.duration;
-    if (j.gridSubdiv) state.gridSubdiv = j.gridSubdiv >= 8 ? 8 : 4;
+    if (j.gridSubdiv) state.gridSubdiv = j.gridSubdiv === 12 ? 12 : (j.gridSubdiv >= 8 ? 8 : 4);
     renderScore(state.abc);
     renderJianpuView();
     if (state.view === 'pro') renderPro();
@@ -2386,9 +2537,11 @@ function finish(notes, opt){
   // 拍号：MIDI 文件自带就照抄，没有才退回 4/4。
   // 以前这里完全不看拍号，state.timeSig 一直是默认的 4/4，
   // 结果 3/4 圆舞曲、6/8 复拍子的小节线全部错位。
-  state.gridSubdiv = 4;                       // 本地导入一律按十六分格
+  // 网格：MIDI 里没有三连音时按十六分（4 格/拍），有就换成 12 格/拍，
+  // 这样十六分（3 格）和三连音（4 格）能同时表达。
+  state.gridSubdiv = opt.gsub || 4;
   state.timeSig = opt.timeSig || { beats: 4, unit: 4 };
-  var barLen = Math.max(4, Math.round(state.timeSig.beats * 4 / state.timeSig.unit * 4));
+  var barLen = Math.max(4, Math.round(state.timeSig.beats * 4 / state.timeSig.unit * state.gridSubdiv));
 
   var maxEnd = 0;
   notes.forEach(function(n){ maxEnd = Math.max(maxEnd, n.start + n.dur) });
@@ -2410,10 +2563,12 @@ function finish(notes, opt){
     keySig: sig,
     bpm: opt.bpm || 100,
     barLen: barLen,
-    timeSig: state.timeSig
+    timeSig: state.timeSig,
+    gsub: state.gridSubdiv
   });
 
   state.notes = notes;
+  markTriplets(notes, state.gridSubdiv);    // 三连音补 trip/tpos/tb：改谱走 /api/rebuild 时要靠它
   state.abc = abc;
   state.title = opt.title || '未命名';
   state.bpm = opt.bpm || 100;
@@ -2531,11 +2686,16 @@ async function handleFile(file){
       var parsed = parseMidi(buf);
       var bpm = pickTempo(parsed.tempos, parsed.division);
       setProgress(0.85, '量化音符…');
-      var unitNotes = midiToUnitNotes(parsed.raw, parsed.division);
+      // 有四分之一拍以外的三联音，十六分网格会把它们揉成 1-2-1，
+      // 这时换成 12 格/拍；纯二分的曲子仍走 4 格，谱面符值更干净。
+      var useTrip = detectTriplet(parsed.raw, parsed.division);
+      var sub = useTrip ? 12 : 4;
+      var unitNotes = midiToUnitNotes(parsed.raw, parsed.division, sub);
       setProgress(1, '排版中…');
       finish(unitNotes, { title: name, bpm: bpm,
                           timeSig: pickTimeSig(parsed.timeSigs),
-                          keySig: pickKeySig(parsed.keySigs) });
+                          keySig: pickKeySig(parsed.keySigs),
+                          gsub: sub });
       hideProgress();
 
     } else if (await probeBackend()){
