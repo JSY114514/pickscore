@@ -212,7 +212,12 @@ def _layout(notes, units_per_bar, tonic, rest=True, sub=4):
                 for gm in _g:
                     gd, _gacc, goct = _deg(int(gm), tonic)
                     it.gr.append((gd + (_gacc or ""), goct))
-            for m, _e, _v, _t, _o in sorted(grp, key=lambda z: -z[0]):
+            # 和弦音从低到高排：digits[0] 是最低音，画在 y（最下），
+            # 往后每个音往上抬 CHORD_GAP。以前这里用 -z[0] 降序，
+            # digits[0] 落在最高音上，于是整个和弦竖着画反了 ——
+            # 实测 C4 E4 G4 渲染成 1 在上、5 在下（低音跑到高音头顶），
+            # 和弦一多就看着一团乱，八度点也跟着错位。
+            for m, _e, _v, _t, _o in sorted(grp, key=lambda z: z[0]):
                 d, acc, octv = _deg(m, tonic)
                 it.digits.append(d)
                 it.accs.append(acc)
@@ -411,13 +416,20 @@ def _up_extent(it):
 
 
 def _dn_extent(it):
-    """一个 item 在基线之下占多深（下加点、下划线）。"""
+    """一个 item 在基线之下占多深（下加点、下划线）。
+
+    下加点的实际落点是 cy + 26 + under*4.8，再每个点往下 7px（_draw_item 里）。
+    这里以前写成 32 + 7*(n-1)，既没算 under、也没算最下面那个点的半径：
+    under=3（三十二分）+ 3 个下加点时实际到 cy+54.4，而这里只报 46，
+    于是左手的点和下一行的音符叠在一起 —— 用户那份 MIDI 左手有 359 个音
+    要画 2~3 个下加点，叠得很明显。"""
     dn = 5.0
     if it.under:
         dn = max(dn, 8 + it.under * 4.6 + 5)
     octd = max([-o for o in (it.octs or [])] or [0])
     if octd > 0:
-        dn = max(dn, 32 + 7 * (min(octd, 3) - 1))
+        base = 8 + it.under * 4.6 + 7 if it.under else 13
+        dn = max(dn, base + 7 * (min(octd, 3) - 1) + 3.4)
     return dn
 
 
@@ -426,6 +438,17 @@ def _arc_y(it, yy):
     n = max(0, len(it.digits) - 1)
     octu = max(it.octs or [0])
     return yy - n * CHORD_GAP - 22 - (7 * min(octu, 3) if octu > 0 else 0)
+
+
+def _arc_y_at(it, yy, idx):
+    """和弦里第 idx 个音自己的弧高。
+
+    以前跨小节延音一律用 _arc_y（整个和弦的顶端），和弦有四五个音时弧从最高音
+    头上起飞，落到下一个音的头顶，看着就像一条谁也不挨着的斜线穿过去。"""
+    idx = max(0, min(idx, len(it.digits) - 1))
+    cy = yy - idx * CHORD_GAP
+    o = it.octs[idx] if idx < len(it.octs) else 0
+    return cy - 22 - (7 * min(o, 3) if o > 0 else 0)
 
 
 def _dyn_extent(items, x0, x1):
@@ -451,7 +474,10 @@ def _draw_item(it, y, ink, draw_under=True):
             for k in range(min(octv, 3)):
                 p.append(f'<circle cx="{x+DIGIT_W/2:.1f}" cy="{cy-19-k*7:.1f}" r="1.7" fill="{ink}"/>')
         elif octv < 0:
-            base = cy + 26 + (it.under * 4.8 if draw_under else 10)
+            # 减时线画在 y+8..y+8+under*4.6，下加点得落在它下面；没有减时线时
+            # 紧贴数字下方 13px 就够。以前一律 +26，四分音符的点离字底 20 多像素，
+            # 看着像一行谁都不属于的散点。
+            base = cy + ((8 + it.under * 4.6 + 7) if it.under else 13)
             for k in range(min(-octv, 3)):
                 p.append(f'<circle cx="{x+DIGIT_W/2:.1f}" cy="{base+k*7.0:.1f}" r="1.7" fill="{ink}"/>')
     if draw_under:
@@ -622,21 +648,31 @@ def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
             bar_geo[mi] = (x, max(min_ws[mi], widths[k]))
             x += bar_geo[mi][1]
 
-    def stack(items):
-        return max([len(it.digits) for it in items] or [1])
+    def _line_ext(items):
+        """一行里向上/向下占得最多的像素。和弦高度、八度点、减时线全算进去。"""
+        if not items:
+            return (DIGIT_UP, 5.0)
+        return (max(_up_extent(it) for it in items),
+                max(_dn_extent(it) for it in items))
 
     geo = []
     for a, b in lines:
-        hR = max([stack(mR[i]) if i < len(mR) else 1 for i in range(a, b)] or [1])
-        hL = max([stack(mL[i]) if i < len(mL) else 1 for i in range(a, b)] or [1])
         ch_pad = 18.0 if chords else 0.0               # 和弦符号要单独一层
         tm_pad = 18.0 if _tm_map else 0.0              # rit./accel. 再单独一层，别压和弦
-        top = max(56.0 + ch_pad + tm_pad, (hR - 1) * CHORD_GAP + 42 + ch_pad + tm_pad)
-        gap = max(52, 44 + (hL - 1) * CHORD_GAP) if two_staff else 0
-        geo.append((top, gap, (hL - 1) * CHORD_GAP))
+        r_items = [it for i in range(a, b) if i < len(mR) for it in mR[i]]
+        l_items = [it for i in range(a, b) if i < len(mL) for it in mL[i]]
+        r_up, r_dn = _line_ext(r_items)
+        l_up, l_dn = _line_ext(l_items)
+        # 行顶：右手最高的东西之上留 14px
+        top = max(48.0, r_up + 14) + ch_pad + tm_pad
+        # 右手基线 → 左手基线：以前固定 52px，只按左手和弦高度撑，完全没算右手
+        # 下加点。右手 -1 层 + 3 条减时线时深到 58px，再往上叠左手和弦（26px）
+        # 必然糊在一起。改成「右手最深 + 左手最高 + 16px」，按实际谱面撑。
+        gap = (r_dn + l_up + 16) if two_staff else 0
+        geo.append((top, gap, l_dn))
 
     header_h = 96 if title else 68
-    line_h = [t + g + bot + (62 if two_staff else 34) for (t, g, bot) in geo]
+    line_h = [t + g + b + (34 if two_staff else 24) for (t, g, b) in geo]
     total_h = header_h + sum(line_h) + 36
 
     sig = f'1={_key_letter(tonic, key_name)}　{beats}/{unit}　速度 {int(round(bpm))}'
@@ -793,7 +829,7 @@ def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
                             x1, y1 = carry[m]
                             a2 = first.midi.index(m)
                             x2 = first.x + DIGIT_W / 2
-                            y2 = _arc_y(first, yy)
+                            y2 = _arc_y_at(first, yy, a2)
                             buf.append(f'<path d="M{x1:.1f} {y1:.1f} C{x1+10:.1f} {y1-9:.1f}, '
                                        f'{x2-10:.1f} {y2-9:.1f}, {x2:.1f} {y2:.1f}" fill="none" '
                                        f'stroke="{accent}" stroke-width="1.2" opacity=".85"/>')
@@ -830,8 +866,8 @@ def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
                             a2 = cu.midi.index(m)
                             x1 = pv.x + DIGIT_W / 2
                             x2 = cu.x + DIGIT_W / 2
-                            y1 = _arc_y(pv, yy)
-                            y2 = _arc_y(cu, yy)
+                            y1 = _arc_y_at(pv, yy, a1)
+                            y2 = _arc_y_at(cu, yy, a2)
                             buf.append(f'<path d="M{x1:.1f} {y1:.1f} C{x1+7:.1f} {y1-8:.1f}, '
                                        f'{x2-7:.1f} {y2-8:.1f}, {x2:.1f} {y2:.1f}" fill="none" '
                                        f'stroke="{accent}" stroke-width="1.1" opacity=".8"/>')
@@ -842,7 +878,7 @@ def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
                         for m in last.tie_to:
                             if m in last.midi:
                                 a1 = last.midi.index(m)
-                                carry[m] = (last.x + DIGIT_W - 2, _arc_y(last, yy))
+                                carry[m] = (last.x + DIGIT_W - 2, _arc_y_at(last, yy, a1))
 
                     # 小节线
                     bx = bar_x + bar_w
