@@ -3026,14 +3026,24 @@ async function handleFile(file){
           break;
         } catch (e1){
           var msg1 = e1.message || '';
-          if (msg1.indexOf('409') >= 0 && tries < 3){
+          if (msg1.indexOf('409') >= 0 && tries < 12){
+            /* 后端同一时刻只跑一个任务。以前是死等 5/10/15 秒再撞一次 —— 一首 4 分钟的
+               歌转谱要 200 秒以上，三次撞完必然还是 409，用户看到的就是「报错」。
+               改成贴着 /api/health 的 busySec 实时等：它一闲下来立刻重试，不猜时间。 */
             tries++;
-            var wait = 5 * tries;
-            pipeHold = true;                       /* 重试期间别让轮询把提示词盖掉 */
+            pipeHold = true;
             pipeSeen = {}; pipeIdx = -1;
-            setProgress(0.04, '后端还在跑上一份，' + wait + ' 秒后自动重试（第 ' + tries + '/3 次）…');
-            drawPipe('upload', '等待上一份转完，' + wait + ' 秒后自动重试（第 ' + tries + '/3 次）…', null, 0);
-            await new Promise(function(r){ setTimeout(r, wait * 1000) });
+            var waited = 0;
+            while (waited < 900){
+              var hh = null;
+              try { hh = await (await fetch('api/health', { cache: 'no-store' })).json() } catch (_) {}
+              if (!hh || !hh.busy) break;
+              var bs = Math.round(hh.busySec || 0);
+              setProgress(0.04, '后端正在处理上一份（已跑 ' + bs + ' 秒），本份排队中，转完自动开始…');
+              drawPipe('upload', '后端正在处理上一份（已跑 ' + bs + ' 秒），排队等待中…', null, 0);
+              await new Promise(function(r){ setTimeout(r, 3000) });
+              waited += 3;
+            }
             fd = new FormData();
             fd.append('file', file);
             pipeHold = false;
