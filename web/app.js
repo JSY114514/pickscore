@@ -2063,9 +2063,71 @@ function secToUnits(tm, t, hi){
 
 /* 把量化网格换成真实播放时刻。三连音在网格里是 1/1/2 的近似，
    直接用会听成"前赶后拖"的摇摆感，这里按 1/3 拍精确摆位。 */
+/* 装饰记号 → 实际发声的音型。谱面上画的是符号，试听得把它「演奏」出来：
+   颤音是主音与上方二度来回，波音是三下带过，回音是上下绕一圈。 */
+function ornEvents(midi, vel, t, dur, kind){
+  var v = Math.round(vel * 0.78), o = [];
+  function push(st, ln, m, vv){ o.push({ t: st, dur: Math.max(0.035, ln), midi: m, vel: vv }) }
+  if (kind === 'trill'){
+    /* 收尾 20% 落回主音，不然后面接不上，听着像没弹完 */
+    var tail = Math.min(0.18, dur * 0.2);
+    var body = Math.max(0.10, dur - tail);
+    var n = Math.max(4, Math.round(body * 13));       // 约 13 次/秒
+    var step = body / n;
+    for (var i = 0; i < n; i++){
+      o.push({ t: t + i * step, dur: step * 0.92,
+               midi: (i % 2) ? midi + 2 : midi, vel: v });
+    }
+    push(t + body, Math.max(0.05, tail * 0.95), midi, vel);
+  } else if (kind === 'umordent' || kind === 'mordent'){
+    var ln = Math.min(dur * 0.5, 0.13), s1 = ln / 3;
+    var alt = (kind === 'umordent') ? midi + 2 : midi - 1;
+    push(t, s1 * 0.95, midi, v);
+    push(t + s1, s1 * 0.95, alt, v);
+    push(t + 2 * s1, Math.max(0.05, dur - 2 * s1), midi, vel);
+  } else if (kind === 'turn'){
+    var lt = Math.min(dur * 0.55, 0.18), q = lt / 4;
+    push(t, q * 0.95, midi + 2, v);
+    push(t + q, q * 0.95, midi, v);
+    push(t + 2 * q, q * 0.95, midi - 1, v);
+    push(t + 3 * q, Math.max(0.06, dur - 3 * q), midi, vel);
+  }
+  return o;
+}
+
 function buildEvents(notes, tm){
-  var beatUn = 4;                              // 一拍 = 4 个十六分格
+  /* 一拍几格：4 / 8 / 12。以前这里写死 4，12 格制下三连音的 start 是 0/4/8，
+     而这里按 step=4/3 铺，三个音全挤进第一拍，听着像乱敲。 */
+  var beatUn = state.gridSubdiv || 4;
   var trips = {}, out = [], used = [];
+
+  /* 一拍里正好 5 个或 7 个等间隔起音：五连音 / 七连音。
+     量化网格装不下它们 —— 12 格制一拍 5 个音，间隔只能写成 2 格 3 格混着，
+     谱面上是近视值；但试听必须按真实等分铺，否则节奏听着是散的。
+     只认 5 和 7：6 就是两组三连、9 就是三组三连，已经由 trip 机制管了。 */
+  var byBeat = {};
+  for (var bi = 0; bi < notes.length; bi++){
+    var nb = notes[bi];
+    if (nb.trip) continue;
+    var bk = Math.floor(nb.start / beatUn);
+    (byBeat[bk] = byBeat[bk] || []).push(nb);
+  }
+  Object.keys(byBeat).forEach(function(bk){
+    var g = byBeat[bk].slice().sort(function(x, y){ return x.start - y.start });
+    if (g.length !== 5 && g.length !== 7) return;
+    var step = beatUn / g.length;
+    for (var i = 1; i < g.length; i++){
+      if (Math.abs((g[i].start - g[i-1].start) - step) > step * 0.55) return;
+    }
+    var t0 = Number(bk) * beatUn;
+    g.forEach(function(n2, j){
+      used.push(n2);
+      var s = t0 + j * step;
+      out.push({ t: tm.tOf(s), dur: Math.max(0.02, tm.tOf(s + step) - tm.tOf(s)),
+                 midi: n2.midi, vel: n2.vel });
+    });
+  });
+
   for (var i = 0; i < notes.length; i++){
     var n = notes[i];
     if (n.trip){ (trips[n.trip] = trips[n.trip] || []).push(n) }
@@ -2083,9 +2145,26 @@ function buildEvents(notes, tm){
   for (var q = 0; q < notes.length; q++){
     var n2 = notes[q];
     if (used.indexOf(n2) >= 0) continue;
-    out.push({ t: tm.tOf(n2.start),
-               dur: Math.max(0.05, tm.tOf(n2.start + n2.dur) - tm.tOf(n2.start)),
-               midi: n2.midi, vel: n2.vel });
+    var tS = tm.tOf(n2.start);
+    var dd = Math.max(0.05, tm.tOf(n2.start + n2.dur) - tS);
+
+    /* 倚音：主音之前快速带过，总长不超过主音时长的 16%，最多 120 ms。
+       以前这里完全不管 gr / orn —— 谱面上画了装饰记号，一按试听却是干净的主音。 */
+    var gr = n2.gr || [];
+    if (gr.length){
+      var lead = Math.min(0.12, Math.max(0.05, dd * 0.16));
+      var gs = lead / gr.length;
+      var gStart = Math.max(0, tS - lead);
+      for (var k = 0; k < gr.length; k++){
+        out.push({ t: gStart + k * gs, dur: gs * 0.9,
+                   midi: gr[k], vel: Math.round((n2.vel || 80) * 0.72) });
+      }
+    }
+    if (n2.orn){
+      out = out.concat(ornEvents(n2.midi, n2.vel || 80, tS, dd, n2.orn));
+      continue;
+    }
+    out.push({ t: tS, dur: dd, midi: n2.midi, vel: n2.vel });
   }
   out.sort(function(a,b){ return a.t - b.t || a.midi - b.midi });
   return out;
@@ -2618,7 +2697,7 @@ function probeBackend(){
 function applyBackendResult(data, title){
   if (!data || !data.abc) throw new Error('后端没有返回谱面');
   state.notes = data.notes || [];
-  state.gridSubdiv = (data.gridSubdiv >= 8) ? 8 : 4;
+  state.gridSubdiv = (data.gridSubdiv === 12) ? 12 : (data.gridSubdiv >= 8 ? 8 : 4);
   state.abc = data.abc;
   state.title = title || data.title || '未命名';
   state.bpm = data.bpm || 100;
