@@ -175,7 +175,17 @@ def _group_events(notes, hands, sub=4):
         du = float(max(1, n['dur']))
         tp = n.get('trip')
         tpos = int(n.get('tpos') or 0)
-        if tp and n.get('tb') is not None:
+        tl = n.get('tupl')                       # 5 / 7：五连音、七连音
+        if tl and n.get('tb') is not None:
+            # 五连音 / 七连音：n 个音占满一拍。一拍 = TPQ = 24 tick，
+            # 位置按 round(tpos * 24 / n) 铺（5 → 0/5/10/14/19，7 → 0/3/7/10/14/17/21），
+            # 最后一个音收在拍尾，整拍 tick 收支正好闭合。
+            n_t = int(tl)
+            base = int(round(float(n['tb']) * U))
+            key = base + int(round(tpos * TPQ / float(n_t)))
+            end = base + TPQ if tpos >= n_t - 1 else \
+                  base + int(round((tpos + 1) * TPQ / float(n_t)))
+        elif tp and n.get('tb') is not None:
             # 三连音：位置 = 拍头 + pos×8，时值固定 8 tick（八分 + time-modification 3/2）。
             # 不能用「十六分格 × 6」算——一拍三分的三个音在 1/16 网格上不落整数格，
             # 硬取整会变成 0/6/18，这一拍少掉 6 tick，全曲小节线就往回缩。
@@ -191,6 +201,8 @@ def _group_events(notes, hands, sub=4):
                           'vel': [int(n.get('vel', 80))],
                           'orn': n.get('orn') or None,
                           'trip': tp or 0, 'tpos': tpos if tp else -1,
+                          'tupl': int(tl) if tl else 0,
+                          'tuptpos': tpos if tl else -1,
                           'gr': [int(x) for x in (n.get('gr') or [])[:4]]}
         else:
             if int(n['midi']) not in e['midis']:
@@ -309,8 +321,14 @@ def _rest_xml(ticks, staff):
 
 
 def _note_xml(step, alter, octave, ticks, staff, tie_stop=False, tie_start=False,
-              notations='', grace=False, chord=False, acc=''):
-    t, dots, tup = _type_info(ticks)
+              notations='', grace=False, chord=False, acc='', tupl=None):
+    """tupl = 5 或 7 时走五连音 / 七连音写法：统一印十六分符头，
+    <time-modification> 5:4 / 7:4 让 Verovio 缩回真实长度（5×4.8 = 7×3.43 = 24 tick = 一拍）。
+    这个 Verovio 构建按 <type>+<dot/> 算时值、不看 <duration>，所以 type 必须给 16th。"""
+    if tupl:
+        t, dots, tup = '16th', 0, None
+    else:
+        t, dots, tup = _type_info(ticks)
     body = []
     if grace:
         body.append('<grace slash="yes"/>')
@@ -330,7 +348,11 @@ def _note_xml(step, alter, octave, ticks, staff, tie_stop=False, tie_start=False
         body.append('<dot/>' * dots)
     if acc:
         body.append(acc)
-    if tup:
+    if tupl:
+        body.append('<time-modification><actual-notes>%d</actual-notes>'
+                    '<normal-notes>4</normal-notes><normal-type>16th</normal-type>'
+                    '</time-modification>' % int(tupl))
+    elif tup:
         body.append('<time-modification><actual-notes>%d</actual-notes>'
                     '<normal-notes>2</normal-notes></time-modification>' % tup)
     body.append('<staff>%d</staff>' % staff)
@@ -439,7 +461,10 @@ def build_score_xml(notes, time_sig=(4, 4), fifths=0, bpm=148, pedals=None,
                 b = t // bar_ticks
                 off = t - b * bar_ticks
                 take = min(rem, bar_ticks - off) or (bar_ticks - off)
-                if take not in _LEGAL:            # 段落时值必须是能拆的合法值
+                # 五连音 / 七连音的一个音本来就不是合法时值（5 tick），
+                # 这里再吸附一次会把它拆成 3+3 两个音符，一个音变两个、
+                # 时值还不对。整块原样保留，长度由 <time-modification> 还原。
+                if take not in _LEGAL and not e.get('tupl'):
                     take = max([c for c in _LEGAL if c <= take] or [3])
                 seg[h].setdefault(b, {}).setdefault(off, []).append({
                     'ticks': take, 'ev': e, 'first': first,
@@ -480,7 +505,7 @@ def build_score_xml(notes, time_sig=(4, 4), fifths=0, bpm=148, pedals=None,
                     if it['ticks'] <= 0:
                         continue
                     t = it['ticks']
-                    if t in _LEGAL:
+                    if t in _LEGAL or it['ev'].get('tupl'):
                         continue
                     lo = max([c for c in _LEGAL if c <= t] or [3])
                     hi = min([c for c in _LEGAL if c >= t] or [lo])
@@ -503,7 +528,7 @@ def build_score_xml(notes, time_sig=(4, 4), fifths=0, bpm=148, pedals=None,
             for off in sorted(offmap, reverse=True):
                 for it in reversed(offmap[off]):
                     nv = it['ticks'] + diff
-                    if it['ev'].get('trip') or nv not in _LEGAL:
+                    if it['ev'].get('trip') or it['ev'].get('tupl') or nv not in _LEGAL:
                         continue
                     it['ticks'] = nv
                     done = True
@@ -590,10 +615,18 @@ def build_score_xml(notes, time_sig=(4, 4), fifths=0, bpm=148, pedals=None,
                     # 三连音括号：拍头画开始，第三分画收尾
                     if first and e.get('trip') and int(e.get('tpos', -1)) == 0:
                         head.append('<tuplet type="start" number="1" bracket="yes"/>')
+                    if first and e.get('tupl') and int(e.get('tuptpos', -1)) == 0:
+                        head.append('<tuplet type="start" number="1" bracket="yes"/>')
+                    elif first and e.get('tupl') and \
+                            0 < int(e.get('tuptpos', -1)) < int(e.get('tupl')) - 1:
+                        head.append('<tuplet type="continue" number="1"/>')
                     tail = []                     # 只写在最后一块上
                     if it['last'] and e.get('slur_e'):
                         tail.append('<slur type="stop" number="%d"/>' % e['slur_e'])
                     if it['last'] and e.get('trip') and int(e.get('tpos', -1)) == 2:
+                        tail.append('<tuplet type="stop" number="1"/>')
+                    if it['last'] and e.get('tupl') and \
+                            int(e.get('tuptpos', -1)) == int(e.get('tupl')) - 1:
                         tail.append('<tuplet type="stop" number="1"/>')
                     # 倚音：无时值，写在主音前面
                     if first and k == 0 and e.get('gr'):
@@ -601,7 +634,9 @@ def build_score_xml(notes, time_sig=(4, 4), fifths=0, bpm=148, pedals=None,
                             st, al, oc = spell(gm, key_sig, flat)
                             out.append(_note_xml(st, al, oc, 12, h, grace=True))
                     midis = sorted(e['midis'])
-                    chunks = decompose(it['ticks'])
+                    # 五连音 / 七连音整块输出：decompose 会把 5 tick 拆成 3+2（带延音线），
+                    # 那就成了两个十六分而不是一个五连音音符。
+                    chunks = [it['ticks']] if e.get('tupl') else decompose(it['ticks'])
                     if not chunks:
                         continue
                     for ci, ck in enumerate(chunks):
@@ -622,7 +657,8 @@ def build_score_xml(notes, time_sig=(4, 4), fifths=0, bpm=148, pedals=None,
                             out.append(_note_xml(st, al, oc, ck, h,
                                                  tie_stop=tie_stop, tie_start=tie_start,
                                                  notations=nt, chord=(mi > 0),
-                                                 acc=_accidental_tag(st, al, key_sig)))
+                                                 acc=_accidental_tag(st, al, key_sig),
+                                                 tupl=e.get('tupl') or None))
                     cursor = max(cursor, off + sum(chunks))
             if cursor < bar_ticks:
                 for rk in decompose(bar_ticks - cursor):
