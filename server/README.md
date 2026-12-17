@@ -1,4 +1,4 @@
-# 拾谱 PICKSCORE v0.20.2
+# 拾谱 PICKSCORE v0.20.3
 
 > **本文档是 v0.16.0 时期的版本，正文里的量化链路（1/16 网格）、MusicXML 生成方式（music21）、前端结构（`pickscore.html` 单文件）都已过时。**
 > 现状与准确描述以项目根的两份为准：`技术说明书.md`（架构/算法/API/运维）与 `研发日志.md`（逐版本「问题 → 判断 → 验证」，含证伪的死路）。
@@ -19,6 +19,7 @@ v0.16 的主线是**拍号**：上一版 15 首压测里拍号只对 6/15，是�
 
 ## 版本记录
 
+- **v0.20.3**：鼓轨拦截。通道 10 是 GM 打击乐，那里的「音高」字节是鼓件编号（35 底鼓 / 38 军鼓 / 42 闭镲 / 49 吊镲），不是音高，排进五线谱就是一串无意义的音。`parseMidi` 现在给每个音符带上通道号，收起时整轨剔除：纯鼓 MIDI 直接拒绝并说清原因（"这是鼓轨 MIDI：N 个音符全在通道 10…"），旋律+鼓混在一起的文件只剔鼓、旋律照常出谱（实测混鼓样本 4 旋律音 + 8 击鼓 → 出 4 音，`drumsDropped=8`）。
 - **v0.20.2**：MIDI 转谱专项。① **曲末悬垂音丢失**：`parseMidi` 只收「成对 noteOn/noteOff」的音，轨末没关掉的音直接丢弃 —— 真实导出工具常这样，于是整首的收尾音凭空消失；现在按轨末位置收尾。② **SMPTE 时基被当 PPQ**：`division` 高位为 1 表示帧率时基（不是每拍 tick），实测 `0xE728` 被读成 59176，整首时值全错；现在明确拒绝并提示另存为 PPQ 时基。③ **同音重击丢音**：`open[key]` 用 `ch:note` 作键，没关就重击会覆盖前一个音；改成按标准语义先把前一个关掉。④ **velocity 丢失**：`midiToUnitNotes` 只回 `start/dur/midi`，MIDI 里明明有力度却全丢，转谱出来的简谱打印、在线改谱、试听都没有力度；现在带 `vel`（0–127）。⑤ `division=0` 补除零防御。新增 `midi_bad/` 11 个恶劣样本 + `_test_bad_midi.js`。
 - **v0.20.1**：换歌残留 / 缓存盲区 / 让位条件化。① `finish()` 漏清 `state.tempoMarks`，「先转录有渐慢的曲子 → 再换 MIDI」时旧曲的 `rit.` 会标到新谱第 12 小节；`loadDemo()` 漏清 `jianpuSvg`/`chords`/`tempos`/`gridTimes`/`timeSig`，点示例会显示上一首的简谱、打印会带上上一首的和弦。② `_code_stamp` 只扫 4 个文件，补进 `chords.py`、`config.py`。③ MusicXML 的 `<offset>24</offset>` 改成**本小节头真有和弦时才加**，无和弦时 `rit.` 留在小节头（语义更准）。④ `tempo_marks` 原来在 `/api/transcribe` 里被算 4 遍，改成算一次复用。⑤ 示例曲 `#mNotes` 写死 24，实际 42 音（48 位置 / 6 休止）。正结论：abcjs 会把同一音符的多个注记自动垂直堆叠，ABC 端不需要像 Verovio 那样避让。
 - **v0.20.0**：速度曲线乐句级平滑 + 四端标 `rit.`/`accel.`。① `_tempo_curve` 从三点中值改成「五点中值 + (1,2,1) 加权均值」，把整句渐慢的锯齿抹成斜坡。② 新增 `beats.tempo_marks()`，判据「连续 ≥3 小节单向变化 且 总幅度 ≥6%」，返回 `[{bar, kind, pct}]`。③ 四端消费：ABC（`voice==1` 插注解）、MusicXML（`<words font-style="italic">`）、简谱（独立一层 `yy-62`）、在线改谱（`tempoMarks` 字段）。④ 踩坑：JSON 过来的 key 是字符串 `"2"`，查表用 int 永远取不到，三端都得 `int()` 归一化；直调 Python 正常、过 HTTP 才红。⑤ 负结论：这个 Verovio 构建不响应 `<words>` 的 `default-y` / `relative-y`，只能靠 `<offset>` 水平让开。
