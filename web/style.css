@@ -258,6 +258,7 @@ input[type=text]::placeholder{color:var(--faint)}
 .jp-num sup{margin-bottom:3px}
 .jp-num sub{margin-top:3px}
 .jp-aug{font-size:.85em;line-height:.4;margin-left:1px;padding-bottom:6px}
+.jp-trip{font-size:.72em;line-height:1;color:#B4762A;font-style:italic;font-weight:600;padding-bottom:7px}
 .jp-dash{font-size:.95em;padding-bottom:2px;color:#33384A}
 .jp-empty{
   padding:34px 12px;text-align:center;color:#7A7160;font-size:13.5px;line-height:1.9;
