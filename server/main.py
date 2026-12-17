@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-拾谱后端 v0.18.0
+拾谱后端 v0.19.0
 两条引擎，自动选路：
   piano  —— Transkun v2（半 CRF 事件级钢琴转录，MAESTRO v3 onset+offset F1 0.983）
   basic  —— basic-pitch（通用单声部 / 轻复音，兜底）
@@ -26,7 +26,7 @@ TMP = BASE_DIR / "tmp"
 TMP.mkdir(exist_ok=True)
 CACHE_DIR = BASE_DIR / "cache"          # 同一份音频 + 同一套参数，第二次直接秒出
 CACHE_DIR.mkdir(exist_ok=True)
-CACHE_VERSION = "0.18.0"           # 0.11.0：MusicXML 改为按格自建，旧缓存里的谱面时间轴是错的，必须重算
+CACHE_VERSION = "0.19.0"           # 0.11.0：MusicXML 改为按格自建，旧缓存里的谱面时间轴是错的，必须重算
 
 
 def _code_stamp() -> str:
@@ -90,7 +90,7 @@ SEG_HOP = CFG["seg_hop"]                # 每段前进步长，8→12 可省 1/3
 SEP_MODEL = CFG["sep_model"]            # 人声/伴奏分离，2-stem，CPU 可跑
 DEMUCS_MODEL = CFG["demucs_model"]      # 6-stem，能单独把钢琴轨拿出来的就是它
 
-app = FastAPI(title="拾谱 API", version="0.18.0")
+app = FastAPI(title="拾谱 API", version="0.19.0")
 
 # 网页版（豆包托管 / 本地 html）要能跨域调本机后端；后端只监听 127.0.0.1，不对外
 app.add_middleware(
@@ -222,7 +222,7 @@ def _cleanup_old_tmp(days=None):
 
 @app.on_event("startup")
 def _on_start():
-    _LOG.info("拾谱后端 0.18.0 启动，tmp=%s", TMP)
+    _LOG.info("拾谱后端 0.19.0 启动，tmp=%s", TMP)
     _cleanup_old_tmp()
     # 冷启动预热：piano 模型是懒加载的，第一次点「开始」要干等 15~20 s。
     # 这里起个后台线程先把权重读进内存，用户上传的时候已经就绪。
@@ -713,7 +713,7 @@ def build_abc(notes, title='未命名', key_name='C', key_sig=None, bpm=100,
                 grouped.append({"start": st0, "dur": max(1, int(n["dur"])),
                                 "midis": [n["midi"]], "gr": gr, "orn": n.get("orn"),
                                 "trip": n.get("trip"), "tpos": n.get("tpos"),
-                                "tb": n.get("tb"),
+                                "tb": n.get("tb"), "tupl": n.get("tupl"),
                                 "idxs": [order[k]]})
             else:
                 g = grouped[index[st0]]
@@ -811,10 +811,61 @@ def build_abc(notes, title='未命名', key_name='C', key_sig=None, bpm=100,
                 trip_at.setdefault(int(_g["tb"]), {})[int(_g.get("tpos") or 0)] = _gi
         trip_done = set()
 
+        # 五连音 / 七连音：同一拍的 n 个音写成 (n:4:n，每个音按十六分书写（sub//4 格），
+        # abcjs 按 4/n 缩放，n 个正好把一拍（sub 格）占满。7 先查，5 后查，互斥。
+        tupl_at = {}
+        for _gi, _g in enumerate(grouped):
+            if _g.get("tupl") and _g.get("tb") is not None:
+                tupl_at.setdefault((int(_g["tb"]), int(_g["tupl"])), {})[
+                    int(_g.get("tpos") or 0)] = _gi
+        tupl_done = set()
+
         gi = 0
         while gi < len(grouped):
             g = grouped[gi]
             tb = int(g["tb"]) if g.get("tb") is not None else None
+            # ---- 五连音 / 七连音 ----
+            handled = False
+            if tb is not None and g.get("tupl"):
+                for _n in (7, 5):
+                    key = (tb, _n)
+                    mem = tupl_at.get(key)
+                    if not mem or key in tupl_done:
+                        continue
+                    if set(mem) != set(range(_n)):
+                        continue
+                    vs = sorted(mem.values())
+                    if vs != list(range(vs[0], vs[-1] + 1)):
+                        continue
+                    tupl_done.add(key)
+                    s0 = tb
+                    if s0 > st["cursor"]:
+                        flush_gap(s0)
+                        st["cursor"] = s0
+                    close_bars(s0 // bar_len)
+                    if out:
+                        out.append(" ")
+                    out.append("(%d:4:%d" % (_n, _n))
+                    for t in range(_n):
+                        gg = grouped[mem[t]]
+                        pref = ((chord_prefix(s0) + ped_prefix(s0 // bar_len)
+                                 + dyn_prefix(s0 // bar_len)) if t == 0 else "")
+                        sl_o = "(" if any(x in slur_open for x in gg["idxs"]) else ""
+                        sl_c = ")" if any(x in slur_close for x in gg["idxs"]) else ""
+                        out.append(" " + pref + sl_o + token_of(gg) + str(max(1, sub // 4)) + sl_c)
+                        if trace:
+                            trail.append({"v": voice, "b": s0 // bar_len,
+                                          "t": next_tok(s0 // bar_len),
+                                          "n": list(gg["idxs"]), "c": 0})
+                        else:
+                            next_tok(s0 // bar_len)
+                    st["last"] = ("note", s0, s0 + sub, sub)
+                    st["cursor"] = max(st["cursor"], s0 + sub)
+                    gi = vs[-1] + 1
+                    handled = True
+                    break
+            if handled:
+                continue
             mem = trip_at.get(tb) if tb is not None else None
             contig = (mem and set(mem) == {0, 1, 2}
                       and sorted(mem.values()) == list(range(min(mem.values()),
@@ -837,7 +888,7 @@ def build_abc(notes, title='未命名', key_name='C', key_sig=None, bpm=100,
                     # 漏掉就会出现只有 ( 没有 ) 的半截弧，ABC 直接报错
                     sl_o = "(" if any(x in slur_open for x in gg["idxs"]) else ""
                     sl_c = ")" if any(x in slur_close for x in gg["idxs"]) else ""
-                    out.append(pref + sl_o + token_of(gg) + str(sub // 2) + sl_c)
+                    out.append(" " + pref + sl_o + token_of(gg) + str(sub // 2) + sl_c)
                     if trace:
                         trail.append({"v": voice, "b": s0 // bar_len,
                                       "t": next_tok(s0 // bar_len),
@@ -2008,7 +2059,7 @@ def transcribe(wav_path: pathlib.Path, title='未命名', engine='auto', separat
         "abcMap": abc_map,
         "jianpuSvg": jianpu_svg,
         "timeSig": {"beats": time_sig[0], "unit": time_sig[1]},
-        "notes": [{k: n[k] for k in ("start", "dur", "midi", "vel", "trip", "tpos", "tb", "gr", "orn") if k in n} for n in notes],
+        "notes": [{k: n[k] for k in ("start", "dur", "midi", "vel", "trip", "tpos", "tb", "tupl", "gr", "orn") if k in n} for n in notes],
         "tempos": tempos,
         "gridTimes": ([round(x - grid[0], 3) for x in grid] if grid else []),
         # 网格是相对「第一拍」给的（谱面从第一拍开始，前置的静音不要），
@@ -2073,7 +2124,7 @@ def download_audio(url: str, outdir: pathlib.Path) -> pathlib.Path:
 def health():
     import importlib.util as _iu
     return {
-        "ok": True, "name": "pickscore", "version": "0.18.0",
+        "ok": True, "name": "pickscore", "version": "0.19.0",
         "engines": ["auto", "piano", "basic"],
         "modes": ["fast", "refine"],
         "separators": {
@@ -2128,7 +2179,7 @@ async def api_jianpu_print(body: PrintIn):
         ts = (int(body.timeSig.get("beats", 4)), int(body.timeSig.get("unit", 4)))
         # 190mm 版心 ÷ 1120px → 277mm 版心高 ≈ 1630px
         page_h = int(round(1630 * (1120.0 / width)))
-        notes = [{k: n[k] for k in ("start", "dur", "midi", "vel", "trip", "tpos", "tb") if k in n} for n in body.notes]
+        notes = [{k: n[k] for k in ("start", "dur", "midi", "vel", "trip", "tpos", "tb", "tupl") if k in n} for n in body.notes]
         pages = await run_in_threadpool(
             lambda: JI.render_jianpu(notes, bpm=float(body.bpm), key_name=body.keyName,
                                      time_sig=ts, width=width, title=body.title[:60],
@@ -2231,6 +2282,17 @@ async def api_rebuild(body: RebuildIn):
                 for k in ("tpos", "tb"):
                     if n.get(k) is not None:
                         item[k] = int(n[k])
+            # 五连音 / 七连音同样要原样带回去，否则改一个音就退化成不规则的十六分
+            if n.get("tupl"):
+                try:
+                    _t = int(n["tupl"])
+                    if _t in (5, 7):
+                        item["tupl"] = _t
+                        for k in ("tpos", "tb"):
+                            if n.get(k) is not None:
+                                item[k] = int(n[k])
+                except Exception:
+                    pass
             if n.get("orn"):
                 item["orn"] = n["orn"]
             if n.get("gr"):
