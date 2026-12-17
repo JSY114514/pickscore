@@ -26,6 +26,7 @@ var state = {
   timeSig: { beats: 4, unit: 4 },
   gridTimes: null,   // 拍点真实秒数（一格→秒 的精确映射，1.00× 与原曲同速）
   gridSubdiv: 4,     // 一拍分几格：4=十六分（默认），8=三十二分（密集曲自动加密）
+  tempoMarks: null,  // 乐句级 rit./accel.：{小节号(0基): 'rit'|'accel'}
   view: 'staff'
 };
 
@@ -507,7 +508,16 @@ function buildAbc(notes, opt){
 
   var out = [], cur = 0, bar = barLen;
   function pushBar(){
-    while (cur >= bar){ out.push('|'); bar += barLen; }
+    while (cur >= bar){
+      out.push('|');
+      /* 乐句级速度记号：后端按「连续 ≥3 小节单向、总幅度 ≥6%」判出来的，
+         绑在下一小节的第一个音上（ABC 的 "文本" 注解就落在后续音符上方）。 */
+      var nb = Math.round(bar / barLen);
+      if (opt.tempoMarks && opt.tempoMarks[nb]){
+        out.push('"' + (opt.tempoMarks[nb] === 'accel' ? 'accel.' : 'rit.') + '"');
+      }
+      bar += barLen;
+    }
   }
   function tokenOf(g){
     if (g.midis.length === 1) return midiToAbc(g.midis[0], keySig);
@@ -1566,7 +1576,8 @@ function rebuildScore(msg){
       pedals: state.pedals || [],
       chords: state.chords || [],
       gridTimes: state.gridTimes || [],
-      gridSubdiv: gsub()
+      gridSubdiv: gsub(),
+      tempoMarks: state.tempoMarks || {}
     })
   }).then(function(r){
     if (!r.ok) throw new Error('HTTP ' + r.status);
@@ -1689,7 +1700,8 @@ function printJianpu(){
       timeSig: state.timeSig || { beats: 4, unit: 4 },
       title: state.title || '曲谱',
       gridSubdiv: gsub(),
-      chords: (state.chords || []).map(function(c){ return { start: c.start, label: c.label }; })
+      chords: (state.chords || []).map(function(c){ return { start: c.start, label: c.label }; }),
+      tempoMarks: state.tempoMarks || {}
     })
   }).then(function(r){
     if (!r.ok) throw new Error('HTTP ' + r.status);
@@ -2704,7 +2716,8 @@ function finish(notes, opt){
     bpm: opt.bpm || 100,
     barLen: barLen,
     timeSig: state.timeSig,
-    gsub: state.gridSubdiv
+    gsub: state.gridSubdiv,
+    tempoMarks: state.tempoMarks || null
   });
 
   state.notes = notes;
@@ -2764,6 +2777,12 @@ function applyBackendResult(data, title){
   state.title = title || data.title || '未命名';
   state.bpm = data.bpm || 100;
   state.tempos = (data.tempos && data.tempos.length > 1) ? data.tempos : null;
+  // 乐句级 rit./accel.：后端给的 [{bar,kind,pct}] 转成 {bar:kind}，改谱重排时标回谱面
+  state.tempoMarks = null;
+  if (data.tempoMarks && data.tempoMarks.length){
+    state.tempoMarks = {};
+    data.tempoMarks.forEach(function(m){ state.tempoMarks[m.bar] = m.kind });
+  }
   state.gridTimes = (data.gridTimes && data.gridTimes.length > 8) ? data.gridTimes : null;
   state.keyName = data.keyName || 'C';
   state.keyFifths = data.keyFifths || 0;
