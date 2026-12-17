@@ -104,7 +104,7 @@ def _dur_symbol(beats: float):
 class _Item:
     __slots__ = ("digits", "accs", "octs", "midi", "under", "dot", "dashes",
                  "x", "w", "start", "end", "beat", "rest", "tie_from", "tie_to",
-                 "vel", "trip", "orn", "gr")
+                 "vel", "trip", "tupl", "tb", "orn", "gr", "gr_step")
 
     def __init__(self):
         self.digits = []
@@ -124,8 +124,11 @@ class _Item:
         self.tie_to = set()
         self.vel = 80
         self.trip = 0
+        self.tupl = 0
+        self.tb = 0
         self.orn = None
         self.gr = None
+        self.gr_step = 11.0            # 倚音横向间距；前一音太近时由 render 收缩
 
 
 def _item_w(it):
@@ -166,10 +169,13 @@ def _layout(notes, units_per_bar, tonic, rest=True, sub=4):
     head = {}
     tail = {}
     gr_map = {}
+    tupl_map = {}
     for n in notes:
         st, en = n["start"], min(n["start"] + n["dur"], bars * units_per_bar)
         if n.get("gr") and n["start"] not in gr_map:
             gr_map[n["start"]] = n["gr"][:3]
+        if n.get("tupl") and n["start"] not in tupl_map:
+            tupl_map[n["start"]] = (int(n["tupl"]), int(n.get("tb") or 0))
         first = True
         while st < en:
             bar = int(st // units_per_bar)
@@ -213,6 +219,9 @@ def _layout(notes, units_per_bar, tonic, rest=True, sub=4):
                 it.octs.append(octv)
                 it.midi.append(m)
             it.trip = next((t for _m, _e, _v, t, _o in grp if t), 0)
+            it.tupl = tupl_map.get(st, 0)
+            it.tb = it.tupl[1] if it.tupl else 0
+            it.tupl = it.tupl[0] if it.tupl else 0
             it.under, it.dot, it.dashes = _dur_symbol((it.end - it.start) / float(sub))
             if it.trip:
                 # 三连音按八分写一条减时线：三个音各占 1/3 拍，画两条会显得像十六分。
@@ -457,9 +466,9 @@ def _draw_item(it, y, ink, draw_under=True):
         # 起点放在主音数字中心左边，多个倚音往左排，不压到前一个音上。
         top_g = y - (len(it.digits) - 1) * CHORD_GAP
         cx0 = x + DIGIT_W / 2
-        step_g = 11.0
+        step_g = getattr(it, "gr_step", 11.0) or 11.0
         for gi, (gd, goct) in enumerate(grs):
-            gx = cx0 - 13 - (len(grs) - 1 - gi) * step_g
+            gx = cx0 - min(13.0, 5.0 + step_g * 0.7) - (len(grs) - 1 - gi) * step_g
             gy = top_g - 13
             p.append(f'<text x="{gx:.1f}" y="{gy:.1f}" font-size="11" fill="{ink}" '
                      f'text-anchor="middle">{gd}</text>')
@@ -520,6 +529,17 @@ def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
                 base, rem = sub // 3, sub - (sub // 3) * 3
                 m["start"] = int(n["tb"]) + tpos * base + min(tpos, rem)
                 m["dur"] = base + (1 if tpos >= 3 - rem else 0)
+                fixed.append(m)
+            elif n.get("tupl") and n.get("tb") is not None:
+                # 五连音 / 七连音：简谱画不出 1/12 拍以下的符值，按 sub/n 均分
+                # （余数摊给前几个），把一拍填满就行，视觉上有「5」/「7」标着。
+                n_t = int(n["tupl"])
+                tpos = int(n.get("tpos") or 0)
+                base = max(1, sub // n_t)
+                rem = max(0, sub - base * n_t)
+                m = dict(n)
+                m["start"] = int(n["tb"]) + tpos * base + min(tpos, rem)
+                m["dur"] = base + (1 if tpos < rem else 0)
                 fixed.append(m)
             else:
                 fixed.append(n)
@@ -684,6 +704,32 @@ def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
                             it.x = x0 + step * k
                         trip_marks.append((x0, x1))
 
+                    # 五连音 / 七连音：同拍同组的音等距排开，上方标小 5 / 7
+                    tupls = {}
+                    for it in items:
+                        if it.tupl:
+                            tupls.setdefault((it.tupl, it.tb), []).append(it)
+                    tupl_marks = []
+                    for key, g in tupls.items():
+                        n_t = key[0]
+                        if len(g) < n_t:
+                            continue
+                        g.sort(key=lambda z: z.x)
+                        x0, x1 = g[0].x, g[-1].x
+                        step = (x1 - x0) / max(1, len(g) - 1)
+                        for k, it in enumerate(g):
+                            it.x = x0 + step * k
+                        tupl_marks.append((x0, x1, n_t))
+
+                    # 倚音避让：前一个音压得太近就收窄间距，免得小数字叠在一起
+                    prev_right = -1e9
+                    for it in items:
+                        if it.gr:
+                            room = (it.x + DIGIT_W / 2) - prev_right
+                            n_g = max(1, len(it.gr))
+                            it.gr_step = max(5.5, min(11.0, (room - 5.0) / n_g))
+                        prev_right = it.x + DIGIT_W
+
                     # 力度记号：上声部往上让、下声部往下让，各自躲开自己这一行的
                     # 上加点 / 下加点 / 和弦 / 装饰音 / 三连音（v0.11.1 修遮挡）
                     d_now = _dyn_of(items)
@@ -753,6 +799,11 @@ def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
                         mx = (tx1 + tx2) / 2 + DIGIT_W / 2
                         buf.append(f'<text x="{mx:.1f}" y="{yy-27:.1f}" font-size="11" font-style="italic" '
                                    f'fill="{accent}" text-anchor="middle" opacity=".9">3</text>')
+
+                    for tx1, tx2, n_t in tupl_marks:
+                        mx = (tx1 + tx2) / 2 + DIGIT_W / 2
+                        buf.append(f'<text x="{mx:.1f}" y="{yy-27:.1f}" font-size="11" font-style="italic" '
+                                   f'fill="{accent}" text-anchor="middle" opacity=".9">{n_t}</text>')
 
                     # 小节内相邻同音的延音弧
                     for i1 in range(1, len(items)):
