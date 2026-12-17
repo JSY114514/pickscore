@@ -104,7 +104,7 @@ def _dur_symbol(beats: float):
 class _Item:
     __slots__ = ("digits", "accs", "octs", "midi", "under", "dot", "dashes",
                  "x", "w", "start", "end", "beat", "rest", "tie_from", "tie_to",
-                 "vel", "trip", "orn")
+                 "vel", "trip", "orn", "gr")
 
     def __init__(self):
         self.digits = []
@@ -125,6 +125,7 @@ class _Item:
         self.vel = 80
         self.trip = 0
         self.orn = None
+        self.gr = None
 
 
 def _item_w(it):
@@ -164,8 +165,11 @@ def _layout(notes, units_per_bar, tonic, rest=True, sub=4):
     slots = {}
     head = {}
     tail = {}
+    gr_map = {}
     for n in notes:
         st, en = n["start"], min(n["start"] + n["dur"], bars * units_per_bar)
+        if n.get("gr") and n["start"] not in gr_map:
+            gr_map[n["start"]] = n["gr"][:3]
         first = True
         while st < en:
             bar = int(st // units_per_bar)
@@ -195,6 +199,13 @@ def _layout(notes, units_per_bar, tonic, rest=True, sub=4):
             it.beat = int(st // sub)
             it.end = max(e for _m, e, _v, _t, _o in grp)
             it.orn = next((o for _m, _e, _v, _t, o in grp if o), None)
+            _g = gr_map.get(st)
+            if _g:
+                # 倚音在主音左上角，画成小号数字 + 一条小斜线（简谱惯例）
+                it.gr = []
+                for gm in _g:
+                    gd, _gacc, goct = _deg(int(gm), tonic)
+                    it.gr.append((gd + (_gacc or ""), goct))
             for m, _e, _v, _t, _o in sorted(grp, key=lambda z: -z[0]):
                 d, acc, octv = _deg(m, tonic)
                 it.digits.append(d)
@@ -439,6 +450,26 @@ def _draw_item(it, y, ink, draw_under=True):
             yy = y + 8 + l * 4.6
             p.append(f'<line x1="{x:.1f}" y1="{yy:.1f}" x2="{x+DIGIT_W:.1f}" y2="{yy:.1f}" '
                      f'stroke="{ink}" stroke-width="1.4"/>')
+    grs = getattr(it, "gr", None)
+    if grs:
+        # 倚音：主音左上方一串小数字，带小斜线。以前简谱完全不画倚音，
+        # 五线谱上有、简谱上没有，同一个音在两边对不上。
+        # 起点放在主音数字中心左边，多个倚音往左排，不压到前一个音上。
+        top_g = y - (len(it.digits) - 1) * CHORD_GAP
+        cx0 = x + DIGIT_W / 2
+        step_g = 11.0
+        for gi, (gd, goct) in enumerate(grs):
+            gx = cx0 - 13 - (len(grs) - 1 - gi) * step_g
+            gy = top_g - 13
+            p.append(f'<text x="{gx:.1f}" y="{gy:.1f}" font-size="11" fill="{ink}" '
+                     f'text-anchor="middle">{gd}</text>')
+            if goct > 0:
+                p.append(f'<circle cx="{gx:.1f}" cy="{gy-8:.1f}" r="1.1" fill="{ink}"/>')
+            elif goct < 0:
+                p.append(f'<circle cx="{gx:.1f}" cy="{gy+9:.1f}" r="1.1" fill="{ink}"/>')
+            # 倚音底部一条短弧，和主音分开；不画斜线，斜线一挤就跟数字糊成一团
+            p.append(f'<path d="M{gx-4.5:.1f} {gy+2.4:.1f} Q{gx:.1f} {gy+5.4:.1f} {gx+4.5:.1f} {gy+2.4:.1f}" '
+                     f'fill="none" stroke="{ink}" stroke-width="0.8"/>')
     orn = getattr(it, "orn", None)
     if orn:
         # 简谱的装饰音写在数字上方：tr 颤音、∿ 上波音、∼ 下波音、∽ 回音
