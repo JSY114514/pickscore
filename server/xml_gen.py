@@ -575,12 +575,15 @@ def build_score_xml(notes, time_sig=(4, 4), fifths=0, bpm=148, pedals=None,
         # 由 beats.tempo_marks 提前判出来（连续 ≥3 小节单向、总幅度 ≥6%）。
         _tm = _tm_map.get(b)
         if _tm:
-            # 挪到小节第 2 拍：小节头常被和弦符号/段落字母占着，同一层会压字。
-            # Verovio 这个构建不认 words 的 default-y，只能靠水平错开。
+            # 小节头如果被和弦 <harmony> 占着，就挪到第 2 拍错开——
+            # Verovio 这个构建不认 words 的 default-y / relative-y，只能靠水平让位。
+            # 本小节头没有和弦就别挪，留在小节头才符合「从这里开始渐慢」的语义。
+            _has_ch = bool((chord_at.get(b) or {}).get(0))
             out.append('<direction placement="above"><direction-type>'
                        '<words font-style="italic">%s</words>'
-                       '</direction-type><offset>%d</offset><staff>1</staff></direction>'
-                       % ("accel." if _tm == "accel" else "rit.", TPQ))
+                       '</direction-type>%s<staff>1</staff></direction>'
+                       % ("accel." if _tm == "accel" else "rit.",
+                          ('<offset>%d</offset>' % TPQ) if _has_ch else ''))
 
         # 力度：第 1 轨，小节头按平均力度分六档，档位变了才写
         if dyn:
