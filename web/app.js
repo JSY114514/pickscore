@@ -86,6 +86,15 @@ function parseMidi(buffer){
   var division = u16();
   p += hlen - 6;
 
+  // division 高位为 1 表示 SMPTE 时间码（帧率 + 每帧 tick），不是「每四分音符多少 tick」。
+  // 这种文件的 tick 要先经帧率换算成秒，而 MIDI 里没有 tempo 就没法折回拍，
+  // 硬当 PPQ 用会让整首时值错得离谱（实测 division=0xE728 被读成 59176）。
+  // SMPTE 只在影视配乐同步里出现，宁可明确拒绝，也不要排出错谱。
+  if (division & 0x8000){
+    throw new Error('这是 SMPTE 时间码格式的 MIDI（division=0x' + division.toString(16) +
+                    '），不按拍记录，无法排成谱。请在 DAW 里另存为普通 MIDI（PPQ 时基）再导入。');
+  }
+
   var raw = [];   // {midi, tick, durTick, vel}
   var tempos = [];
   var timeSigs = [];   // {tick, num, den}  —— 来自 meta FF 58
@@ -125,7 +134,13 @@ function parseMidi(buffer){
         var note = dv.getUint8(p++), vel = dv.getUint8(p++);
         var ch = status & 0x0F, key = ch + ':' + note;
         if (type === 0x90 && vel > 0){
-          if (!open[key]) open[key] = {tick: tick, vel: vel};
+          var prev = open[key];
+          if (prev){
+            // 同通道同音高没关就重击：按标准语义先把前一个关掉。
+            // 以前直接覆盖 open[key]，前一个音凭空消失（颤音、踏板共鸣处会丢音）。
+            raw.push({midi: note, tick: prev.tick, durTick: Math.max(tick - prev.tick, 1), vel: prev.vel});
+          }
+          open[key] = {tick: tick, vel: vel};
         } else {
           var o = open[key];
           if (o){
@@ -140,6 +155,13 @@ function parseMidi(buffer){
       } else {
         break; // 不认识的字节，止损
       }
+    }
+    // 轨末还剩没关掉的音：真实导出工具常这样（尤其最后一个音），以前直接丢弃，
+    // 于是整首的收尾音凭空消失。按轨末位置收尾，时值至少 1 tick。
+    for (var k in open){
+      var left = open[k];
+      raw.push({midi: parseInt(k.slice(k.indexOf(':') + 1), 10),
+                tick: left.tick, durTick: Math.max(tick - left.tick, 1), vel: left.vel});
     }
     p = end;
   }
@@ -282,12 +304,19 @@ function markTuplets(notes, sb){
    被四舍五入成 1-2-1 的畸形节奏。 */
 function midiToUnitNotes(raw, division, sub){
   var sb = sub || 4;
+  // 时基为 0 会让下面所有除法变成 Infinity/NaN，谱面直接崩，这里先拦掉。
+  if (!division || division <= 0){
+    throw new Error('这个 MIDI 的时基是 0（division=0），没法判断音符位置，文件可能已损坏。');
+  }
   var grid = division / sb;
   var out = raw.map(function(n){
     return {
       start: Math.round(n.tick / grid),
       dur:   Math.max(1, Math.round(n.durTick / grid)),
-      midi:  n.midi
+      midi:  n.midi,
+      // 解析出来的 velocity（0-127）必须带下去：以前这里只有三个字段，
+      // MIDI 转谱出来的谱面和试听全都没有力度，白丢一路信息。
+      vel:   n.vel || 80
     };
   });
   // 起点对齐 + 去掉完全重复（多轨同音）
