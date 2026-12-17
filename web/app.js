@@ -2728,6 +2728,9 @@ function finish(notes, opt){
   state.bpm = opt.bpm || 100;
   state.tempos = null;
   state.gridTimes = null;
+  // 本地/MIDI 结果没有速度曲线，就必须把上一次转录留下的 rit./accel. 一起清掉，
+  // 否则换歌后旧曲的记号会标到新谱上（tempos 清了它却留着，是个漏项）
+  state.tempoMarks = null;
   state.keyName = k[0];
   state.keySig = sig;
   state.duration = maxEnd;
@@ -3149,8 +3152,17 @@ function loadDemo(){
   state.bpm = 100;
   state.keyName = 'C';
   state.notes = DEMO_NOTES;
+  // 示例是硬编码 ABC，不经过 buildAbc / 后端，所以上一首转录留下的产物必须全清：
+  // jianpuSvg 不清 → 简谱区显示的还是上一首；chords / tempoMarks 不清，
+  // 后续打印和改谱会把上一首的和弦、rit. 标到小星星上；tempos / gridTimes 不清，试听会跟错时间轴。
+  state.jianpuSvg = null;
+  state.tempoMarks = null;
+  state.chords = [];
+  state.tempos = null;
+  state.gridTimes = null;
+  state.timeSig = { beats: 4, unit: 4 };
   document.getElementById('resTitle').textContent = '小星星（示例）';
-  document.getElementById('mNotes').textContent = '24';
+  document.getElementById('mNotes').textContent = String(state.notes.length);
   document.getElementById('mKey').textContent = 'C 大调';
   document.getElementById('mBpm').textContent = '100';
   document.getElementById('mDur').textContent = '—';
