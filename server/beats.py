@@ -999,10 +999,53 @@ def _tempo_curve(beats, bpm, meter_n, meter_unit, dbi=0):
             span = avg * meter_n
         out.append(60.0 * qpb / span if span > 0 else float(bpm))
         i += 1
-    if len(out) >= 3:                          # 三点中值平滑，压掉单拍抖动
+    if len(out) >= 5:                          # 乐句级平滑：五点中值 + 三点加权均值
+        # 三点中值只压单小节抖动，碰上「一整句渐慢」这种真走势时，
+        # 每小节都在变、中值拿到的还是原值，曲线照样锯齿。
+        # 先五点中值（把 ≤2 小节的毛刺整段抹平），再做一次 (1,2,1) 加权均值
+        # （让台阶变斜坡），句内走平、句间过渡自然，真正的 rit./accel. 保留下来。
+        sm = list(out)
+        for k in range(2, len(out) - 2):
+            sm[k] = float(np.median(out[k - 2:k + 3]))
+        for k in range(1, len(out) - 1):
+            sm[k] = (sm[k - 1] + 2.0 * sm[k] + sm[k + 1]) / 4.0
+        out = sm
+    elif len(out) >= 3:                        # 太短（1–4 小节）时退回三点中值
         sm = list(out)
         for k in range(1, len(out) - 1):
             sm[k] = float(np.median(out[k - 1:k + 2]))
         out = sm
     return [round(bpm if abs(x / bpm - 1) < 0.02 else max(20.0, min(300.0, x)), 1)
             for x in out]
+
+
+def tempo_marks(tempos, bpm):
+    """从速度曲线里挑出真正的 rit. / accel. 段落，返回 [{bar, kind, pct}]。
+
+    谱面标这些记号的价值在于「演奏者看得出这里该慢/该快」，所以门槛不能低：
+    连续 ≥3 小节单向变化、总幅度 ≥6%，才认。单小节的 ±2% 抖动是测量噪声，
+    标上去整首谱都是记号，反而没人看。
+    bar 是从 0 开始的小节号，pct 是相对全局速度的百分比变化（带符号）。
+    """
+    if not tempos or bpm <= 0:
+        return []
+    n = len(tempos)
+    if n < 3:
+        return []
+    marks = []
+    i = 0
+    while i < n - 2:
+        j = i + 1
+        up = tempos[j] > tempos[i]
+        while j < n and ((tempos[j] > tempos[j - 1]) if up else (tempos[j] < tempos[j - 1])):
+            j += 1
+        run = j - i                                   # 参与单向变化的点数
+        if run >= 3:
+            pct = 100.0 * (tempos[j - 1] / bpm - 1.0)
+            if abs(pct) >= 6.0:
+                marks.append({"bar": i, "kind": "accel" if up else "rit",
+                              "pct": round(pct, 1)})
+                i = j
+                continue
+        i += 1
+    return marks
