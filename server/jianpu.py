@@ -69,8 +69,13 @@ def _key_letter(tonic: int, key_name: str) -> str:
     return (_FLAT_LETTER if flat else _SHARP_LETTER)[tonic % 12]
 
 
-def _deg(midi: int, tonic: int, base_oct=4):
-    """MIDI → (数字, 变音记号, 八度层数)。1 落在 tonic + 12*base_oct。"""
+def _deg(midi: int, tonic: int, base_oct=5):
+    """MIDI → (数字, 变音记号, 八度层数)。1 落在 tonic + 12*base_oct。
+
+    base_oct 从 4 改成 5：ref = tonic + 12*4 = 48 是 C3，于是中央 C（60）
+    一律挂一个上加点，而前端本地简谱（renderJianpu）的基准是 C4，
+    同一首曲子在两个视图里八度点不一样。钢琴右手旋律基本在 C4 以上，
+    以 C4 为「1」才是简谱的常规写法。"""
     ref = tonic + 12 * base_oct
     semi = midi - ref
     octv = int(math.floor(semi / 12.0))
@@ -199,8 +204,12 @@ def _layout(notes, units_per_bar, tonic, rest=True, sub=4):
             it.trip = next((t for _m, _e, _v, t, _o in grp if t), 0)
             it.under, it.dot, it.dashes = _dur_symbol((it.end - it.start) / float(sub))
             if it.trip:
-                # 三连音按八分写一条减时线：三个音各占 1/3 拍，画两条会显得像十六分
+                # 三连音按八分写一条减时线：三个音各占 1/3 拍，画两条会显得像十六分。
+                # 附点也必须清掉 —— 1/3 拍落进 _dur_symbol 的兜底分支会返回「双线 + 附点」，
+                # 不清的话每个三连音数字后面都挂一个点，看着像附点八分。
                 it.under = 1
+                it.dot = 0
+                it.dashes = 0
             it.w = _item_w(it)
             it.tie_from = head.get((bar, st), set())
             it.tie_to = tail.get((bar, st), set())
@@ -466,7 +475,7 @@ def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
 
     if two_staff:
         hand = {}
-        prev = 60
+        prev, prev_st = 60, None
         # 三连音先规整成「连着的三个十六分格」：量化给的是拍头 + 0/1/3 格，
         # 中间空出来的那一格会被当成休止，谱面上就多出一个「0」夹在三个音里。
         # 这里只改简谱自己用的副本，前端播放仍用原来的 trip/tpos。
@@ -486,8 +495,19 @@ def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
         notes = fixed
         for n in sorted(notes, key=lambda z: (z["start"], z["midi"])):
             m = n["midi"]
-            h = 1 if m >= 62 else (2 if m <= split else (1 if prev >= 62 else 2))
-            prev = m
+            st = n["start"]
+            # 同一时刻起音的音各自按音高判，不跟上一个音。否则「左手 C3 + 右手 C4」
+            # 这种八度齐奏，低音先被遍历到，C4 落进边界区就跟着 C3 进左手，
+            # 右手那一拍变休止「0」，看着像丢音。
+            p = prev if st != prev_st else None
+            if m >= 62:
+                h = 1
+            elif m <= split:
+                h = 2
+            else:
+                ref = p if p is not None else m
+                h = 1 if ref >= 60 else 2
+            prev, prev_st = m, st
             hand[id(n)] = h
         # 同一组三连音的音必须落在同一只手，否则会被拆到两行、标不出「3」
         tg = {}
