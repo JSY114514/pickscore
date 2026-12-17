@@ -713,7 +713,7 @@ def _quantize_once(raw, info, subdiv=4, force_meter=None):
             want = q if run % 2 else p
             if single[i + run][1] != want:
                 break
-            if single[i + run][2] - single[i + run - 1][2] > 0.13:
+            if single[i + run][2] - single[i + run - 1][2] > 0.14:
                 break
             if single[i + run][3] - single[i][2] > 1.6:
                 break
@@ -724,7 +724,10 @@ def _quantize_once(raw, info, subdiv=4, force_meter=None):
     while i < len(single):
         # —— 颤音：一对相邻音反复交替，至少 5 个音 ——
         run = _trill_len(i) if i + 1 < len(single) else 0
-        if run >= 5:
+        # 5 个音是标准门槛；4 个音如果是「快得离谱」（总跨度 ≤ 0.30 s，
+        # 约 13 次/秒以上）也算颤音 —— 这种速度不可能是正常的十六分跑动。
+        # 以前一律要 5 个，短颤音（一两个来回就收）全被漏成普通音。
+        if run >= 5 or (run == 4 and single[i + 3][2] - single[i][2] <= 0.30):
             orn_head[single[i][0]] = "trill"
             for d in range(1, run):
                 orn_skip.add(single[i + d][0])
