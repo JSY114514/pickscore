@@ -5,14 +5,14 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>拾谱 · 把声音变成谱子</title>
 <link rel="stylesheet" href="https://miaoda.feishu.cn/fonts/css2?family=Noto+Serif+SC:wght@500;700;900&family=Noto+Sans+SC:wght@300;400;500;700&display=swap">
-<link rel="stylesheet" href="./style.css?v=0.20.8">
+<link rel="stylesheet" href="./style.css?v=0.20.9">
 </head>
 
 <body>
 <header class="nav">
   <div class="wrap nav-in">
     <div class="brand"><span class="dot"></span>拾谱 <em>PICKSCORE</em></div>
-    <div class="nav-links"><span>把声音变成谱子</span><span id="verTag">v0.20.8</span></div>
+    <div class="nav-links"><span>把声音变成谱子</span><span id="verTag">v0.20.9</span></div>
   </div>
 </header>
 
@@ -29,6 +29,7 @@
     <div class="tabs">
       <div class="tab on" data-tab="file">上传文件</div>
       <div class="tab" data-tab="douyin">抖音 / 链接</div>
+      <div class="tab" data-tab="hist">曲谱库</div>
       <div class="tab" data-tab="docs">怎么做的</div>
     </div>
 
@@ -134,6 +135,23 @@
         <div class="note">
           四步现在是通的，点「解析并转谱」会真的开始下载并识别（进度条在卡片顶部）。
           <b>不稳的地方在第一步：</b>抖音风控一改，yt-dlp 就会报解析失败；这时把视频存下来、提取音频，回「上传文件」那一栏传上来，走的是同一套识别流程，结果一样。
+        </div>
+      </div>
+
+      <!-- ---------- 曲谱库 ---------- -->
+      <div class="panel" id="panel-hist">
+        <div class="hist-head">
+          <div class="hx">
+            <div class="t1">转过的谱都留在这儿</div>
+            <div class="t2">点一条直接打开，不用重新识别。改过的谱从库里再打开，看到的是改完之后的版本。</div>
+          </div>
+          <button class="btn ghost" id="histRefresh">刷新</button>
+        </div>
+        <div class="hist-list" id="histList">
+          <div class="hist-empty">还没有记录。转一首就会自动出现。</div>
+        </div>
+        <div class="note" style="margin-top:16px">
+          <b>存在哪：</b>本机 <code id="histDir">D:\拾谱\server\scores\</code>，一份谱一个 JSON，里面五线谱、简谱、MusicXML 全都在，随时能再导出。<b>只留最近 40 首</b>，超出自动删最旧的；要长期留就把 JSON 拷出去。
         </div>
       </div>
 
@@ -293,11 +311,11 @@
   </section>
 
   <div class="wrap foot">
-    <span>拾谱 PICKSCORE · v0.20.8</span>
+    <span>拾谱 PICKSCORE · v0.20.9</span>
     <span>Transkun 转录（音符 F1 0.988）· 自研简谱渲染 · 双手大谱表与踏板</span>
   </div>
 </main>
 
-<script src="./app.js?v=0.20.8"></script>
+<script src="./app.js?v=0.20.9"></script>
 </body>
 </html>
