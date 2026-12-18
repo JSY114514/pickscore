@@ -28,12 +28,18 @@ var state = {
   gridSubdiv: 4,     // 一拍分几格：4=十六分（默认），8=三十二分（密集曲自动加密）
   tempoMarks: null,  // 乐句级 rit./accel.：{小节号(0基): 'rit'|'accel'}
   scoreId: '',       // 曲谱库里的 id：改谱时带上它，后端把库里那条一起更新
+  // 简谱要不要左手声部。左手 564 个音里 519 个在低音区带下加点，复音钢琴
+  // 用简谱表达就只能堆点（点墙），关掉后在五线谱里看左手、简谱专心看右手。
+  jpLeft: true,
   view: 'staff'
 };
 
 // 拍 → 格的换算一律走这里：所有「一格多少」的地方都不许再写死 4，
 // 否则后端一加密到 1/32，跟播、试听、导出会整体错位一倍。
 function gsub(){ return state.gridSubdiv || 4; }
+
+// 简谱左手开关上次的选择（没存过 = 含左手，就是老行为）
+try { if (localStorage.getItem('ps_jpLeft') === '0') state.jpLeft = false } catch (e) {}
 
 var LETTERS = ['C','D','E','F','G','A','B'];
 var PC_NAME = ['C','^C','D','^D','E','F','^F','G','^G','A','^A','B'];
@@ -1729,7 +1735,8 @@ function rebuildScore(msg, silent, autoSave){
       gridSubdiv: gsub(),
       tempoMarks: state.tempoMarks || {},
       scoreId: state.scoreId || '',
-      autoSave: !!autoSave
+      autoSave: !!autoSave,
+      leftHand: !!state.jpLeft
     })
   }).then(function(r){
     if (!r.ok) throw new Error('HTTP ' + r.status);
@@ -1854,7 +1861,8 @@ function printJianpu(){
       title: state.title || '曲谱',
       gridSubdiv: gsub(),
       chords: (state.chords || []).map(function(c){ return { start: c.start, label: c.label }; }),
-      tempoMarks: state.tempoMarks || {}
+      tempoMarks: state.tempoMarks || {},
+      leftHand: !!state.jpLeft
     })
   }).then(function(r){
     if (!r.ok) throw new Error('HTTP ' + r.status);
@@ -2998,6 +3006,11 @@ function applyBackendResult(data, title){
   document.getElementById('result').classList.add('on');
   setTimeout(warmReal, 1200);
   document.getElementById('result').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  // 用户选了「简谱只排右手」的话，后端这份是双声部的，补一次重排把它换掉。
+  // 不加这句的话，每换一首歌开关就失效，得手动再点一下。
+  if (!state.jpLeft && BACKEND_OK && state.notes && state.notes.length){
+    setTimeout(function(){ rebuildScore(null, true) }, 400);
+  }
 }
 
 async function handleFile(file){
@@ -3298,6 +3311,19 @@ function initUI(){
     });
   });
   applyHandVolume();
+
+  // 简谱左手开关：左手低音区在简谱里只能堆下加点（点墙），关掉就只排右手，
+  // 左手仍旧在五线谱和试听里，一点没丢。选择记在本地，换歌也保持。
+  var jl = document.getElementById('jpLeftChk');
+  if (jl){
+    jl.checked = !!state.jpLeft;         // 反映上次的选择
+    jl.addEventListener('change', function(){
+      state.jpLeft = !!jl.checked;
+      try { localStorage.setItem('ps_jpLeft', state.jpLeft ? '1' : '0') } catch (e) {}
+      if (!state.notes || !state.notes.length || !BACKEND_OK){ renderJianpuView(); return }
+      rebuildScore(state.jpLeft ? '简谱加回左手…' : '简谱改为只排右手…');
+    });
+  }
 
   // 专业谱面工具条
   var pPrev = document.getElementById('proPrev'), pNext = document.getElementById('proNext');
