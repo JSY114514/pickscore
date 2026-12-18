@@ -35,7 +35,7 @@
 
 ## 快速开始
 
-需要 **Python 3.11**（Windows / Linux / macOS 均可，CPU 就能跑，不需要显卡）。
+需要 **Python 3.11**（Windows / Linux / macOS 均可，CPU 就能跑，不需要显卡）。完整步骤、模型权重下载与排错见 **[INSTALL.md](INSTALL.md)**。
 
 ```bash
 cd server
@@ -106,6 +106,7 @@ python -m venv .venv
 
 ## 文档
 
+- [INSTALL.md](INSTALL.md)：安装指南（环境、依赖、模型权重、启动与排错）
 - [技术说明书.md](技术说明书.md)：架构、算法、接口、运维与故障处置（PDF 版：[技术说明书.pdf](技术说明书.pdf)）
 - [研发日志.md](研发日志.md)：逐版本「问题 → 判断 → 验证」，含已证伪的死路
 - [精度审计.md](精度审计.md)：识别精度的历史实验档案（v0.4.3–v0.6.0 口径，仍被引用的识别层基线）
