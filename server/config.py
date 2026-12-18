@@ -31,6 +31,14 @@ DEFAULTS = {
     "use_beat_tracker": True,  # 用 beat_this 的拍点/强拍做量化与小节线；关掉就退回起音间隔估速
     "sustain_k": 1.0,          # 音尾校正系数。1.0 = 关闭。实测调到 0.6 只让最松的 offset_ratio=1.0 好看，0.2/0.5 口径反而掉到 0.70/0.81（见 精度审计.md），保持关闭
 
+    # 噪声门：转录模型会把踏板咔哒、触键杂音也判成音，短到十几毫秒。
+    # 留下来谱面就多一个音，试听像错音。真音符再快也有 30 ms 以上。
+    "noise_gate": {
+        "hard_dur": 0.022,     # 短于这个不管多响都丢（爆音）
+        "soft_dur": 0.045,     # 短于这个、且力度低于 soft_vel 也丢
+        "soft_vel": 45,
+    },
+
     # 分离
     "separator": "auto",       # auto | piano | vocals | none
     "sep_model": "UVR-MDX-NET-Inst_HQ_3.onnx",   # 2-stem：去人声
