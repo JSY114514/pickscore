@@ -25,3 +25,6 @@ _move.log
 
 # 本机 token（一键推送脚本用，绝不入库）
 .gh_token
+# 缓存与曲谱库（含用户音频指纹与谱面，本地数据不入库）
+server/cache/
+server/scores/
