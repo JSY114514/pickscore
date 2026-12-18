@@ -1708,7 +1708,7 @@ function doEdit(op){
   rebuildScore(op === 'del' ? '已删除' : '已改，重新排版…');
 }
 
-function rebuildScore(msg, silent){
+function rebuildScore(msg, silent, autoSave){
   if (editBusy) return;
   editBusy = true;
   var btnBar = document.querySelectorAll('.score-page');
@@ -1728,7 +1728,8 @@ function rebuildScore(msg, silent){
       gridTimes: state.gridTimes || [],
       gridSubdiv: gsub(),
       tempoMarks: state.tempoMarks || {},
-      scoreId: state.scoreId || ''
+      scoreId: state.scoreId || '',
+      autoSave: !!autoSave
     })
   }).then(function(r){
     if (!r.ok) throw new Error('HTTP ' + r.status);
@@ -3037,7 +3038,8 @@ async function handleFile(file){
       // 借一次 /api/rebuild（和在线改谱同一个接口）请后端补出 MusicXML / 简谱。
       // 不 await：本地 ABC 已经先渲出来了，后端结果到了再替换，用户不用干等。
       // 后端没起来时这里会静默失败，五线谱和简谱照样能用。
-      rebuildScore(null, true);
+      // autoSave=true：这是用户刚拖进来的 MIDI，值得在曲谱库里留一份。
+      rebuildScore(null, true, true);
 
     } else if (await probeBackend()){
       var job = 'j' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
