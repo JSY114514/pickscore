@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-拾谱后端 v0.20.10
+拾谱后端 v0.20.11
 两条引擎，自动选路：
   piano  —— Transkun v2（半 CRF 事件级钢琴转录，MAESTRO v3 onset+offset F1 0.983）
   basic  —— basic-pitch（通用单声部 / 轻复音，兜底）
@@ -26,7 +26,7 @@ TMP = BASE_DIR / "tmp"
 TMP.mkdir(exist_ok=True)
 CACHE_DIR = BASE_DIR / "cache"          # 同一份音频 + 同一套参数，第二次直接秒出
 CACHE_DIR.mkdir(exist_ok=True)
-CACHE_VERSION = "0.20.10"           # 0.11.0：MusicXML 改为按格自建，旧缓存里的谱面时间轴是错的，必须重算
+CACHE_VERSION = "0.20.11"           # 0.11.0：MusicXML 改为按格自建，旧缓存里的谱面时间轴是错的，必须重算
 
 
 def _code_stamp() -> str:
@@ -181,7 +181,7 @@ SEG_HOP = CFG["seg_hop"]                # 每段前进步长，8→12 可省 1/3
 SEP_MODEL = CFG["sep_model"]            # 人声/伴奏分离，2-stem，CPU 可跑
 DEMUCS_MODEL = CFG["demucs_model"]      # 6-stem，能单独把钢琴轨拿出来的就是它
 
-app = FastAPI(title="拾谱 API", version="0.20.10")
+app = FastAPI(title="拾谱 API", version="0.20.11")
 
 # 网页版（豆包托管 / 本地 html）要能跨域调本机后端；后端只监听 127.0.0.1，不对外
 app.add_middleware(
@@ -315,7 +315,7 @@ def _cleanup_old_tmp(days=None):
 
 @app.on_event("startup")
 def _on_start():
-    _LOG.info("拾谱后端 0.20.10 启动，tmp=%s", TMP)
+    _LOG.info("拾谱后端 0.20.11 启动，tmp=%s", TMP)
     _cleanup_old_tmp()
     # 冷启动预热：piano 模型是懒加载的，第一次点「开始」要干等 15~20 s。
     # 这里起个后台线程先把权重读进内存，用户上传的时候已经就绪。
@@ -2272,7 +2272,7 @@ def download_audio(url: str, outdir: pathlib.Path) -> pathlib.Path:
 def health():
     import importlib.util as _iu
     return {
-        "ok": True, "name": "pickscore", "version": "0.20.10",
+        "ok": True, "name": "pickscore", "version": "0.20.11",
         "engines": ["auto", "piano", "basic"],
         "modes": ["fast", "refine"],
         "separators": {
@@ -2349,6 +2349,7 @@ class PrintIn(BaseModel):
     gridSubdiv: int = 4
     chords: list = []          # 和弦符号（{start,label}），打印版也要带着
     tempoMarks: dict = {}      # 速度记号 {bar: "rit"|"accel"}，打印版也要带着
+    leftHand: bool = True      # 简谱要不要左手声部；关掉就只排右手（左手仍在五线谱里）
 
 
 @app.post("/api/jianpu-print")
@@ -2365,7 +2366,7 @@ async def api_jianpu_print(body: PrintIn):
         pages = await run_in_threadpool(
             lambda: JI.render_jianpu(notes, bpm=float(body.bpm), key_name=body.keyName,
                                      time_sig=ts, width=width, title=body.title[:60],
-                                     page_height=page_h,
+                                     page_height=page_h, two_staff=bool(body.leftHand),
                                      sub=(12 if int(body.gridSubdiv or 4) >= 12
                                           else (8 if int(body.gridSubdiv or 4) >= 8 else 4)),
                                      chords=[{"start": c.get("start"), "label": c.get("label")}
@@ -2414,6 +2415,7 @@ class RebuildIn(BaseModel):
     scoreId: str = ""          # 来自曲谱库的话带上 id，改完顺手把库里那份也更新
     autoSave: bool = False     # 只有「用户刚传了一份 MIDI」才允许自动建档；
                                # 改谱重排、批处理、打印预览都不许往库里塞东西
+    leftHand: bool = True      # 简谱是否排左手声部；false = 只出右手（左手仍在五线谱）
 
 
 @app.post("/api/rebuild")
@@ -2509,7 +2511,7 @@ async def api_rebuild(body: RebuildIn):
             svg = await run_in_threadpool(
                 lambda: JI.render_jianpu(notes, bpm=bpm, key_name=body.keyName or "C",
                                          time_sig=ts, width=CFG["jianpu_width"],
-                                         title=title, sub=sub,
+                                         title=title, sub=sub, two_staff=bool(body.leftHand),
                                          chords=[{"start": c.get("start"), "label": c.get("label")}
                                                  for c in (body.chords or [])],
                                          tempo_marks=dict(body.tempoMarks or {})))
