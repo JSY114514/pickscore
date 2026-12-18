@@ -451,7 +451,9 @@ def _arc_y_at(it, yy, idx):
     cy = yy - idx * CHORD_GAP
     o = it.octs[idx] if idx < len(it.octs) else 0
     y = cy - 22 - (7 * min(o, 3) if o > 0 else 0)
-    top_y = yy - max(0, len(it.digits) - 1) * CHORD_GAP - 22
+    # 和弦列要比列顶再高 4px：22 正好等于数字字身的高度，弧会擦着最上面那个
+    # 数字的顶边过去（实测「只排右手」那份擦到 1 的左上角 0.3px）。
+    top_y = yy - max(0, len(it.digits) - 1) * CHORD_GAP - 26
     return min(y, top_y)
 
 
