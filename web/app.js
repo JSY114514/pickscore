@@ -27,6 +27,7 @@ var state = {
   gridTimes: null,   // 拍点真实秒数（一格→秒 的精确映射，1.00× 与原曲同速）
   gridSubdiv: 4,     // 一拍分几格：4=十六分（默认），8=三十二分（密集曲自动加密）
   tempoMarks: null,  // 乐句级 rit./accel.：{小节号(0基): 'rit'|'accel'}
+  scoreId: '',       // 曲谱库里的 id：改谱时带上它，后端把库里那条一起更新
   view: 'staff'
 };
 
@@ -237,22 +238,35 @@ function detectTriplet(raw, division){
   if (!raw.length || !division) return false;
   var third = division / 3;
 
-  // 主判据：找「连续三个起点，间隔都等于 division/3」的完整三连音组。
-  // 只数落点比例不行 —— 三连音只占一小节时（比如四分 + 三连音 + 八分），
-  // 落在 1/3、2/3 的音可能只有 4 个，比例也够，但阈值一卡就漏。
+  /* 主判据：找「连续三个起点，间隔都等于 division/3」的三连音组。
+     以前找到一组就 return true —— 快速跑动里偶然出现的等间隔三连音太常见，
+     一组就把整首切成 12 格，正常的十六分被重排成 3 格/2 格交替，听感整体错位。
+     现在要至少两组（中间至少隔开一个音），真三连音很少只出现一次。 */
   var ticks = raw.map(function(n){ return n.tick }).sort(function(a,b){ return a - b });
+  var sixth = division / 6;                    // 十六分三连音的间隔（一拍 6 个）
+  var groups = 0;
   for (var i = 0; i + 2 < ticks.length; i++){
     var d1 = ticks[i+1] - ticks[i], d2 = ticks[i+2] - ticks[i+1];
-    if (Math.abs(d1 - third) < third * 0.12 && Math.abs(d2 - third) < third * 0.12) return true;
+    var is3 = Math.abs(d1 - third) < third * 0.10 && Math.abs(d2 - third) < third * 0.10;
+    var is6 = Math.abs(d1 - sixth) < sixth * 0.18 && Math.abs(d2 - sixth) < sixth * 0.18;
+    if (is3 || is6){
+      groups++;
+      i += 1;                                  // 跳过这组，别把同一组数两次
+      if (groups >= 2) return true;
+    }
   }
 
-  // 兜底：三连音被拆散（中间夹了休止、或者不是整齐三连）时，看落点比例
+  /* 只有一组时，要求全曲落点也明显偏三连音才认。
+     容差从 0.16 收到 0.07：0.16 那档实际覆盖了十六分格 17%–83% 的整片区域，
+     摇摆、附点、微时序全被算成三连音，是最主要的误判来源。
+     这条兜底不依赖 groups：十六分三连音的间隔是 /6，主判据的 /3 对不上，
+     整首只有这一类连音时全靠这里认出来。 */
   var g4 = division / 4, hit = 0;
   ticks.forEach(function(t){
     var f = (t / g4) % 1;
-    if (Math.abs(f - 1/3) < 0.16 || Math.abs(f - 2/3) < 0.16) hit++;
+    if (Math.abs(f - 1/3) < 0.07 || Math.abs(f - 2/3) < 0.07) hit++;
   });
-  return hit >= 6 && hit / ticks.length >= 0.15;
+  return hit >= 6 && hit / ticks.length >= 0.22;
 }
 
 /* 这首 MIDI 需不需要 1/32 网格（8 格/拍）。
@@ -274,7 +288,7 @@ function detectFineGrid(raw, division){
     var onSixteenth = Math.abs((n.tick / sixteenth) % 1) < 0.02;
     if (onEighth && !onSixteenth) hit++;
   });
-  return hit >= 8 && hit / raw.length >= 0.03;
+  return hit >= 10 && hit / raw.length >= 0.05;
 }
 
 /* 合法的格数：2 的幂，加上三连音会用到的那几个（3/6/12/24）。
@@ -287,8 +301,14 @@ function snapDur(d){
     var x = Math.abs(LEGAL_DURS[i] - d);
     if (x < bd){ bd = x; best = LEGAL_DURS[i]; }
   }
-  // 只修差一格的（短奏误差），差得多说明本来就是特殊时值，别乱动
-  return bd <= 1 ? best : d;
+  // 差一格以内：短奏误差，直接修
+  if (bd <= 1) return best;
+  /* 差得多的时候以前保留原值 —— abcjs 遇到 19、26 这种格数会报
+     Duration not representable，那个音在谱面上直接没了，试听也对不上。
+     长音的真实时值本来就只能取近似（后面有没有下一个音、小节线在哪儿，
+     都影响记谱），所以一律收拢到最近的合法值。实测用户那份 1400 个音里
+     有 24 个是 10–78 这种非整格长音，全都卡在这一步。 */
+  return best;
 }
 
 /* 给三连音音符补上后端要的三个字段。
@@ -325,27 +345,35 @@ function markTuplets(notes, sb){
   [7, 5].forEach(function(n){
     var sorted = notes.slice().sort(function(a,b){ return a.start - b.start || a.midi - b.midi });
     var step = sb / n;                                  // 理论间隔（格）
-    var tol = step * 0.55;                              // 量化误差容忍
+    /* 间隔容忍：量化到整数格以后，7 连音的真实间隔 1.714 只能落成 1 或 2，
+       与理论值差 0.286 / 0.714，所以容忍必须 ≥ 0.75×step，否则真七连音一个都认不出来。
+       「5 个十六分（间隔 3 格）」这类误判不靠这个阈值挡，靠下面的 obs 整数排除。 */
+    var tol = step * 0.75;
     for (var i = 0; i + n - 1 < sorted.length; i++){
       var g0 = sorted[i];
       if (g0.trip || g0.tupl) continue;                 // 已归组的不重复标记
       var beat = Math.floor(g0.start / sb);
-      if (Math.abs(g0.start - beat * sb) > step * 0.55) continue;   // 组首必须贴拍头
+      if (Math.abs(g0.start - beat * sb) > 0.6) continue;   // 组首必须贴拍头（绝对格数，别用比例）
       var ok = true, prev = g0;
       for (var k = 1; ok && k < n; k++){
         var g = sorted[i + k];
         if (!g || g.trip || g.tupl || Math.floor(g.start / sb) !== beat){ ok = false; break; }
         if (Math.abs(g.start - prev.start - step) > tol){ ok = false; break; }
-        if (Math.abs(g.dur - g0.dur) > 2){ ok = false; break; }     // 组内时值应相近
+        if (Math.abs(g.dur - g0.dur) > 1){ ok = false; break; }     // 组内时值应基本一致
+        if (g.dur > step + 1.2){ ok = false; break; }               // 连音里的音不可能比一格还长
         prev = g;
       }
-      if (ok){
-        /* 组后若还有音留在本拍内，说明这是 6/8 连音之类，不是纯 5/7 连音 */
-        var nxt = sorted[i + n];
-        if (nxt && Math.floor(nxt.start / sb) === beat &&
-            nxt.start < beat * sb + sb - step * 0.5) ok = false;
-      }
       if (!ok) continue;
+      /* 实测平均间隔落在整数格上（±0.25），说明这就是普通的整数等分
+         （十六分=3 格、三十二分=1.5 格那类），不是 5/7 连音。
+         5 连音平均 2.4、7 连音 1.714，都离整数有明显距离。 */
+      var obs = (sorted[i + n - 1].start - g0.start) / (n - 1);
+      if (Math.abs(obs - Math.round(obs)) < 0.25) continue;
+      /* 组后若还有音留在本拍内，说明这是 6/8 连音之类，不是纯 5/7 连音。
+         留半格余量：连音正好占满一拍时下一个音会落在下一拍头。 */
+      var nxt = sorted[i + n];
+      if (nxt && Math.floor(nxt.start / sb) === beat &&
+          nxt.start < beat * sb + sb - 0.5) continue;
       var tb = beat * sb;
       for (var k2 = 0; k2 < n; k2++){
         sorted[i + k2].tupl = n;
@@ -1699,7 +1727,8 @@ function rebuildScore(msg, silent){
       chords: state.chords || [],
       gridTimes: state.gridTimes || [],
       gridSubdiv: gsub(),
-      tempoMarks: state.tempoMarks || {}
+      tempoMarks: state.tempoMarks || {},
+      scoreId: state.scoreId || ''
     })
   }).then(function(r){
     if (!r.ok) throw new Error('HTTP ' + r.status);
@@ -1712,6 +1741,7 @@ function rebuildScore(msg, silent){
     if (j.musicxml) state.musicxml = j.musicxml;
     state.duration = j.totalUnits || state.duration;
     if (j.gridSubdiv) state.gridSubdiv = j.gridSubdiv === 12 ? 12 : (j.gridSubdiv >= 8 ? 8 : 4);
+    if (j.scoreId) state.scoreId = j.scoreId;   // 第一次重排时后端会建档，记住 id
     renderScore(state.abc);
     renderJianpuView();
     if (state.view === 'pro') renderPro();
@@ -2878,6 +2908,7 @@ function finish(notes, opt){
   document.getElementById('mEngine').textContent = '本地识别';
   document.getElementById('mCost').textContent = '—';
   state.jianpuSvg = null;                       // 本地结果用简易简谱渲染
+  state.scoreId = '';                           // 本地识别不进曲谱库，清掉上一首的 id
   // 本地/MIDI 结果没有 MusicXML。不清的话，先转录一段音频再拖 MIDI，
   // 切到「专业谱面」看到的是上一首的谱（和 tempoMarks / jianpuSvg 同一类串谱漏项）。
   state.musicxml = null;
@@ -2933,6 +2964,7 @@ function applyBackendResult(data, title){
   state.musicxml = data.musicxml || null;
   state.timeSig = data.timeSig || { beats: 4, unit: 4 };
   state.jianpuSvg = data.jianpuSvg || null;      // 后端排好的专业简谱
+  state.scoreId = data.scoreId || '';            // 曲谱库 id：改谱时让后端同步库里那份
 
   document.getElementById('resTitle').textContent = state.title;
   document.getElementById('mNotes').textContent = state.notes.length;
@@ -3085,6 +3117,136 @@ async function handleFile(file){
   }
 }
 
+/* ---------- 9.5 曲谱库 ---------- */
+function _fmtSec(s){
+  s = Math.round(s || 0);
+  var m = Math.floor(s / 60), r = s % 60;
+  return m ? (m + ' 分 ' + (r < 10 ? '0' : '') + r + ' 秒') : (r + ' 秒');
+}
+function _fmtWhen(t){
+  if (!t) return '—';
+  var d = new Date(t * 1000);
+  var p = function(x){ return (x < 10 ? '0' : '') + x };
+  var now = new Date();
+  if (d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth()
+      && d.getDate() === now.getDate()){
+    return '今天 ' + p(d.getHours()) + ':' + p(d.getMinutes());
+  }
+  return (d.getMonth() + 1) + '/' + d.getDate() + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
+}
+
+var _histCache = [];
+var _histLoading = false;
+
+function loadHist(){
+  var box = document.getElementById('histList');
+  if (!box || _histLoading) return;
+  _histLoading = true;
+  box.innerHTML = '<div class="hist-empty">读取中…</div>';
+  fetch(API_BASE + '/api/scores', { cache: 'no-store' })
+    .then(function(r){ if (!r.ok) throw new Error('HTTP ' + r.status); return r.json() })
+    .then(function(j){
+      _histLoading = false;
+      _histCache = j.items || [];
+      drawHist();
+    })
+    .catch(function(e){
+      _histLoading = false;
+      box.innerHTML = '<div class="hist-empty">读不出来：' + e.message +
+        '<br>确认本地后端在跑（127.0.0.1:8000）</div>';
+    });
+}
+
+function drawHist(){
+  var box = document.getElementById('histList');
+  if (!box) return;
+  var items = _histCache;
+  if (!items.length){
+    box.innerHTML = '<div class="hist-empty">还没有记录。转一首就会自动出现。</div>';
+    return;
+  }
+  box.innerHTML = '';
+  items.forEach(function(it){
+    var row = document.createElement('div');
+    row.className = 'hist-row';
+
+    var main = document.createElement('div');
+    main.className = 'hr-main';
+    var ti = document.createElement('div');
+    ti.className = 'hr-title';
+    ti.textContent = it.title || '未命名';
+    if (state.scoreId && state.scoreId === it.id){
+      var cur = document.createElement('span');
+      cur.className = 'hist-cur';
+      cur.textContent = '当前';
+      ti.appendChild(cur);
+    }
+    var me = document.createElement('div');
+    me.className = 'hr-meta';
+    me.innerHTML = [
+      '<span><b>' + (it.noteCount || 0) + '</b> 音</span>',
+      '<span>' + (it.keyName || '—') + '</span>',
+      '<span><b>' + (it.bpm || '—') + '</b> BPM</span>',
+      '<span>' + (it.timeSig && it.timeSig.beats ? (it.timeSig.beats + '/' + it.timeSig.unit) : '—') + '</span>',
+      '<span>' + _fmtSec(it.audioSec) + '</span>',
+      '<span>' + _fmtWhen(it.updatedAt || it.createdAt) + '</span>',
+      '<span>' + (it.sizeKB || 0) + ' KB</span>'
+    ].join('');
+    main.appendChild(ti);
+    main.appendChild(me);
+    main.addEventListener('click', function(){ openHistScore(it.id) });
+
+    var act = document.createElement('div');
+    act.className = 'hr-act';
+    var bOpen = document.createElement('button');
+    bOpen.className = 'hb';
+    bOpen.textContent = '打开';
+    bOpen.addEventListener('click', function(){ openHistScore(it.id) });
+    var bDel = document.createElement('button');
+    bDel.className = 'hb del';
+    bDel.textContent = '删除';
+    bDel.addEventListener('click', function(){ delHistScore(it) });
+    act.appendChild(bOpen);
+    act.appendChild(bDel);
+
+    row.appendChild(main);
+    row.appendChild(act);
+    box.appendChild(row);
+  });
+}
+
+function openHistScore(id){
+  var box = document.getElementById('histList');
+  if (box) box.style.opacity = '.55';
+  fetch(API_BASE + '/api/scores/' + encodeURIComponent(id), { cache: 'no-store' })
+    .then(function(r){ if (!r.ok) throw new Error('HTTP ' + r.status); return r.json() })
+    .then(function(blob){
+      if (box) box.style.opacity = '';
+      var res = blob.result || {};
+      res.scoreId = blob.id;
+      applyBackendResult(res, blob.title);
+      drawHist();                                   // 把「当前」标记挪到这一条
+      var sec = document.getElementById('result');
+      if (sec) sec.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    })
+    .catch(function(e){
+      if (box) box.style.opacity = '';
+      alert('这条谱打不开：' + e.message);
+    });
+}
+
+function delHistScore(it){
+  if (!confirm('删除「' + (it.title || '未命名') + '」？删了就找不回来了。')) return;
+  fetch(API_BASE + '/api/scores/' + encodeURIComponent(it.id), { method: 'DELETE' })
+    .then(function(r){ if (!r.ok) throw new Error('HTTP ' + r.status); return r.json() })
+    .then(function(){
+      if (state.scoreId === it.id) state.scoreId = '';
+      _histCache = _histCache.filter(function(x){ return x.id !== it.id });
+      drawHist();
+    })
+    .catch(function(e){ alert('删除失败：' + e.message) });
+}
+
 /* ---------- 10. 界面绑定 ---------- */
 function initUI(){
   // tabs
@@ -3096,8 +3258,11 @@ function initUI(){
       document.querySelectorAll('.panel').forEach(function(p){ p.classList.remove('on') });
       var target = document.getElementById('panel-' + t.dataset.tab);
       if (target) target.classList.add('on');
+      if (t.dataset.tab === 'hist') loadHist();
     });
   });
+  var hrb = document.getElementById('histRefresh');
+  if (hrb) hrb.addEventListener('click', loadHist);
 
   // 谱面视图切换
   probeBackend().then(function(ok){
