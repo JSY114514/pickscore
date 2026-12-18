@@ -5,14 +5,14 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>拾谱 · 把声音变成谱子</title>
 <link rel="stylesheet" href="https://miaoda.feishu.cn/fonts/css2?family=Noto+Serif+SC:wght@500;700;900&family=Noto+Sans+SC:wght@300;400;500;700&display=swap">
-<link rel="stylesheet" href="./style.css?v=0.20.11">
+<link rel="stylesheet" href="./style.css?v=0.21.0">
 </head>
 
 <body>
 <header class="nav">
   <div class="wrap nav-in">
     <div class="brand"><span class="dot"></span>拾谱 <em>PICKSCORE</em></div>
-    <div class="nav-links"><span>把声音变成谱子</span><span id="verTag">v0.20.11</span></div>
+    <div class="nav-links"><span>把声音变成谱子</span><span id="verTag">v0.21.0</span></div>
   </div>
 </header>
 
@@ -260,7 +260,11 @@
           </label>
           <label class="chip" title="只听右手"><input type="checkbox" id="soloR"><span>只右</span></label>
           <label class="chip" title="只听左手"><input type="checkbox" id="soloL"><span>只左</span></label>
-          <label class="chip" title="简谱里是否排左手声部。左手低音区在简谱里只能堆八度点（点墙），关掉就只排右手，左手仍在五线谱和试听里"><input type="checkbox" id="jpLeftChk" checked><span>简谱含左手</span></label>
+          <label class="volbox handsel" title="左右手分谱：双手合谱 = 钢琴大谱表；右手分谱 / 左手分谱 = 只出那一只手的单谱（五线谱、简谱、专业谱面与打印一起切换）。左手低音区在简谱里只能堆八度点（点墙），分谱后右手一张、左手一张，各看各的"><span>谱面</span><select id="handModeSel">
+            <option value="both">双手合谱</option>
+            <option value="right">右手分谱</option>
+            <option value="left">左手分谱</option>
+          </select></label>
         </div>
         <div class="tgroup">
           <span class="tlab">导出</span>
@@ -312,11 +316,11 @@
   </section>
 
   <div class="wrap foot">
-    <span>拾谱 PICKSCORE · v0.20.11</span>
+    <span>拾谱 PICKSCORE · v0.21.0</span>
     <span>Transkun 转录（音符 F1 0.988）· 自研简谱渲染 · 双手大谱表与踏板</span>
   </div>
 </main>
 
-<script src="./app.js?v=0.20.11"></script>
+<script src="./app.js?v=0.21.0"></script>
 </body>
 </html>
