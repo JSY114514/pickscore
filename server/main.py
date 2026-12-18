@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-拾谱后端 v0.20.8
+拾谱后端 v0.20.9
 两条引擎，自动选路：
   piano  —— Transkun v2（半 CRF 事件级钢琴转录，MAESTRO v3 onset+offset F1 0.983）
   basic  —— basic-pitch（通用单声部 / 轻复音，兜底）
@@ -26,7 +26,7 @@ TMP = BASE_DIR / "tmp"
 TMP.mkdir(exist_ok=True)
 CACHE_DIR = BASE_DIR / "cache"          # 同一份音频 + 同一套参数，第二次直接秒出
 CACHE_DIR.mkdir(exist_ok=True)
-CACHE_VERSION = "0.20.8"           # 0.11.0：MusicXML 改为按格自建，旧缓存里的谱面时间轴是错的，必须重算
+CACHE_VERSION = "0.20.9"           # 0.11.0：MusicXML 改为按格自建，旧缓存里的谱面时间轴是错的，必须重算
 
 
 def _code_stamp() -> str:
@@ -81,6 +81,96 @@ def cache_put(key: str, result: dict):
     except Exception:
         traceback.print_exc()
 
+
+# ------------------------------------------------------------
+# 曲谱库：转出来的谱自动留一份，随时能翻回去看、改、导出。
+# 缓存（cache/）是按「音频指纹 + 参数」算哈希当文件名，改一行代码就全失效，
+# 只适合秒回同一份结果，不适合当历史。这里是按人看得懂的时间命名，
+# 同一个音频重转会覆盖各自那一条，不会越堆越多。
+# ------------------------------------------------------------
+SCORE_DIR = BASE_DIR / "scores"
+SCORE_DIR.mkdir(exist_ok=True)
+SCORE_KEEP = 40
+
+
+def score_save(result: dict, title: str = "", audio_sha1: str = "", sid: str = "") -> str:
+    now = time.time()
+    if not sid and audio_sha1:
+        for p in SCORE_DIR.glob("*.json"):
+            try:
+                d = json.loads(p.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            if d.get("audioSha1") == audio_sha1:
+                sid = p.stem
+                break
+    if not sid:
+        sid = time.strftime("%Y%m%d-%H%M%S-") + hashlib.sha1(
+            (audio_sha1 or str(now)).encode()).hexdigest()[:6]
+    if not re.fullmatch(r"[0-9A-Za-z_-]{1,64}", sid):
+        raise ValueError("score id 不合法")
+    p = SCORE_DIR / (sid + ".json")
+    old = {}
+    if p.exists():
+        try:
+            old = json.loads(p.read_text(encoding="utf-8"))
+        except Exception:
+            old = {}
+    blob = {
+        "id": sid,
+        "title": (title or result.get("title") or "").strip() or "未命名",
+        "createdAt": old.get("createdAt") or now,
+        "updatedAt": now,
+        "audioSha1": audio_sha1,
+        "noteCount": len(result.get("notes") or []),
+        "audioSec": result.get("audioSec") or 0,
+        "bpm": result.get("bpm") or 0,
+        "keyName": result.get("keyName") or "",
+        "timeSig": result.get("timeSig") or {},
+        "engine": result.get("engine") or "",
+        "result": result,
+    }
+    tmp_p = p.with_suffix(".tmp")
+    tmp_p.write_text(json.dumps(blob, ensure_ascii=False), encoding="utf-8")
+    tmp_p.replace(p)
+    files = sorted(SCORE_DIR.glob("*.json"), key=lambda f: f.stat().st_mtime, reverse=True)
+    for f in files[SCORE_KEEP:]:
+        try:
+            f.unlink()
+        except OSError:
+            pass
+    return sid
+
+
+def _score_meta(p: pathlib.Path):
+    try:
+        d = json.loads(p.read_text(encoding="utf-8"))
+        return {
+            "id": p.stem,
+            "title": d.get("title") or "未命名",
+            "createdAt": round(d.get("createdAt") or 0, 1),
+            "updatedAt": round(d.get("updatedAt") or d.get("createdAt") or 0, 1),
+            "noteCount": d.get("noteCount") or 0,
+            "audioSec": d.get("audioSec") or 0,
+            "bpm": d.get("bpm") or 0,
+            "keyName": d.get("keyName") or "",
+            "timeSig": d.get("timeSig") or {},
+            "engine": d.get("engine") or "",
+            "sizeKB": round(p.stat().st_size / 1024),
+            "audioSha1": d.get("audioSha1") or "",
+        }
+    except Exception:
+        return None
+
+
+def _score_path(sid: str) -> pathlib.Path:
+    if not re.fullmatch(r"[0-9A-Za-z_-]{1,64}", sid or ""):
+        raise HTTPException(status_code=400, detail="谱 id 不合法")
+    p = SCORE_DIR / (sid + ".json")
+    if not p.exists():
+        raise HTTPException(status_code=404, detail="没有这条谱，可能已经被删了")
+    return p
+
 import config as CFGMOD                                   # 所有可调参数都在 config.py
 CFG = CFGMOD.CFG
 LOG = CFGMOD.setup_logging().getChild("pipeline")
@@ -91,7 +181,7 @@ SEG_HOP = CFG["seg_hop"]                # 每段前进步长，8→12 可省 1/3
 SEP_MODEL = CFG["sep_model"]            # 人声/伴奏分离，2-stem，CPU 可跑
 DEMUCS_MODEL = CFG["demucs_model"]      # 6-stem，能单独把钢琴轨拿出来的就是它
 
-app = FastAPI(title="拾谱 API", version="0.20.8")
+app = FastAPI(title="拾谱 API", version="0.20.9")
 
 # 网页版（豆包托管 / 本地 html）要能跨域调本机后端；后端只监听 127.0.0.1，不对外
 app.add_middleware(
@@ -225,7 +315,7 @@ def _cleanup_old_tmp(days=None):
 
 @app.on_event("startup")
 def _on_start():
-    _LOG.info("拾谱后端 0.20.8 启动，tmp=%s", TMP)
+    _LOG.info("拾谱后端 0.20.9 启动，tmp=%s", TMP)
     _cleanup_old_tmp()
     # 冷启动预热：piano 模型是懒加载的，第一次点「开始」要干等 15~20 s。
     # 这里起个后台线程先把权重读进内存，用户上传的时候已经就绪。
@@ -350,6 +440,29 @@ def get_piano_model():
         return _PIANO["model"]
 
 
+def _gate_noise(raw: list) -> list:
+    """噪声门：两个模型都会在踏板咔哒、触键杂音、气声上给出一个「音」，
+    往往只有十几毫秒、力度也低。这些进了谱面就是多出来的一个音，试听
+    听着像错音；量化的时候还会把邻居的时值切短。真音符再快也有 30 ms 以上。
+
+    只扔「短到离谱」和「又短又弱」的，正常断奏（60 ms、力度 80）不动。
+    """
+    g = CFG.get("noise_gate") or {}
+    hard = float(g.get("hard_dur", 0.022))
+    soft = float(g.get("soft_dur", 0.045))
+    svel = int(g.get("soft_vel", 45))
+    keep = []
+    for r in raw:
+        d = r["e"] - r["s"]
+        v = int(r.get("vel", 80) or 80)
+        if d < hard:
+            continue
+        if d < soft and v < svel:
+            continue
+        keep.append(r)
+    return keep
+
+
 def transcribe_piano(wav_path: pathlib.Path, seg: int = None, hop: int = None):
     """返回 (raw_events, audio_seconds)。raw_events: [{s,e,midi,vel}]，单位秒。
 
@@ -395,6 +508,7 @@ def transcribe_piano(wav_path: pathlib.Path, seg: int = None, hop: int = None):
     if sk != 1.0:
         for r in raw:
             r["e"] = r["s"] + (r["e"] - r["s"]) * sk
+    raw = _gate_noise(raw)
     raw.sort(key=lambda x: (x["s"], x["midi"]))
     pedals.sort(key=lambda x: x["s"])
     return raw, dur, cost, pedals
@@ -445,6 +559,7 @@ def transcribe_basic(wav_path: pathlib.Path):
         for nt in inst.notes:
             raw.append({"s": float(nt.start), "e": float(nt.end),
                         "midi": int(nt.pitch), "vel": int(getattr(nt, "velocity", 80))})
+    raw = _gate_noise(raw)
     raw.sort(key=lambda x: (x["s"], x["midi"]))
     end = max([r["e"] for r in raw], default=0.0)
     return raw, end, cost, []
@@ -2157,7 +2272,7 @@ def download_audio(url: str, outdir: pathlib.Path) -> pathlib.Path:
 def health():
     import importlib.util as _iu
     return {
-        "ok": True, "name": "pickscore", "version": "0.20.8",
+        "ok": True, "name": "pickscore", "version": "0.20.9",
         "engines": ["auto", "piano", "basic"],
         "modes": ["fast", "refine"],
         "separators": {
@@ -2189,6 +2304,39 @@ def health():
         "settings": {k: CFG[k] for k in ("max_seconds", "separator", "time_signature",
                                           "jianpu_width", "demucs_model")},
     }
+
+
+@app.get("/api/scores")
+def api_scores():
+    """曲谱库列表：转过的谱都在这儿，按最近改动倒序。"""
+    items = []
+    for p in SCORE_DIR.glob("*.json"):
+        m = _score_meta(p)
+        if m:
+            items.append(m)
+    items.sort(key=lambda z: z.get("updatedAt") or 0, reverse=True)
+    return {"ok": True, "items": items[:60], "keep": SCORE_KEEP}
+
+
+@app.get("/api/scores/{sid}")
+def api_score_get(sid: str):
+    p = _score_path(sid)
+    try:
+        return JSONResponse(json.loads(p.read_text(encoding="utf-8")))
+    except Exception:
+        traceback.print_exc()
+        raise HTTPException(status_code=500, detail="这条谱读不出来，文件可能损坏")
+
+
+@app.delete("/api/scores/{sid}")
+def api_score_del(sid: str):
+    p = _score_path(sid)
+    try:
+        p.unlink()
+    except OSError:
+        traceback.print_exc()
+        raise HTTPException(status_code=500, detail="删除失败")
+    return {"ok": True, "id": sid}
 
 
 class PrintIn(BaseModel):
@@ -2263,6 +2411,7 @@ class RebuildIn(BaseModel):
     chords: list = []
     gridSubdiv: int = 4        # 一格 = 1/gridSubdiv 拍（4=十六分，8=三十二分）
     tempoMarks: dict = {}      # {小节号(0基): 'rit'|'accel'}，改谱后标回谱面
+    scoreId: str = ""          # 来自曲谱库的话带上 id，改完顺手把库里那份也更新
 
 
 @app.post("/api/rebuild")
@@ -2385,10 +2534,60 @@ async def api_rebuild(body: RebuildIn):
         finally:
             if _xml_stem is not None:
                 shutil.rmtree(_xml_stem.parent, ignore_errors=True)
+        # 曲谱库同步：从库里打开的就刷新那条；MIDI 直传 / 本地识别没有 id 的，
+        # 第一次 rebuild 顺手建一条，之后前端记着这个 id，改一个音只更新不新增。
+        _sid = body.scoreId if re.fullmatch(r"[0-9A-Za-z_-]{1,64}", body.scoreId or "") else ""
+        _sp = (SCORE_DIR / (_sid + ".json")) if _sid else None
+        try:
+            if _sp is not None and _sp.exists():
+                _blob = json.loads(_sp.read_text(encoding="utf-8"))
+                _res = _blob.get("result") or {}
+                _res.update({
+                    "notes": notes,
+                    "bpm": round(bpm),
+                    "keyName": body.keyName or "C",
+                    "timeSig": {"beats": ts[0], "unit": ts[1]},
+                    "abc": abc,
+                    "abcMap": abc_map,
+                    "jianpuSvg": svg,
+                    "chords": body.chords or [],
+                    "tempoMarks": dict(body.tempoMarks or {}),
+                    "gridSubdiv": sub,
+                })
+                if xml is not None:
+                    _res["musicxml"] = xml
+                _blob["result"] = _res
+                _blob["noteCount"] = len(notes)
+                _blob["bpm"] = round(bpm)
+                _blob["updatedAt"] = time.time()
+                _sp.write_text(json.dumps(_blob, ensure_ascii=False), encoding="utf-8")
+            elif not _sid and notes:
+                _sid = score_save({
+                    "notes": notes,
+                    "bpm": round(bpm),
+                    "keyName": body.keyName or "C",
+                    "timeSig": {"beats": ts[0], "unit": ts[1]},
+                    "abc": abc,
+                    "abcMap": abc_map,
+                    "jianpuSvg": svg,
+                    "musicxml": xml,
+                    "chords": body.chords or [],
+                    "tempoMarks": dict(body.tempoMarks or {}),
+                    "gridSubdiv": sub,
+                    "gridTimes": body.gridTimes or [],
+                    "pedals": body.pedals or [],
+                    "totalUnits": max(n["start"] + n["dur"] for n in notes),
+                    "title": title,
+                }, title=title, audio_sha1="midi:" + hashlib.sha1(
+                    json.dumps([(n["start"], n["dur"], n["midi"]) for n in notes[:400]],
+                               separators=(",", ":")).encode()).hexdigest()[:12])
+        except Exception:
+            traceback.print_exc()
         return {"ok": True, "abc": abc, "abcMap": abc_map, "jianpuSvg": svg, "musicxml": xml,
                 "notes": notes, "bpm": round(bpm), "chords": body.chords or [],
                 "gridSubdiv": sub,
                     "tempoMarks": dict(body.tempoMarks or {}),
+                "scoreId": _sid,
                 "totalUnits": max(n["start"] + n["dur"] for n in notes)}
     except HTTPException:
         raise
@@ -2430,12 +2629,19 @@ async def api_transcribe(file: UploadFile = File(...), engine: str = "auto",
             # 曲名优先用调用方给的（文件名常是拼音/哈希，谱头会很难看）
             title = (title or "").strip()[:80] or \
                 pathlib.Path(file.filename or "未命名").stem[:80]
-            key = _cache_key(h.hexdigest(), engine, separate, mode, title)
+            _sha1 = h.hexdigest()
+            key = _cache_key(_sha1, engine, separate, mode, title)
             hit = cache_get(key)
             if hit is not None:
                 _p("done", "命中缓存，直接出谱")
                 hit["ok"] = True
                 hit["cached"] = True
+                if not hit.get("scoreId"):
+                    try:
+                        hit["scoreId"] = score_save(hit, title=title, audio_sha1=_sha1)
+                        cache_put(key, hit)
+                    except Exception:
+                        traceback.print_exc()
                 return JSONResponse(hit)
 
             _p("decode", "转成 44.1k 单声道 wav…")
@@ -2444,6 +2650,10 @@ async def api_transcribe(file: UploadFile = File(...), engine: str = "auto",
                 lambda: transcribe(wav, title=title, engine=engine, separate=separate,
                                    mode=mode, progress=_p))
             result["ok"] = True
+            try:
+                result["scoreId"] = score_save(result, title=title, audio_sha1=_sha1)
+            except Exception:
+                traceback.print_exc()
             cache_put(key, result)
             return JSONResponse(result)
     except HTTPException:
@@ -2483,17 +2693,29 @@ async def api_from_url(body: UrlIn, job: str = ""):
             with open(wav, "rb") as f:
                 for chunk in iter(lambda: f.read(1 << 20), b""):
                     h.update(chunk)
-            key = _cache_key(h.hexdigest(), body.engine or "auto", body.separate, body.mode)
+            _sha1 = h.hexdigest()
+            key = _cache_key(_sha1, body.engine or "auto", body.separate, body.mode)
             hit = cache_get(key)
             if hit is not None:
                 hit["ok"] = True
                 hit["cached"] = True
+                if not hit.get("scoreId"):
+                    try:
+                        hit["scoreId"] = score_save(hit, title=hit.get("title") or "来自链接",
+                                                    audio_sha1=_sha1)
+                        cache_put(key, hit)
+                    except Exception:
+                        traceback.print_exc()
                 return JSONResponse(hit)
 
             result = await run_in_threadpool(
                 lambda: transcribe(wav, title="来自链接", engine=body.engine or "auto",
                                    separate=body.separate, mode=body.mode, progress=_p))
             result["ok"] = True
+            try:
+                result["scoreId"] = score_save(result, title="来自链接", audio_sha1=_sha1)
+            except Exception:
+                traceback.print_exc()
             cache_put(key, result)
             return JSONResponse(result)
     except HTTPException:
