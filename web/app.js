@@ -28,9 +28,10 @@ var state = {
   gridSubdiv: 4,     // 一拍分几格：4=十六分（默认），8=三十二分（密集曲自动加密）
   tempoMarks: null,  // 乐句级 rit./accel.：{小节号(0基): 'rit'|'accel'}
   scoreId: '',       // 曲谱库里的 id：改谱时带上它，后端把库里那条一起更新
-  // 简谱要不要左手声部。左手 564 个音里 519 个在低音区带下加点，复音钢琴
-  // 用简谱表达就只能堆点（点墙），关掉后在五线谱里看左手、简谱专心看右手。
-  jpLeft: true,
+  // 左右手分谱（v0.21.0）：both = 双手合谱；right / left = 分谱，
+  // 五线谱、简谱、专业谱面（Verovio）、打印一起切成单手单谱。
+  // 左手低音区在简谱里会堆成「点墙」，所以右手分谱 / 左手分谱各出一张。
+  handMode: 'both',
   view: 'staff'
 };
 
@@ -38,8 +39,42 @@ var state = {
 // 否则后端一加密到 1/32，跟播、试听、导出会整体错位一倍。
 function gsub(){ return state.gridSubdiv || 4; }
 
-// 简谱左手开关上次的选择（没存过 = 含左手，就是老行为）
-try { if (localStorage.getItem('ps_jpLeft') === '0') state.jpLeft = false } catch (e) {}
+// 左右手分谱上次的选择。老版本只存过 ps_jpLeft（'0' = 只排右手），迁移成 right。
+try {
+  var _hm0 = localStorage.getItem('ps_handMode');
+  if (_hm0 === 'both' || _hm0 === 'right' || _hm0 === 'left') state.handMode = _hm0;
+  else if (localStorage.getItem('ps_jpLeft') === '0') state.handMode = 'right';
+} catch (e) {}
+
+var HAND_LABEL = { both: '双手合谱', right: '右手分谱', left: '左手分谱' };
+
+// 只改状态与下拉框（不动谱面）。persist=false 时用于「按服务端返回结果对齐」。
+function setHandMode(mode, persist){
+  if (mode !== 'both' && mode !== 'right' && mode !== 'left') mode = 'both';
+  state.handMode = mode;
+  var sel = document.getElementById('handModeSel');
+  if (sel && sel.value !== mode) sel.value = mode;
+  if (persist !== false){
+    try { localStorage.setItem('ps_handMode', mode) } catch (e) {}
+  }
+}
+
+// 用户在下拉框里切换：记下来，然后让后端按这只手重排整份谱
+// （五线谱 ABC、简谱 SVG、专业谱面 MusicXML 一起换；改谱 / 打印 / 导出都跟着走）。
+function switchHandMode(mode){
+  if (mode !== 'both' && mode !== 'right' && mode !== 'left') mode = 'both';
+  if (mode === state.handMode) return;
+  if (BACKEND_OK === false){
+    setHandMode(state.handMode, false);      // 静态模式没有排版后端，还原下拉框
+    var sel = document.getElementById('handModeSel');
+    if (sel) sel.value = state.handMode;
+    toastEdit('左右手分谱要本地后端在跑（server\\启动.bat）');
+    return;
+  }
+  setHandMode(mode, true);
+  if (!state.notes || !state.notes.length) return;   // 还没谱：记住选择，等谱出来再生效
+  rebuildScore(mode === 'both' ? '正在排双手合谱…' : '正在排' + HAND_LABEL[mode] + '…');
+}
 
 var LETTERS = ['C','D','E','F','G','A','B'];
 var PC_NAME = ['C','^C','D','^D','E','F','^F','G','^G','A','^A','B'];
@@ -1736,7 +1771,7 @@ function rebuildScore(msg, silent, autoSave){
       tempoMarks: state.tempoMarks || {},
       scoreId: state.scoreId || '',
       autoSave: !!autoSave,
-      leftHand: !!state.jpLeft
+      hand: state.handMode || 'both'
     })
   }).then(function(r){
     if (!r.ok) throw new Error('HTTP ' + r.status);
@@ -1750,6 +1785,7 @@ function rebuildScore(msg, silent, autoSave){
     state.duration = j.totalUnits || state.duration;
     if (j.gridSubdiv) state.gridSubdiv = j.gridSubdiv === 12 ? 12 : (j.gridSubdiv >= 8 ? 8 : 4);
     if (j.scoreId) state.scoreId = j.scoreId;   // 第一次重排时后端会建档，记住 id
+    if (j.hand) setHandMode(j.hand, false);     // 以服务端返回的为准（同步下拉框）
     renderScore(state.abc);
     renderJianpuView();
     if (state.view === 'pro') renderPro();
@@ -1862,7 +1898,7 @@ function printJianpu(){
       gridSubdiv: gsub(),
       chords: (state.chords || []).map(function(c){ return { start: c.start, label: c.label }; }),
       tempoMarks: state.tempoMarks || {},
-      leftHand: !!state.jpLeft
+      hand: state.handMode || 'both'
     })
   }).then(function(r){
     if (!r.ok) throw new Error('HTTP ' + r.status);
@@ -2329,11 +2365,53 @@ function ornEvents(midi, vel, t, dur, kind){
   return o;
 }
 
+/* 左右手判据 —— 和后端 server/hands.py 同一套（v0.21.0 起全站唯一一份）。
+   以前试听按「≥58 就是右手」一刀切，做了分谱以后会和谱面上的归属对不上：
+   55–61 的边界音跟随上一个音，同一组三连音整组同手，同一时刻起音各自判。 */
+var HAND_SPLIT = 58;
+
+function handOfMidi(midi, prev){
+  if (midi >= 62) return 1;
+  if (midi <= 54) return 2;
+  return prev || (midi >= HAND_SPLIT ? 1 : 2);
+}
+
+function splitHands(notes){
+  var hs = new Array(notes.length), order = [];
+  for (var i = 0; i < notes.length; i++) order.push(i);
+  order.sort(function(a, b){ return notes[a].start - notes[b].start || notes[a].midi - notes[b].midi });
+  var prev = null, prevSt = null;
+  for (var k = 0; k < order.length; k++){
+    var ii = order[k], st = notes[ii].start;
+    var p = (st !== prevSt) ? prev : null;     // 同一时刻起音各自判，不跟上一个
+    prev = handOfMidi(notes[ii].midi, p);
+    prevSt = st;
+    hs[ii] = prev;
+  }
+  var tg = {};
+  for (var j = 0; j < notes.length; j++){
+    if (notes[j].trip){ (tg[notes[j].trip] = tg[notes[j].trip] || []).push(j) }
+  }
+  Object.keys(tg).forEach(function(k2){
+    var g = tg[k2], c1 = 0;
+    for (var q = 0; q < g.length; q++) if (hs[g[q]] === 1) c1++;
+    if (c1 > 0 && c1 < g.length){
+      var win = (c1 * 2 >= g.length) ? 1 : 2;
+      for (var q2 = 0; q2 < g.length; q2++) hs[g[q2]] = win;
+    }
+  });
+  return hs;
+}
+
 function buildEvents(notes, tm){
   /* 一拍几格：4 / 8 / 12。以前这里写死 4，12 格制下三连音的 start 是 0/4/8，
      而这里按 step=4/3 铺，三个音全挤进第一拍，听着像乱敲。 */
   var beatUn = state.gridSubdiv || 4;
   var trips = {}, out = [], used = [];
+  /* 每个音属于哪只手（试听分轨用，和后端分谱同一套判据）。挂在临时字段 _h 上：
+     不写回 notes 的持久结构（后端 rebuild 只挑固定字段，_h 不会被存进曲谱库）。 */
+  var _hs = splitHands(notes);
+  for (var hi = 0; hi < notes.length; hi++) notes[hi]._h = _hs[hi];
 
   /* 一拍里正好 5 个或 7 个等间隔起音：五连音 / 七连音。
      量化网格装不下它们 —— 12 格制一拍 5 个音，间隔只能写成 2 格 3 格混着，
@@ -2358,7 +2436,7 @@ function buildEvents(notes, tm){
       used.push(n2);
       var s = t0 + j * step;
       out.push({ t: tm.tOf(s), dur: Math.max(0.02, tm.tOf(s + step) - tm.tOf(s)),
-                 midi: n2.midi, vel: n2.vel });
+                 midi: n2.midi, vel: n2.vel, hand: n2._h || 0 });
     });
   });
 
@@ -2373,7 +2451,7 @@ function buildEvents(notes, tm){
     for (var j = 0; j < 3; j++){
       used.push(g[j]);
       var t0g = base + j * step;
-      out.push({ t: tm.tOf(t0g), dur: tm.tOf(t0g + step) - tm.tOf(t0g), midi: g[j].midi, vel: g[j].vel });
+      out.push({ t: tm.tOf(t0g), dur: tm.tOf(t0g + step) - tm.tOf(t0g), midi: g[j].midi, vel: g[j].vel, hand: g[j]._h || 0 });
     }
   });
   for (var q = 0; q < notes.length; q++){
@@ -2391,21 +2469,20 @@ function buildEvents(notes, tm){
       var gStart = Math.max(0, tS - lead);
       for (var k = 0; k < gr.length; k++){
         out.push({ t: gStart + k * gs, dur: gs * 0.9,
-                   midi: gr[k], vel: Math.round((n2.vel || 80) * 0.72) });
+                   midi: gr[k], vel: Math.round((n2.vel || 80) * 0.72), hand: n2._h || 0 });
       }
     }
     if (n2.orn){
-      out = out.concat(ornEvents(n2.midi, n2.vel || 80, tS, dd, n2.orn));
+      var oe = ornEvents(n2.midi, n2.vel || 80, tS, dd, n2.orn);
+      for (var oi = 0; oi < oe.length; oi++) oe[oi].hand = n2._h || 0;
+      out = out.concat(oe);
       continue;
     }
-    out.push({ t: tS, dur: dd, midi: n2.midi, vel: n2.vel });
+    out.push({ t: tS, dur: dd, midi: n2.midi, vel: n2.vel, hand: n2._h || 0 });
   }
   out.sort(function(a,b){ return a.t - b.t || a.midi - b.midi });
   return out;
 }
-
-/* 左右手分界：和后端 to_grand_staff 的 split 是同一个数（58 = 降 B3） */
-var HAND_SPLIT = 58;
 
 function handLevels(){
   var er = document.getElementById('volR'), el = document.getElementById('volL');
@@ -2632,7 +2709,7 @@ function playNoteSequence(opt){
     g.gain.setValueAtTime(peak, st + hold);
     g.gain.exponentialRampToValueAtTime(0.0001, st + hold + rel);
 
-    src.connect(g); g.connect(e.midi >= HAND_SPLIT ? gR : gL);
+    src.connect(g); g.connect(e.hand === 2 ? gL : (e.hand === 1 ? gR : (e.midi >= HAND_SPLIT ? gR : gL)));
     src.start(st);
     src.stop(Math.min(st + 9.0, st + hold + rel + 0.06));
   }
@@ -3006,9 +3083,11 @@ function applyBackendResult(data, title){
   document.getElementById('result').classList.add('on');
   setTimeout(warmReal, 1200);
   document.getElementById('result').scrollIntoView({ behavior: 'smooth', block: 'start' });
-  // 用户选了「简谱只排右手」的话，后端这份是双声部的，补一次重排把它换掉。
-  // 不加这句的话，每换一首歌开关就失效，得手动再点一下。
-  if (!state.jpLeft && BACKEND_OK && state.notes && state.notes.length){
+  // 后端这份谱的左右手模式（data.hand；转录音频 / 老库条目没有这个字段 = 双手合谱）。
+  // 和当前选择不一致就补一次重排：不然换了「右手分谱 / 左手分谱」每换一首歌就失效，
+  // 打开曲谱库里以前存的双手谱也会跟下拉框对不上。
+  var _dhand = (data.hand === 'right' || data.hand === 'left') ? data.hand : 'both';
+  if (_dhand !== state.handMode && BACKEND_OK && state.notes && state.notes.length){
     setTimeout(function(){ rebuildScore(null, true) }, 400);
   }
 }
@@ -3312,17 +3391,13 @@ function initUI(){
   });
   applyHandVolume();
 
-  // 简谱左手开关：左手低音区在简谱里只能堆下加点（点墙），关掉就只排右手，
-  // 左手仍旧在五线谱和试听里，一点没丢。选择记在本地，换歌也保持。
-  var jl = document.getElementById('jpLeftChk');
-  if (jl){
-    jl.checked = !!state.jpLeft;         // 反映上次的选择
-    jl.addEventListener('change', function(){
-      state.jpLeft = !!jl.checked;
-      try { localStorage.setItem('ps_jpLeft', state.jpLeft ? '1' : '0') } catch (e) {}
-      if (!state.notes || !state.notes.length || !BACKEND_OK){ renderJianpuView(); return }
-      rebuildScore(state.jpLeft ? '简谱加回左手…' : '简谱改为只排右手…');
-    });
+  // 左右手分谱（v0.21.0）：双手合谱 / 右手分谱 / 左手分谱。
+  // 左手低音区在简谱里只能堆下加点（点墙），分谱后每只手各出一张单谱。
+  // 选择记在本地，换歌、重开都保持。
+  var hmSel = document.getElementById('handModeSel');
+  if (hmSel){
+    hmSel.value = state.handMode || 'both';      // 反映上次的选择
+    hmSel.addEventListener('change', function(){ switchHandMode(hmSel.value) });
   }
 
   // 专业谱面工具条
