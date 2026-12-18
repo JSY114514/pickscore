@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-拾谱后端 v0.20.11
+拾谱后端 v0.21.0
 两条引擎，自动选路：
   piano  —— Transkun v2（半 CRF 事件级钢琴转录，MAESTRO v3 onset+offset F1 0.983）
   basic  —— basic-pitch（通用单声部 / 轻复音，兜底）
@@ -20,13 +20,15 @@ from fastapi.middleware.cors import CORSMiddleware
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel
 
+import hands as HM                    # 左右手判据：全站唯一一份（ABC / MusicXML / 简谱 / 分谱）
+
 BASE_DIR = pathlib.Path(__file__).resolve().parent
 PROJECT_DIR = BASE_DIR.parent
 TMP = BASE_DIR / "tmp"
 TMP.mkdir(exist_ok=True)
 CACHE_DIR = BASE_DIR / "cache"          # 同一份音频 + 同一套参数，第二次直接秒出
 CACHE_DIR.mkdir(exist_ok=True)
-CACHE_VERSION = "0.20.11"           # 0.11.0：MusicXML 改为按格自建，旧缓存里的谱面时间轴是错的，必须重算
+CACHE_VERSION = "0.21.0"           # 0.11.0：MusicXML 改为按格自建，旧缓存里的谱面时间轴是错的，必须重算
 
 
 def _code_stamp() -> str:
@@ -38,7 +40,7 @@ def _code_stamp() -> str:
     """
     h = hashlib.sha1()
     # chords.py 决定和弦、config.py 决定简谱宽度等排版参数，改了同样要重算
-    for name in ("beats.py", "xml_gen.py", "jianpu.py", "chords.py", "config.py", "main.py"):
+    for name in ("beats.py", "xml_gen.py", "jianpu.py", "hands.py", "chords.py", "config.py", "main.py"):
         p = BASE_DIR / name
         try:
             st = p.stat()
@@ -181,7 +183,7 @@ SEG_HOP = CFG["seg_hop"]                # 每段前进步长，8→12 可省 1/3
 SEP_MODEL = CFG["sep_model"]            # 人声/伴奏分离，2-stem，CPU 可跑
 DEMUCS_MODEL = CFG["demucs_model"]      # 6-stem，能单独把钢琴轨拿出来的就是它
 
-app = FastAPI(title="拾谱 API", version="0.20.11")
+app = FastAPI(title="拾谱 API", version="0.21.0")
 
 # 网页版（豆包托管 / 本地 html）要能跨域调本机后端；后端只监听 127.0.0.1，不对外
 app.add_middleware(
@@ -315,7 +317,7 @@ def _cleanup_old_tmp(days=None):
 
 @app.on_event("startup")
 def _on_start():
-    _LOG.info("拾谱后端 0.20.11 启动，tmp=%s", TMP)
+    _LOG.info("拾谱后端 0.21.0 启动，tmp=%s", TMP)
     _cleanup_old_tmp()
     # 冷启动预热：piano 模型是懒加载的，第一次点「开始」要干等 15~20 s。
     # 这里起个后台线程先把权重读进内存，用户上传的时候已经就绪。
@@ -728,13 +730,17 @@ def midi_to_abc(midi: int, key_sig: dict, flat=False) -> str:
 
 def build_abc(notes, title='未命名', key_name='C', key_sig=None, bpm=100,
               time_sig=(4, 4), flat=False, dyn=True, hands=None, trace=False,
-              pedals=None, chords=None, sub=4, tempo_marks=None):
+              pedals=None, chords=None, sub=4, tempo_marks=None, hand=None):
     """按制谱规矩出 ABC：钢琴大谱表（高音 + 低音谱号）、两轨小节严格对齐。
 
     v0.8.0 起改成双声部。以前是单声部，左手那些 A1–G2 的音全挂在同一个高音
     谱号下面，要五六条加线才写得下 —— 音高对，但没有任何制谱师会这么印。
     现在按音高分两只手（边界区跟着上一个音走，避免同一只手来回跳），
     各自单声部化、各自补齐休止，两轨小节数与小节内格数完全一致。
+
+    hand（v0.21.0）：both = 大谱表；right / left = 分谱，只出一条声部
+    （右手高音谱号 / 左手低音谱号），力度、踏板、和弦、速度记号照常标。
+    左右手判据用 hands.split_hands，和 MusicXML、简谱同一份。
 
     力度不靠猜：每个小节取起音的平均 velocity 分六档（pp/p/mp/mf/f/ff），
     档位变了才在小节头写一次，不然每小节都印一个符号，比不写更乱。
@@ -751,17 +757,8 @@ def build_abc(notes, title='未命名', key_name='C', key_sig=None, bpm=100,
     order = sorted(range(len(notes)), key=lambda i: (notes[i]["start"], notes[i]["midi"]))
     ordered = [notes[i] for i in order]
     if hands is None:
-        hands, prev, prev_start = [], None, None
-        for n in ordered:
-            st = n["start"]
-            # 同一时刻起音的音各自按音高判，不跟上一个音。
-            # 否则「左手 C3 + 右手 C4 同时」这种最常见的八度齐奏，
-            # 低音先被遍历到（排序是 start, midi），C4 落在 55–62 边界区
-            # 就跟着 C3 进了左手，右手那一拍变空白休止，看起来像丢音。
-            p = prev if st != prev_start else None
-            prev = hand_of(n["midi"], p)
-            prev_start = st
-            hands.append(prev)
+        _hs = HM.split_hands(notes)            # 按原下标；这里要按 order 取
+        hands = [_hs[i] for i in order]
 
     # 圆滑线：按乐句判据自动标（v0.10.0），不认识的段落就不标，不做满篇弧线
     slur_open, slur_close = slur_sets(notes, order, hands, bar_len)
@@ -829,7 +826,8 @@ def build_abc(notes, title='未命名', key_name='C', key_sig=None, bpm=100,
         except (TypeError, ValueError):
             pass
 
-    def render(hand_id, voice):
+    def render(hand_id, voice, solo=False):
+        """solo=True：分谱单声部 —— 踏板、力度、速度记号都标在这一条上。"""
         grouped, index = [], {}
         for k, n in enumerate(ordered):
             if hands[k] != hand_id:
@@ -887,19 +885,19 @@ def build_abc(notes, title='未命名', key_name='C', key_sig=None, bpm=100,
                     st["bars_line"] = 0
 
         def ped_prefix(bar_i):
-            if voice != 2 or bar_i in st["ped"] or not pedal_mark.get(bar_i):
+            if (voice != 2 and not solo) or bar_i in st["ped"] or not pedal_mark.get(bar_i):
                 return ""
             st["ped"].add(bar_i)
             return "".join('"_%s"' % m for m in pedal_mark[bar_i])
 
         # 和弦符号：只写在第一轨（高音谱表上方），写两遍会上下各一排在谱面打架
         chord_at = {}
-        if chords and voice == 1:
+        if chords and (voice == 1 or solo):
             for c in chords:
                 chord_at.setdefault(int(c["start"]), c.get("label") or "")
 
         def chord_prefix(unit):
-            if voice != 1:
+            if voice != 1 and not solo:
                 return ""
             lab = chord_at.get(int(unit))
             if not lab:
@@ -908,7 +906,7 @@ def build_abc(notes, title='未命名', key_name='C', key_sig=None, bpm=100,
 
         def dyn_prefix(bar_i):
             # 力度只写在低音谱表下面：两条轨各写一遍，谱面上就会出现上下两排 p/mf
-            if not dyn or voice != 2:
+            if not dyn or (voice != 2 and not solo):
                 return ""
             tag = bar_tag.get(bar_i)
             if tag and tag != st["dyn"]:
@@ -1073,9 +1071,20 @@ def build_abc(notes, title='未命名', key_name='C', key_sig=None, bpm=100,
         q = "Q:3/8=" + str(int(round(bpm * 1.5)))
     else:
         q = "Q:1/4=" + str(int(round(bpm)))
-    head = ["X:1", "T:" + title, "M:%d/%d" % (beats, unit), "L:1/%d" % (4 * sub), q, "K:" + key_name,
-            "%%score {1 2}", "V:1 clef=treble", "V:2 clef=bass"]
-    body = ["V:1", render(1, 1), "V:2", render(2, 2)]
+    hm = (hand or "").strip().lower()
+    if hm not in ("both", "right", "left"):
+        hm = "both"
+    if hm == "both":
+        head = ["X:1", "T:" + title, "M:%d/%d" % (beats, unit), "L:1/%d" % (4 * sub), q, "K:" + key_name,
+                "%%score {1 2}", "V:1 clef=treble", "V:2 clef=bass"]
+        body = ["V:1", render(1, 1), "V:2", render(2, 2)]
+    else:
+        suf = "右手分谱" if hm == "right" else "左手分谱"
+        tt = ((title or "").strip() + " · " + suf) if (title or "").strip() else suf
+        head = ["X:1", "T:" + tt, "M:%d/%d" % (beats, unit), "L:1/%d" % (4 * sub), q,
+                "K:" + key_name, "V:1 clef=" + ("treble" if hm == "right" else "bass")]
+        # 分谱只有一个声部，voice 传 1（和弦/速度记号挂在它上面），solo 让力度踏板也跟着出
+        body = ["V:1", render(1 if hm == "right" else 2, 1, solo=True)]
     abc = "\n".join(head + body)
     if trace:
         return abc, {"bars": total_bars, "barLen": bar_len, "tokens": trail}
@@ -1293,12 +1302,15 @@ def quantize_sections(raw, default_bpm=110):
 
 def build_musicxml(notes, bpm, path_stem: pathlib.Path, pedals=None, two_staff=True, fifths=0,
                    time_sig=(4, 4), grid_times=None, title='', flat=False, legacy=False,
-                   chords=None, sub=4, tempo_marks=None):
+                   chords=None, sub=4, tempo_marks=None, hand=None):
     """音符数组 → 钢琴大谱表 MusicXML。
 
     v0.11.0 起直接用 xml_gen 按十六分格自己排时间，不再走 MIDI → music21。
     旧链路（legacy=True）留着做对照：它会把同一声部里同时发声的音写成串行，
     小节时值虚长、整曲时间轴比真实演奏长 36%，跟播定位跟着系统性偏快。
+
+    hand（v0.21.0）：both / right / left —— 分谱只出单手单谱表（右手高音谱号 /
+    左手低音谱号），Verovio 专业谱面与 MusicXML 导出跟着一起变。
     """
     if not legacy:
         try:
@@ -1306,7 +1318,8 @@ def build_musicxml(notes, bpm, path_stem: pathlib.Path, pedals=None, two_staff=T
             return xml_gen.build_score_xml(notes, time_sig=time_sig, fifths=fifths,
                                            bpm=bpm, pedals=pedals or [],
                                            grid_times=grid_times, title=title,
-                                           flat=flat, chords=chords, sub=sub, tempo_marks=tempo_marks)
+                                           flat=flat, chords=chords, sub=sub,
+                                           tempo_marks=tempo_marks, hand=hand)
         except Exception:
             traceback.print_exc()
 
@@ -1343,12 +1356,8 @@ def build_musicxml(notes, bpm, path_stem: pathlib.Path, pedals=None, two_staff=T
 
 
 def hand_of(midi, prev=None):
-    """分左右手。以 C4 附近为界，边界区（55–62）跟随上一个音的归属，避免同一只手来回跳。"""
-    if midi >= 62:
-        return 1
-    if midi <= 54:
-        return 2
-    return prev or (1 if midi >= 58 else 2)
+    """分左右手（v0.21.0 起实现在 hands.py，全站唯一一份）。"""
+    return HM.hand_of(midi, prev)
 
 
 
@@ -1466,14 +1475,9 @@ def slur_tags_from_xml(xml_text, split=58, max_gap=6, max_step=5, max_len=8, min
     return tags
 
 def hands_of(notes):
-    """按时间顺序给每个音定左右手（和 build_abc 同一套规则）。"""
+    """按时间顺序给每个音定左右手（和 build_abc / 简谱 / MusicXML 同一份 hands.split_hands）。"""
     order = sorted(range(len(notes)), key=lambda i: (notes[i]["start"], notes[i]["midi"]))
-    hs = [0] * len(notes)
-    prev = None
-    for i in order:
-        prev = hand_of(notes[i]["midi"], prev)
-        hs[i] = prev
-    return order, hs
+    return order, HM.split_hands(notes)
 
 
 def legato_chains(notes, order, hands, bar_len, max_gap=6, max_step=5, max_len=8, min_len=3):
@@ -2272,7 +2276,7 @@ def download_audio(url: str, outdir: pathlib.Path) -> pathlib.Path:
 def health():
     import importlib.util as _iu
     return {
-        "ok": True, "name": "pickscore", "version": "0.20.11",
+        "ok": True, "name": "pickscore", "version": "0.21.0",
         "engines": ["auto", "piano", "basic"],
         "modes": ["fast", "refine"],
         "separators": {
@@ -2339,6 +2343,18 @@ def api_score_del(sid: str):
     return {"ok": True, "id": sid}
 
 
+def _hand_mode(hand, left_hand=True) -> str:
+    """左右手分谱开关归一化：both（合谱）/ right（右手分谱）/ left（左手分谱）。
+
+    v0.21.0 起前端传 hand；v0.21.0 的老前端只传 leftHand（布尔），按它换算：
+    leftHand=False → right。两者都没给 → both。
+    """
+    h = str(hand or "").strip().lower()
+    if h in ("both", "right", "left"):
+        return h
+    return "both" if left_hand else "right"
+
+
 class PrintIn(BaseModel):
     notes: list = []
     bpm: float = 100
@@ -2349,7 +2365,8 @@ class PrintIn(BaseModel):
     gridSubdiv: int = 4
     chords: list = []          # 和弦符号（{start,label}），打印版也要带着
     tempoMarks: dict = {}      # 速度记号 {bar: "rit"|"accel"}，打印版也要带着
-    leftHand: bool = True      # 简谱要不要左手声部；关掉就只排右手（左手仍在五线谱里）
+    leftHand: bool = True      # 旧字段（v0.21.0）：False = 只出右手，等价 hand="right"
+    hand: str = ""             # both / right / left（v0.21.0 左右手分谱）
 
 
 @app.post("/api/jianpu-print")
@@ -2358,6 +2375,7 @@ async def api_jianpu_print(body: PrintIn):
     只做排版、不碰音频，所以很快，也不用排队。"""
     try:
         import jianpu as JI
+        hm = _hand_mode(body.hand, body.leftHand)
         width = int(body.width or CFG.get("jianpu_width", 1120))
         ts = (int(body.timeSig.get("beats", 4)), int(body.timeSig.get("unit", 4)))
         # 190mm 版心 ÷ 1120px → 277mm 版心高 ≈ 1630px
@@ -2366,7 +2384,7 @@ async def api_jianpu_print(body: PrintIn):
         pages = await run_in_threadpool(
             lambda: JI.render_jianpu(notes, bpm=float(body.bpm), key_name=body.keyName,
                                      time_sig=ts, width=width, title=body.title[:60],
-                                     page_height=page_h, two_staff=bool(body.leftHand),
+                                     page_height=page_h, hand=hm,
                                      sub=(12 if int(body.gridSubdiv or 4) >= 12
                                           else (8 if int(body.gridSubdiv or 4) >= 8 else 4)),
                                      chords=[{"start": c.get("start"), "label": c.get("label")}
@@ -2375,8 +2393,9 @@ async def api_jianpu_print(body: PrintIn):
         if isinstance(pages, str):
             pages = [pages]
         blocks = "\n".join(f'<div class="page">{p}</div>' for p in pages)
+        _suf = {"right": " · 右手分谱", "left": " · 左手分谱"}.get(hm, "")
         html = f"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
-<title>{body.title[:60]} · 简谱</title>
+<title>{body.title[:60]}{_suf} · 简谱</title>
 <style>
 @page {{ size: A4 portrait; margin: 10mm; }}
 html,body {{ margin:0; padding:0; background:#fff; }}
@@ -2415,7 +2434,8 @@ class RebuildIn(BaseModel):
     scoreId: str = ""          # 来自曲谱库的话带上 id，改完顺手把库里那份也更新
     autoSave: bool = False     # 只有「用户刚传了一份 MIDI」才允许自动建档；
                                # 改谱重排、批处理、打印预览都不许往库里塞东西
-    leftHand: bool = True      # 简谱是否排左手声部；false = 只出右手（左手仍在五线谱）
+    leftHand: bool = True      # 旧字段（v0.21.0）：False = 只出右手，等价 hand="right"
+    hand: str = ""             # both / right / left（v0.21.0 左右手分谱；空 = 看 leftHand）
 
 
 @app.post("/api/rebuild")
@@ -2498,20 +2518,22 @@ async def api_rebuild(body: RebuildIn):
                   else fifths_of(body.keyName))
         key_sig = dict((l, 1) for l in sig_letters(fifths))
         title = (body.title or "未命名")[:60]
+        hm = _hand_mode(body.hand, body.leftHand)      # both / right / left
 
         abc, abc_map = await run_in_threadpool(
             lambda: build_abc(notes, title=title, key_name=body.keyName or "C",
                               key_sig=key_sig, bpm=bpm, time_sig=ts,
                               flat=fifths < 0, trace=True,
                               pedals=body.pedals or [], chords=body.chords or [],
-                              sub=sub, tempo_marks=dict(body.tempoMarks or {})))
+                              sub=sub, tempo_marks=dict(body.tempoMarks or {}),
+                              hand=hm))
         svg = None
         try:
             import jianpu as JI
             svg = await run_in_threadpool(
                 lambda: JI.render_jianpu(notes, bpm=bpm, key_name=body.keyName or "C",
                                          time_sig=ts, width=CFG["jianpu_width"],
-                                         title=title, sub=sub, two_staff=bool(body.leftHand),
+                                         title=title, sub=sub, hand=hm,
                                          chords=[{"start": c.get("start"), "label": c.get("label")}
                                                  for c in (body.chords or [])],
                                          tempo_marks=dict(body.tempoMarks or {})))
@@ -2532,7 +2554,7 @@ async def api_rebuild(body: RebuildIn):
                                        grid_times=body.gridTimes or None,
                                        title=title, flat=fifths < 0,
                                        chords=body.chords or [], sub=sub,
-                                       tempo_marks=dict(body.tempoMarks or {})))
+                                       tempo_marks=dict(body.tempoMarks or {}), hand=hm))
         except Exception:
             traceback.print_exc()
         finally:
@@ -2557,6 +2579,7 @@ async def api_rebuild(body: RebuildIn):
                     "chords": body.chords or [],
                     "tempoMarks": dict(body.tempoMarks or {}),
                     "gridSubdiv": sub,
+                    "hand": hm,
                 })
                 if xml is not None:
                     _res["musicxml"] = xml
@@ -2582,6 +2605,7 @@ async def api_rebuild(body: RebuildIn):
                     "pedals": body.pedals or [],
                     "totalUnits": max(n["start"] + n["dur"] for n in notes),
                     "title": title,
+                    "hand": hm,
                 }, title=title, audio_sha1="midi:" + hashlib.sha1(
                     json.dumps([(n["start"], n["dur"], n["midi"]) for n in notes[:400]],
                                separators=(",", ":")).encode()).hexdigest()[:12])
@@ -2591,7 +2615,7 @@ async def api_rebuild(body: RebuildIn):
                 "notes": notes, "bpm": round(bpm), "chords": body.chords or [],
                 "gridSubdiv": sub,
                     "tempoMarks": dict(body.tempoMarks or {}),
-                "scoreId": _sid,
+                "scoreId": _sid, "hand": hm,
                 "totalUnits": max(n["start"] + n["dur"] for n in notes)}
     except HTTPException:
         raise
