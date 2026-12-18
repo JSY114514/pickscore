@@ -17,6 +17,8 @@
 """
 import math
 
+import hands as HM
+
 DEGREE = {0: ("1", ""), 1: ("1", "#"), 2: ("2", ""), 3: ("3", "b"), 4: ("3", ""),
           5: ("4", ""), 6: ("4", "#"), 7: ("5", ""), 8: ("6", "b"), 9: ("6", ""),
           10: ("7", "b"), 11: ("7", "")}
@@ -530,14 +532,28 @@ def _draw_item(it, y, ink, draw_under=True):
 
 def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
                   title="", two_staff=True, split=58, theme=None, page_height=0, sub=4,
-                  chords=None, tempo_marks=None):
+                  chords=None, tempo_marks=None, hand="both"):
     """notes: [{'start':16分单位,'dur':16分单位,'midi':int,'vel':int}] → SVG 字符串。
-    page_height > 0 时按该高度分页，返回 SVG 字符串列表（每页一张，A4 打印用）。"""
+    page_height > 0 时按该高度分页，返回 SVG 字符串列表（每页一张，A4 打印用）。
+
+    hand（v0.21.0）：both = 双手合谱 / right = 右手分谱 / left = 左手分谱。
+    right / left 出的是单行谱，只排那一只手的音（不是把全部音挤成一行）。
+    旧的 two_staff=False 仍等价于 right，v0.20.11 的调用方不用改。
+    """
     theme = theme or {}
     ink = theme.get("ink", "#1A1D23")
     faint = theme.get("faint", "#A5A9B3")
     accent = theme.get("accent", "#2F5BD0")
     paper = theme.get("paper", "#FFFFFF")
+
+    if hand not in ("both", "right", "left"):
+        hand = "both"
+    if hand == "both" and not two_staff:
+        hand = "right"                     # 兼容旧调用：two_staff=False 就是单行右手
+    two_staff = (hand == "both")
+    if hand != "both":
+        _suf = "右手分谱" if hand == "right" else "左手分谱"
+        title = ((title or "").strip() + " · " + _suf) if (title or "").strip() else _suf
 
     tonic = _tonic(key_name)
     if (key_name or "").strip().endswith("m") or "min" in (key_name or ""):
@@ -553,70 +569,46 @@ def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
         except (TypeError, ValueError):
             pass
 
-    if two_staff:
-        hand = {}
-        prev, prev_st = 60, None
-        # 三连音先规整成「连着的三个十六分格」：量化给的是拍头 + 0/1/3 格，
-        # 中间空出来的那一格会被当成休止，谱面上就多出一个「0」夹在三个音里。
-        # 这里只改简谱自己用的副本，前端播放仍用原来的 trip/tpos。
-        fixed = []
-        for n in notes:
-            if n.get("trip") and n.get("tb") is not None:
-                m = dict(n)
-                tpos = int(n.get("tpos") or 0)
-                # 一拍 sub 格，三分之后每格 base，余数 rem 摊给最后几分：
-                # sub=4 → 1/1/2，sub=8 → 3/3/2，三个音正好填满一拍。
-                base, rem = sub // 3, sub - (sub // 3) * 3
-                m["start"] = int(n["tb"]) + tpos * base + min(tpos, rem)
-                m["dur"] = base + (1 if tpos >= 3 - rem else 0)
-                fixed.append(m)
-            elif n.get("tupl") and n.get("tb") is not None:
-                # 五连音 / 七连音：简谱画不出 1/12 拍以下的符值，按 sub/n 均分
-                # （余数摊给前几个），把一拍填满就行，视觉上有「5」/「7」标着。
-                n_t = int(n["tupl"])
-                tpos = int(n.get("tpos") or 0)
-                base = max(1, sub // n_t)
-                rem = max(0, sub - base * n_t)
-                m = dict(n)
-                m["start"] = int(n["tb"]) + tpos * base + min(tpos, rem)
-                m["dur"] = base + (1 if tpos < rem else 0)
-                fixed.append(m)
-            else:
-                fixed.append(n)
-        notes = fixed
-        for n in sorted(notes, key=lambda z: (z["start"], z["midi"])):
-            m = n["midi"]
-            st = n["start"]
-            # 同一时刻起音的音各自按音高判，不跟上一个音。否则「左手 C3 + 右手 C4」
-            # 这种八度齐奏，低音先被遍历到，C4 落进边界区就跟着 C3 进左手，
-            # 右手那一拍变休止「0」，看着像丢音。
-            p = prev if st != prev_st else None
-            if m >= 62:
-                h = 1
-            elif m <= split:
-                h = 2
-            else:
-                ref = p if p is not None else m
-                h = 1 if ref >= 60 else 2
-            prev, prev_st = m, st
-            hand[id(n)] = h
-        # 同一组三连音的音必须落在同一只手，否则会被拆到两行、标不出「3」
-        tg = {}
-        for n in notes:
-            if n.get("trip"):
-                tg.setdefault(n["trip"], []).append(n)
-        for grp in tg.values():
-            hs = [hand[id(n)] for n in grp]
-            if len(set(hs)) > 1:
-                win = 1 if hs.count(1) * 2 >= len(hs) else 2
-                for n in grp:
-                    hand[id(n)] = win
-        right = [n for n in notes if hand[id(n)] == 1]
-        left = [n for n in notes if hand[id(n)] == 2]
-        right.sort(key=lambda z: (z["start"], z["midi"]))
-        left.sort(key=lambda z: (z["start"], z["midi"]))
-    else:
-        right, left = list(notes), []
+    # ---- 分左右手（always）：合谱与分谱用的是同一套判据，分谱才能和合谱逐音对得上 ----
+    # v0.21.0：判据统一走 hands.split_hands（与五线谱 ABC / MusicXML / 前端试听同一份），
+    # 旧的 split=58 参数保留只为签名兼容，不再参与判定。
+    # 三连音先规整成「连着的三个十六分格」：量化给的是拍头 + 0/1/3 格，
+    # 中间空出来的那一格会被当成休止，谱面上就多出一个「0」夹在三个音里。
+    # 这里只改简谱自己用的副本，前端播放仍用原来的 trip/tpos。
+    fixed = []
+    for n in notes:
+        if n.get("trip") and n.get("tb") is not None:
+            m = dict(n)
+            tpos = int(n.get("tpos") or 0)
+            # 一拍 sub 格，三分之后每格 base，余数 rem 摊给最后几分：
+            # sub=4 → 1/1/2，sub=8 → 3/3/2，三个音正好填满一拍。
+            base, rem = sub // 3, sub - (sub // 3) * 3
+            m["start"] = int(n["tb"]) + tpos * base + min(tpos, rem)
+            m["dur"] = base + (1 if tpos >= 3 - rem else 0)
+            fixed.append(m)
+        elif n.get("tupl") and n.get("tb") is not None:
+            # 五连音 / 七连音：简谱画不出 1/12 拍以下的符值，按 sub/n 均分
+            # （余数摊给前几个），把一拍填满就行，视觉上有「5」/「7」标着。
+            n_t = int(n["tupl"])
+            tpos = int(n.get("tpos") or 0)
+            base = max(1, sub // n_t)
+            rem = max(0, sub - base * n_t)
+            m = dict(n)
+            m["start"] = int(n["tb"]) + tpos * base + min(tpos, rem)
+            m["dur"] = base + (1 if tpos < rem else 0)
+            fixed.append(m)
+        else:
+            fixed.append(n)
+    notes = fixed
+    _hs = HM.split_hands(notes)
+    right = [n for n, h in zip(notes, _hs) if h == 1]
+    left = [n for n, h in zip(notes, _hs) if h == 2]
+    right.sort(key=lambda z: (z["start"], z["midi"]))
+    left.sort(key=lambda z: (z["start"], z["midi"]))
+    if hand == "right":
+        left = []
+    elif hand == "left":
+        right, left = left, []
 
     mR = _layout(right, upb, tonic, sub=sub)
     mL = _layout(left, upb, tonic, sub=sub) if two_staff else []
@@ -685,7 +677,19 @@ def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
         else:
             top = max(48.0, l_up + 14) + ch_pad + tm_pad
             gap = 0
-        geo.append((top, gap, (l_dn if has_l else 0.0), r_up, has_r, has_l))
+        # 行底留多少：双谱表看左手那一行（最下面是左手的下加点/减时线）；
+        # 单行谱（左右手分谱、或整行只有一只手）得看这行自己的下伸。
+        # 以前这里写死 (l_dn if has_l else 0.0)，单行谱 bot=0，下一行的行顶
+        # 直接压到这一行的下加点上（左手分谱实测 3 处点压字）。
+        if two_staff and has_l:
+            bot = l_dn
+        elif has_r:
+            bot = r_dn
+        elif has_l:
+            bot = l_dn
+        else:
+            bot = 0.0
+        geo.append((top, gap, bot, r_up, has_r, has_l))
 
     header_h = 96 if title else 68
     line_h = [t + g + b + (34 if g > 0 else 24) for (t, g, b, _ru, _hr, _hl) in geo]
