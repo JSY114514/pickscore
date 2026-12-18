@@ -28,6 +28,7 @@ body = {
     "keyFifths": d.get("keyFifths", 0),
     "timeSig": d.get("timeSig", {"beats": 4, "unit": 4}),
     "title": "自测·四四拍",
+    "autoSave": True,
     "gridSubdiv": d.get("sub", 4),
     "gridTimes": [],
 }
