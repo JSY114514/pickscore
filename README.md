@@ -47,13 +47,13 @@ python -m venv .venv
 
 打开 <http://127.0.0.1:8000/>（Windows 用户也可直接双击 `server\启动.bat`，会自动起服务并打开页面）。
 
-首次转录会自动下载并加载模型（约 17 秒），之后常驻内存；健康检查见 <http://127.0.0.1:8000/api/health>。
+首次转录会自动下载并加载模型（首次需下载权重；本机冷启动约 45–60 秒），之后常驻内存；健康检查见 <http://127.0.0.1:8000/api/health>。
 
 ## 技术架构
 
 | 部分 | 位置 | 说明 |
 |---|---|---|
-| 前端 | `web/index.html`、`style.css`、`app.js`（+ `vendor/verovio-toolkit-wasm.js`） | 深色玻璃风单页应用；自写 SMF 解析、基频识别、调性判定、在线改谱交互；abcjs 渲染五线谱与简谱，Verovio WASM 渲染出版级谱面 |
+| 前端 | `web/index.html`、`style.css`、`app.js`（+ `vendor/verovio-toolkit-wasm.js`） | 深色玻璃风单页应用；自写 SMF 解析、基频识别、调性判定、在线改谱交互；abcjs 渲染五线谱，后端纯 Python 自绘 SVG 渲染数字简谱，Verovio WASM 渲染出版级谱面 |
 | 后端 | `server/main.py` | FastAPI；负责转谱、分离、量化、重建谱面（`/api/rebuild`）、打印、曲谱库 |
 | 转录 | `server/` | Transkun v2（钢琴专用，复调最强）+ basic-pitch（兜底）；`beat_this` / librosa 拍点与拍号；demucs 6-stem 抽钢琴轨、audio-separator 去人声 |
 | 量化与节拍 | `server/beats.py` | 拍网格吸附（含逐拍相位校正）、自适应 1/16 ↔ 1/32 网格、连音判据、速度曲线与 rit./accel. |
@@ -108,8 +108,8 @@ python -m venv .venv
 
 - [技术说明书.md](技术说明书.md)：架构、算法、接口、运维与故障处置（PDF 版：[技术说明书.pdf](技术说明书.pdf)）
 - [研发日志.md](研发日志.md)：逐版本「问题 → 判断 → 验证」，含已证伪的死路
-- [精度审计.md](精度审计.md)：识别精度的全部对照实验
-- [server/README.md](server/README.md)：运维手册、参数表、踩坑清单、版本记录
+- [精度审计.md](精度审计.md)：识别精度的历史实验档案（v0.4.3–v0.6.0 口径，仍被引用的识别层基线）
+- [server/README.md](server/README.md)：v0.16 之前的历史运维档案（含早期实测数据与踩坑清单；当前运维以技术说明书 §9 为准）
 
 ## 致谢
 
