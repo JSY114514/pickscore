@@ -1,4 +1,4 @@
-# 拾谱 PICKSCORE v0.20.8
+# 拾谱 PICKSCORE v0.20.9
 
 > **本文档是 v0.16.0 时期的版本，正文里的量化链路（1/16 网格）、MusicXML 生成方式（music21）、前端结构（`pickscore.html` 单文件）都已过时。**
 > 现状与准确描述以项目根的两份为准：`技术说明书.md`（架构/算法/API/运维）与 `研发日志.md`（逐版本「问题 → 判断 → 验证」，含证伪的死路）。
@@ -19,6 +19,7 @@ v0.16 的主线是**拍号**：上一版 15 首压测里拍号只对 6/15，是�
 
 ## 版本记录
 
+- **v0.20.9**：曲谱库 + 识别精度三处收紧。① **新增曲谱库**：转过的谱自动落一份到 `server/scores/`，一份谱一个 JSON（ABC / abcMap / 简谱 SVG / MusicXML / 音符 / 速度 / 调号），页面新开「曲谱库」标签页，点一条直接打开不用重解；按音频指纹去重、只留最近 40 首、写盘走 `.tmp` 再替换；改谱时带上 `scoreId` 会把库里那条一起更新。② **三连音判据太松**：`detectTriplet` 兜底容差 0.16 实际覆盖了十六分格 17%–83% 整片区域，摇摆/附点/微时序全被判成三连音、整首误切 12 格，干净的十六分被重排成 3 格/2 格交替，听感整体错位；容差收到 0.07、比例 0.15→0.22，主判据要求两组、补上十六分三连音（`division/6`）。③ **五连/七连判据两头都不对**：`tol=0.55×step` 会把 5 个十六分吞进五连音，收到 0.34 又认不出七连音（真实间隔只能落 1 或 2，与 1.714 差 0.714）；改成 `tol=0.75×step` + 组内时值差 ≤1 且 ≤`step+1.2` + **实测平均间隔不能落在整数格上**（`|obs-round(obs)|<0.25` 判为非 tuplet）。新增 `_test_tuplets2.js` 11/11。④ **非法时值让 abcjs 丢音**：`snapDur` 只修差 ≤1 格的，用户那份 1400 音里有 24 个是 10/19/26/53/78 这种，abcjs 报 `Duration not representable` 直接把音丢掉；改为一律收拢到最近合法值，24 → 0。⑤ **转录噪声被当音**：新增 `_gate_noise`，22 ms 以下一律丢、45 ms 以下且力度 <45 也丢（`config.py` 的 `noise_gate` 可调），正常断奏 60 ms 不动。⑥ 在线改谱体检正常，补 `_test_edit_consistency.py` 11/11（改音后 MusicXML 音高集合必须与 notes 一致、ABC 与简谱必须跟着变、简谱数字个数不变）。
 - **v0.20.5**：简谱排版三处真错。① **和弦上下顺序整个画反**：`_layout` 按 `-z[0]` 降序排和弦，`digits[0]` 成了最高音，而 `_draw_item` 的 `cy = y - i*CHORD_GAP` 让 i=0 落在最下 —— 两下一凑，低音被画到高音头顶。实测 C4 E4 G4 修前是 `1` 最高、`5` 最低，改成升序后 `5` 在上 `1` 在下；这份 MIDI 有 425 个和弦起点、最多 5 音同时按，顺序一反满页错位。② **行距没算右手下加点**：`gap` 只按左手和弦高度撑（固定 52px 起），右手有 356 个 +1 八度点、最深到 58px（-1 层 + 3 条减时线），两行必定糊在一起；改成 `gap = 右手最深 + 左手最高 + 16`，行顶/行末也按 `_up_extent` / `_dn_extent` 实算。③ **下加点离数字太远**：`base = cy + 26` 是常数，四分音符没有减时线也往下飘 26px，看着像一行无主的散点；改成有减时线时 `8 + under*4.6 + 7`、没有时 `13`。④ 顺手修跨小节延音弧：新增 `_arc_y_at`，tie 弧按它连的**那个音**算高度，不再从和弦顶端起飞（复核 210 条 path，最长跨度 207px≈一小节，落差全 ≤26px）。
 - **v0.20.4**：调性判定重写 + 1/32 网格 + MIDI 补 MusicXML。① **`detectKey` 只按 Krumhansl 轮廓打分，分不清「主音」和「哪些音在调里」**：实测一份 Eb 大调 MIDI（C 31.5% / Bb 15.8% / G 13.5% / Eb 11.8% / D 11.7% / F 8.0% / Ab 7.7%，E/A/B/C#/F# 全为 0）被推成 C 大调 —— C 得分 425.6、Eb 424.3，C 险胜。改为先比**调外音比例**（Eb 调外音 0%、C 调 35.3%），比例接近才用轮廓分兜底。② **降号调拼写**：`midiToAbc` 以前只有 `^` 没有 `_`，Eb/Ab/Bb 一律写成 `#D`/`#G`/`#A`；新增 `KEY_SIGS` 12 个调（含 F/Bb/Eb/Ab/Db）+ `BLACK_SPELL` 双拼写，同一份谱临时记号从 **584 个降到 1 个**。③ **1/32 网格**：新增 `detectFineGrid`，起音落在 1/8 拍却不在 1/4 拍时用 8 格/拍；同一份谱 4 格下总时值膨胀 19%、连音线 441 条，8 格下误差 −3.9%、连音线 259 条。④ **MIDI 没有 MusicXML**：「专业谱面」对 MIDI 永远是空的（该视图靠 Verovio 渲 MusicXML），现在 MIDI 出谱后补一次 `/api/rebuild` 让后端生成；顺手补 `state.musicxml = null`（以前不清，先转录音频再拖 MIDI 会看到上一首的专业谱）和 `state.keyFifths`（以前恒传 0，改一个音符调号就掉）。
 - **v0.20.3**：鼓轨拦截。通道 10 是 GM 打击乐，那里的「音高」字节是鼓件编号（35 底鼓 / 38 军鼓 / 42 闭镲 / 49 吊镲），不是音高，排进五线谱就是一串无意义的音。`parseMidi` 现在给每个音符带上通道号，收起时整轨剔除：纯鼓 MIDI 直接拒绝并说清原因（"这是鼓轨 MIDI：N 个音符全在通道 10…"），旋律+鼓混在一起的文件只剔鼓、旋律照常出谱（实测混鼓样本 4 旋律音 + 8 击鼓 → 出 4 音，`drumsDropped=8`）。
@@ -179,7 +180,10 @@ cd /d D:\拾谱\server
 | POST | `/api/transcribe` | multipart：`file`、`engine`、`separate`；超上限 413，忙 409 |
 | POST | `/api/from-url` | JSON：`url`、`engine`、`separate`；只收 http/https，内网地址拦 |
 | POST | `/api/jianpu-print` | JSON：`notes`、`bpm`、`keyName`、`timeSig{beats,unit}`、`title`、`width` → A4 分页简谱 HTML（自动弹打印） |
-| POST | `/api/rebuild` | JSON：`notes`、`bpm`、`keyName`、`keyFifths`、`timeSig`、`title`、`pedals`、`musicxml` → 重排后的 `abc`、`abcMap`、`jianpuSvg`（可选 `musicxml`）；供前端点谱改音实时刷新 |
+| POST | `/api/rebuild` | JSON：`notes`、`bpm`、`keyName`、`keyFifths`、`timeSig`、`title`、`pedals`、`musicxml`、`scoreId` → 重排后的 `abc`、`abcMap`、`jianpuSvg`（可选 `musicxml`）、`scoreId`；供前端点谱改音实时刷新。不给 `scoreId` 时会自动建一条曲谱库记录 |
+| GET | `/api/scores` | 曲谱库列表：`{ok, items:[{id,title,noteCount,audioSec,bpm,keyName,timeSig,sizeKB,createdAt,updatedAt}], keep}` |
+| GET | `/api/scores/{id}` | 取一份完整曲谱（含 `result.notes / abc / jianpuSvg / musicxml`） |
+| DELETE | `/api/scores/{id}` | 删一份；id 只接受 `[0-9A-Za-z_-]{1,64}`，不合法 400、不存在 404 |
 | GET | `/` | 跳到 `pickscore.html`（同端口静态托管） |
 
 安全相关（v0.4 加固）：上传按 1 MB 分块计数、超 `max_upload_mb` 直接 413；文件名只取字母数字后缀；链接下载限 scheme、限大小、`--no-exec --restrict-filenames --socket-timeout`；解析到内网/回环地址直接拒；同一时刻只跑一个重任务；启动清理超期 tmp。
@@ -200,6 +204,7 @@ D:\拾谱\
    ├─ bench_fast.py      快速评测台
    ├─ bench.py           全量评测
    ├─ models\            UVR 权重、beat_this 权重
+   ├─ scores\            曲谱库（转过的谱，一份一个 JSON，只留最近 40 首）
    ├─ tmp\               中间文件
    ├─ logs\              日志
    ├─ bin\               ffmpeg 硬链接
