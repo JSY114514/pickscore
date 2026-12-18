@@ -363,15 +363,30 @@ def _note_xml(step, alter, octave, ticks, staff, tie_stop=False, tie_start=False
 
 def build_score_xml(notes, time_sig=(4, 4), fifths=0, bpm=148, pedals=None,
                     grid_times=None, title='', flat=False, hands=None,
-                    dyn=True, pedal_marks=True, chords=None, sub=4, tempo_marks=None):
+                    dyn=True, pedal_marks=True, chords=None, sub=4, tempo_marks=None,
+                    hand=None):
     """音符数组 → 一份时间轴严格的钢琴大谱表 MusicXML（字符串）。
 
     sub 是「一拍分几格」：4 = 十六分格（默认），8 = 三十二分格。
     TPQ 24 下 32 分正好 3 tick，三连音仍是 8 tick，全是整数，不会把时间轴拆碎。
+
+    hand（v0.21.0）：both = 双谱表（默认）；right / left = 分谱，只出那一只手的
+    单谱表（右手 G 谱号 / 左手 F 谱号，<staves>1</staves>），力度、踏板、
+    和弦、速度记号、圆滑线照常保留。左右手判据统一走 hands.split_hands。
     """
     if not notes:
         return ''
-    from main import sig_letters, hand_of        # 延迟导入，避免循环引用
+    from main import sig_letters        # 延迟导入，避免循环引用
+    import hands as HM
+
+    hm = (hand or "").strip().lower()
+    if hm not in ("both", "right", "left"):
+        hm = "both"
+    single = hm in ("right", "left")
+    sel = 1 if hm == "right" else (2 if hm == "left" else 0)   # 分谱选中的手号
+    if single:
+        _suf = "右手分谱" if hm == "right" else "左手分谱"
+        title = ((title or "").strip() + " · " + _suf) if (title or "").strip() else _suf
 
     U = TPQ // sub                    # 一格 tick 数
     key_sig = {l: True for l in sig_letters(fifths)}
@@ -379,18 +394,7 @@ def build_score_xml(notes, time_sig=(4, 4), fifths=0, bpm=148, pedals=None,
     bar_ticks = bpb * U
 
     if hands is None:
-        order = sorted(range(len(notes)), key=lambda i: (notes[i]['start'], notes[i]['midi']))
-        hands = [0] * len(notes)
-        prev, prev_st = None, None
-        for i in order:
-            st = notes[i]['start']
-            # 同一时刻起音的音各自按音高判（不跟上一条），否则「左手 C3 + 右手 C4」
-            # 这种八度齐奏，低音先被遍历，C4 跟着进左手，右手补成休止。
-            # build_abc 与 jianpu._layout 已经这么改过，这里是第三处。
-            p = prev if st != prev_st else None
-            prev = hand_of(notes[i]['midi'], p)
-            prev_st = st
-            hands[i] = prev
+        hands = HM.split_hands(notes)
 
     ev = _group_events(notes, hands, sub=sub)
     end_unit = 0.0
@@ -429,12 +433,14 @@ def build_score_xml(notes, time_sig=(4, 4), fifths=0, bpm=148, pedals=None,
                     off = bar_ticks - U
                 ped_at.setdefault(b, {}).setdefault(off, []).append(typ)
 
+    _ped_staff = 1 if single else 2          # 分谱只有一轨，踏板记号跟着落到第 1 轨
+
     def pedal_dir(types):
         out = ''
         for t in types:
             out += ('<direction placement="below"><direction-type>'
                     '<pedal type="%s" line="yes"/></direction-type>'
-                    '<staff>2</staff></direction>' % t)
+                    '<staff>%d</staff></direction>' % (t, _ped_staff))
         return out
 
     # 和弦符号：按 16 分格定位到 (小节, 小节内 tick)，和踏板同一套坐标
@@ -530,6 +536,12 @@ def build_score_xml(notes, time_sig=(4, 4), fifths=0, bpm=148, pedals=None,
                     nv = it['ticks'] + diff
                     if it['ev'].get('trip') or it['ev'].get('tupl') or nv not in _LEGAL:
                         continue
+                    # 只能拉「收尾那个音」到小节末尾。拉中间的音会盖住下一个音的起点：
+                    # 写 XML 时 cursor 已经越过下一个 off，末尾又补一次休止 → 小节超长。
+                    # （实测 114 小节：18+72=90 差 6，72→78 不合法，老代码退而把 18→24，
+                    #   结果 24+72+6 = 102 tick。）
+                    if off + nv != bar_ticks:
+                        continue
                     it['ticks'] = nv
                     done = True
                     break
@@ -560,13 +572,19 @@ def build_score_xml(notes, time_sig=(4, 4), fifths=0, bpm=148, pedals=None,
         if b == 0:
             beats, unit = (time_sig or (4, 4))
             unit = 8 if int(unit) == 8 else 4
+            if single:
+                _st = '<staves>1</staves>' + (
+                    '<clef number="1"><sign>G</sign><line>2</line></clef>' if sel == 1
+                    else '<clef number="1"><sign>F</sign><line>4</line></clef>')
+            else:
+                _st = ('<staves>2</staves>'
+                       '<clef number="1"><sign>G</sign><line>2</line></clef>'
+                       '<clef number="2"><sign>F</sign><line>4</line></clef>')
             out.append('<attributes><divisions>%d</divisions>'
                        '<key><fifths>%d</fifths></key>'
                        '<time><beats>%d</beats><beat-type>%d</beat-type></time>'
-                       '<staves>2</staves>'
-                       '<clef number="1"><sign>G</sign><line>2</line></clef>'
-                       '<clef number="2"><sign>F</sign><line>4</line></clef>'
-                       '</attributes>' % (TPQ, int(fifths), int(beats), int(unit)))
+                       '%s'
+                       '</attributes>' % (TPQ, int(fifths), int(beats), int(unit), _st))
             out.append('<direction placement="above"><direction-type>'
                        '<words font-weight="bold">&#119135; = %d</words>'
                        '</direction-type></direction>' % int(bpm))
@@ -585,10 +603,11 @@ def build_score_xml(notes, time_sig=(4, 4), fifths=0, bpm=148, pedals=None,
                        % ("accel." if _tm == "accel" else "rit.",
                           ('<offset>%d</offset>' % TPQ) if _has_ch else ''))
 
-        # 力度：第 1 轨，小节头按平均力度分六档，档位变了才写
+        # 力度：双谱表看第 1 轨；分谱看选中的那一手
         if dyn:
-            vels = [it['ev']['vel'][0] for off in sorted(seg[1].get(b, {}))
-                    for it in seg[1].get(b, {})[off]]
+            _dseg = seg[sel] if single else seg[1]
+            vels = [it['ev']['vel'][0] for off in sorted(_dseg.get(b, {}))
+                    for it in _dseg.get(b, {})[off]]
             if vels:
                 d = _dybucket(sum(vels) / len(vels))
                 if d != last_dyn:
@@ -597,15 +616,16 @@ def build_score_xml(notes, time_sig=(4, 4), fifths=0, bpm=148, pedals=None,
                                '<dynamics><%s/></dynamics></direction-type>'
                                '<staff>1</staff></direction>' % d)
 
-        for h in (1, 2):
+        for h in ((sel,) if single else (1, 2)):
+            sn = 1 if single else h          # 写进 XML 的谱表号：分谱只有第 1 轨
             items = seg[h].get(b, {})
-            if h == 2 and not items:
+            if not items and (single or h == 2):
                 out.append('<note><rest measure="yes"/><duration>%d</duration>'
-                           '<voice>1</voice><type>whole</type><staff>2</staff></note>'
-                           % bar_ticks)
+                           '<voice>1</voice><type>whole</type><staff>%d</staff></note>'
+                           % (bar_ticks, sn))
                 continue
             offs = set(items)
-            if h == 1:
+            if h == 1 or single:
                 offs |= set(ped_at.get(b, {}))
                 offs |= set(chord_at.get(b, {}))
             cursor = 0
@@ -617,11 +637,11 @@ def build_score_xml(notes, time_sig=(4, 4), fifths=0, bpm=148, pedals=None,
                     # 空隙写成休止符，不用 <forward>：一来谱面本来就该印休止，
                     # 二来 Verovio 的 <forward> 不计入小节起点，会让时间轴逐节漂。
                     for rk in decompose(off - cursor):
-                        out.append(_rest_xml(rk, h))
+                        out.append(_rest_xml(rk, sn))
                     cursor = off
-                if h == 1 and off in ped_at.get(b, {}):
+                if (h == 1 or single) and off in ped_at.get(b, {}):
                     out.append(pedal_dir(ped_at[b][off]))
-                if h == 1 and off in chord_at.get(b, {}):
+                if (h == 1 or single) and off in chord_at.get(b, {}):
                     for c in chord_at[b][off]:
                         out.append(_harmony_xml(c))
                 grp = items.get(off) or []
@@ -653,7 +673,7 @@ def build_score_xml(notes, time_sig=(4, 4), fifths=0, bpm=148, pedals=None,
                     if first and k == 0 and e.get('gr'):
                         for gm in e['gr']:
                             st, al, oc = spell(gm, key_sig, flat)
-                            out.append(_note_xml(st, al, oc, 12, h, grace=True))
+                            out.append(_note_xml(st, al, oc, 12, sn, grace=True))
                     midis = sorted(e['midis'])
                     # 五连音 / 七连音整块输出：decompose 会把 5 tick 拆成 3+2（带延音线），
                     # 那就成了两个十六分而不是一个五连音音符。
@@ -675,7 +695,7 @@ def build_score_xml(notes, time_sig=(4, 4), fifths=0, bpm=148, pedals=None,
                                     nt += ''.join(head)
                                 if ci == len(chunks) - 1:
                                     nt += ''.join(tail)
-                            out.append(_note_xml(st, al, oc, ck, h,
+                            out.append(_note_xml(st, al, oc, ck, sn,
                                                  tie_stop=tie_stop, tie_start=tie_start,
                                                  notations=nt, chord=(mi > 0),
                                                  acc=_accidental_tag(st, al, key_sig),
@@ -683,12 +703,13 @@ def build_score_xml(notes, time_sig=(4, 4), fifths=0, bpm=148, pedals=None,
                     cursor = max(cursor, off + sum(chunks))
             if cursor < bar_ticks:
                 for rk in decompose(bar_ticks - cursor):
-                    out.append(_rest_xml(rk, h))
+                    out.append(_rest_xml(rk, sn))
             elif cursor > bar_ticks and __import__('os').environ.get('PS_XML_DEBUG'):
                 print('[xml_gen] 小节 %d 轨 %d 溢出 %d tick' % (b + 1, h, cursor - bar_ticks))
-            if h == 1:
+            if h == 1 and not single:
                 # 第 2 轨一律接回来：哪怕这一小节左手全休，也要占满自己的时间轴，
                 # 否则两轨时值相加会把小节撑成两倍（v0.10 的 12 节超长就是这么来的）
+                # 分谱只有一轨，不需要 backup。
                 out.append('<backup><duration>%d</duration></backup>' % bar_ticks)
         out.append('</measure>')
     out.append('</part>')
