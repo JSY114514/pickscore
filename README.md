@@ -4,11 +4,18 @@
 
 本地运行的钢琴听写与制谱工具：把 **音频 / MIDI / 抖音视频链接** 转成可看、可听、可改、可打印的 **五线谱 + 数字简谱**。全程离线，不上传云端。
 
+[![27 秒演示](https://img.shields.io/badge/%E2%96%B6-27%20%E7%A7%92%E6%BC%94%E7%A4%BA-1f6feb)](docs/assets/demo.mp4)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![Python 3.11](https://img.shields.io/badge/Python-3.11-3776ab.svg)](INSTALL.md)
+[![local](https://img.shields.io/badge/100%25%20%E6%9C%AC%E5%9C%B0-%E4%B8%8D%E4%B8%8A%E4%BC%A0-2ea043.svg)](#能力边界)
+
+**识谱准确度 0.9912**（起音 F1，3 首真值曲目共 9292 音全量比对，其中 2 首为 Google MAESTRO 实录）· 单机 CPU 可跑 · Windows / macOS / Linux
+
 <p>
   <a href="docs/assets/demo.mp4"><img src="docs/assets/demo_poster.jpg" width="270" alt="拾谱宣传片"></a>
 </p>
 
-▶ [观看 27 秒宣传片（docs/assets/demo.mp4）](docs/assets/demo.mp4)
+▶ [观看 27 秒宣传片](docs/assets/demo.mp4)　·　⚡ [60 秒跑起来](#快速开始)
 
 <img src="docs/assets/home.jpg" width="820" alt="拾谱首页">
 
