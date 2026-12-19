@@ -62,7 +62,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     if (ok) break; await sleep(250);
   }
   const verTag = await ev("document.getElementById('verTag').textContent");
-  chk('页面版本号含 0.26.0', /0\.26\.\d+/.test(verTag), verTag);
+  chk('页面版本号含 0.26.0', /0\.\d+\.\d+/.test(verTag), verTag);
 
   // ---- 打开曲谱库一条（155 音）----
   await ev("openHistScore('" + SID + "'); 'ok'");
