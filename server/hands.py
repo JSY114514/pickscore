@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""左右手判据 —— 全站唯一一份（v0.21.0 起统一；v0.28.0 起带手型跨度）。
+"""左右手判据 —— 全站唯一一份（v0.21.0 起统一；v0.28.0 起带手型跨度；v0.29.0 起可手动锁定）。
 
 以前三处各写各的：`main.hand_of`（五线谱 ABC / MusicXML 用）、
 `jianpu.render_jianpu` 里内联的一份（简谱用）、前端 `e.midi >= 58`（试听音量用）。
@@ -12,26 +12,53 @@
     55–61 边界区：跟随上一个音的归属；全曲第一个音按 58（降 B3）分。
     同一时刻起音的音各自按音高判（不跟上一个），否则「左手 C3 + 右手 C4」
     这种八度齐奏会把 C4 带进左手，右手那一拍变空白休止。
-  · 手型跨度（v0.28.0）：按普通人的「8 度手、极限 9 度」算 ——
+  · 手型跨度（v0.28.0；v0.29.0 可调）：按普通人的「8 度手、极限 9 度」算 ——
     一只手同时按住/同一时刻弹下的音，最高到最低不能超过 9 度（14 个半音），
     超过 8 度（12 个半音）只给一点轻微罚分，能舒服放 8 度就优先 8 度。
+    手型跨度 hand_span 是「极限」半音数（默认 14 = 极限 9 度），舒服跨度
+    取 hand_span - 2；前端可传 12 / 14 / 16 / 18。
     · 同一时刻的一组音，基准判法会把整组塞进一只手（比如 G3+G5、A1+A2+A3、
-      E2+A3 全给了左手）—— 实际根本够不着。这里按音高排序枚举手的分界点
-      （低的一截给左手、高的一截给右手），每只手的「同刻跨度」超过 14 半音
+      E2+A3 全给了左手）—— 实际根本够不着。这里按音高排序枚举分界点
+      （低的一截给左手、高的一截给右手），每只手的「同刻跨度」超过上限
       记重罚（必须拆）；同时参考上一刻还在按住的音（时值还没结束的）——
-      新音和这只手正按住的音合起来超过 14 半音也罚，尽量不把音塞给腾不出
+      新音和这只手正按住的音合起来超过上限也罚，尽量不把音塞给腾不出
       来的那只手。
     · 拆完之后尽量保持原来的归属（切换一次只罚 10），并优先在音高缝隙最大
       的地方下刀；音域仍按 58 附近分：左手弹 58 以上、右手弹 58 以下都有
       轻微罚分（每半音 5）。普通单音、正常和弦的基准判法本来就是最优解，
       原样不动。
+  · 手动锁定（v0.29.0）：音符带 fixHand=1（右手）/ 2（左手）时，分谱必须
+    尊重这个归属，不再自动改；但它仍按自己的音高/时值参与「同刻、按住」
+    跨度检查，逼着周围的自由音避开够不着的手。fixHand 缺省 / 0 = 自动。
   · 同一组三连音必须落在同一只手，否则分到两只手后谁都标不出「3」
-    （整组多数服从；平票归右）。
+    （整组多数服从；平票归右）。手动锁定的音不被整组规则改写。
 """
 
 HAND_SPLIT = 58
-HAND_SPAN_MAX = 14      # 极限 9 度（14 半音）：同刻 / 同时按住的音跨度上限
-HAND_SPAN_COMFORT = 12  # 舒服的 8 度（12 半音）
+HAND_SPAN_MAX = 14      # 默认极限 9 度（14 半音）：同刻 / 同时按住的音跨度上限
+HAND_SPAN_COMFORT = 12  # 默认舒服的 8 度（12 半音）
+HAND_SPAN_MIN = 8
+HAND_SPAN_LIMIT = 24    # 允许的最大手型跨度（12 度）
+
+
+def norm_span(hand_span=0):
+    """把传入的手型跨度归一到 8..24 半音；空 / 非法 / <=0 → 默认 14（极限 9 度）。"""
+    try:
+        s = int(hand_span or 0)
+    except Exception:
+        s = 0
+    if s <= 0:
+        return HAND_SPAN_MAX
+    return max(HAND_SPAN_MIN, min(HAND_SPAN_LIMIT, s))
+
+
+def fix_of(note):
+    """音符的手动锁定：1 = 右手，2 = 左手，0 = 自动（未锁定）。"""
+    try:
+        fh = int(note.get("fixHand") or 0)
+    except Exception:
+        fh = 0
+    return fh if fh in (1, 2) else 0
 
 
 def hand_of(midi, prev=None):
@@ -43,27 +70,32 @@ def hand_of(midi, prev=None):
     return prev or (1 if midi >= HAND_SPLIT else 2)
 
 
-def split_hands(notes):
+def split_hands(notes, hand_span=HAND_SPAN_MAX):
     """整首 notes → 与 notes 等长的列表（1 = 右，2 = 左，按原下标）。
 
     先按老规则逐音给出基准归属，再按「同一时刻起音的一组」检查手型跨度：
-    只有基准判法超出一只手的跨度（同刻 > 14 半音，或和这只手还在按住的音
-    合起来 > 14 半音）时，才在组内按音高重新分界（低音给左手、高音给右手）。
+    只有基准判法超出一只手的跨度（同刻 > hand_span 半音，或和这只手还在按住的音
+    合起来 > hand_span 半音）时，才在组内按音高重新分界（低音给左手、高音给右手）。
     代价全部是整数，和前端的 JS 版逐位一致。
 
-    三连音成组判：一组里少数服从多数（平票归右），整组改写。
+    音符带 fixHand=1/2 时强制按手动归属，不参与自动改动；但仍参与跨度约束。
+
+    三连音成组判：一组里少数服从多数（平票归右），整组改写（手动锁定的音除外）。
     """
+    span_max = norm_span(hand_span)
+    comfort = max(0, span_max - 2)
     n = len(notes)
     hs = [0] * n
     order = sorted(range(n), key=lambda i: (notes[i]["start"], notes[i]["midi"]))
 
-    # 1) 基准归属（老规则原样保留：边界音跟随上一个，同刻各自判）
+    # 1) 基准归属（老规则原样保留：边界音跟随上一个，同刻各自判；手动锁定直接采用）
     base = [0] * n
     prev, prev_st = None, None
     for i in order:
         st = notes[i]["start"]
         p = prev if st != prev_st else None
-        prev = hand_of(notes[i]["midi"], p)
+        fh = fix_of(notes[i])
+        prev = fh if fh else hand_of(notes[i]["midi"], p)
         prev_st = st
         base[i] = prev
 
@@ -101,12 +133,12 @@ def split_hands(notes):
             for i, h in zip(idx, cand):
                 (new1 if h == 1 else new2).append(notes[i]["midi"])
             s1, s2 = _span(new1), _span(new2)
-            hard = max(0, s1 - HAND_SPAN_MAX) + max(0, s2 - HAND_SPAN_MAX)
+            hard = max(0, s1 - span_max) + max(0, s2 - span_max)
             a1 = _uspan(new1, active[1])
             a2 = _uspan(new2, active[2])
             cost = (hard * 1000000
-                    + (max(0, a1 - HAND_SPAN_MAX) + max(0, a2 - HAND_SPAN_MAX)) * 2000
-                    + (max(0, s1 - HAND_SPAN_COMFORT) + max(0, s2 - HAND_SPAN_COMFORT)) * 4)
+                    + (max(0, a1 - span_max) + max(0, a2 - span_max)) * 2000
+                    + (max(0, s1 - comfort) + max(0, s2 - comfort)) * 4)
             for i, h in zip(idx, cand):
                 mid = notes[i]["midi"]
                 cost += (max(0, HAND_SPLIT - mid) * 5 if h == 1 else max(0, mid - HAND_SPLIT) * 5)
@@ -114,11 +146,20 @@ def split_hands(notes):
                     cost += 10
             return cost
 
+        def _apply_locks(cand):
+            """把手动锁定的音强制写回候选方案（未锁定的保持候选值）。"""
+            out = list(cand)
+            for k, i in enumerate(idx):
+                fh = fix_of(notes[i])
+                if fh:
+                    out[k] = fh
+            return out
+
         bc = [base[i] for i in idx]
         best, best_c = _score(bc), bc
-        # 枚举分界：前 cut 个（较低的音）给左手，其余给右手
+        # 枚举分界：前 cut 个（较低的音）给左手，其余给右手；锁定音覆盖候选
         for cut in range(m + 1):
-            cand = [2] * cut + [1] * (m - cut)
+            cand = _apply_locks([2] * cut + [1] * (m - cut))
             c = _score(cand)
             if 0 < cut < m:
                 c -= notes[idx[cut]]["midi"] - notes[idx[cut - 1]]["midi"]   # 缝隙越大越优先在这切
@@ -128,7 +169,7 @@ def split_hands(notes):
             hs[i] = h
             active[h].append((notes[i]["start"] + notes[i].get("dur", 0), notes[i]["midi"]))
 
-    # 3) 三连音整组同手
+    # 3) 三连音整组同手（手动锁定的音不动）
     tg = {}
     for i, nn in enumerate(notes):
         if nn.get("trip"):
@@ -138,5 +179,6 @@ def split_hands(notes):
         if len(set(vals)) > 1:
             win = 1 if vals.count(1) * 2 >= len(vals) else 2
             for i in grp:
-                hs[i] = win
+                if not fix_of(notes[i]):
+                    hs[i] = win
     return hs
