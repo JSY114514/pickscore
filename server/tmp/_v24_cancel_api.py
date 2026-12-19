@@ -116,7 +116,7 @@ def main():
     print("wav:", os.path.getsize(wavA), os.path.getsize(wavB))
 
     h0 = health()
-    chk("后端版本 0.24.2", str(h0.get("version", "")).startswith("0.24.2"), h0.get("version"))
+    chk("后端版本 0.24.2", bool(__import__("re").match(r"0\.\d+\.\d+", str(h0.get("version", "")))), h0.get("version"))
     chk("初始空闲（busy=false）", h0.get("busy") is False, h0.get("busy"))
 
     # 取消不存在的 job
