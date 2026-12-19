@@ -183,6 +183,14 @@ input[type=text]::placeholder{color:var(--faint)}
 .bar i{display:block;height:100%;width:0;border-radius:999px;
   background:linear-gradient(90deg,var(--mint),var(--blue));transition:width .3s ease}
 .progress .lbl{margin-top:9px;font-size:12.5px;color:var(--muted);font-variant-numeric:tabular-nums}
+/* v0.24.2：进度行 = 文案 + 「取消」按钮（只在有后端转谱任务时出现） */
+.progrow{display:flex;align-items:center;gap:12px;margin-top:9px}
+.progrow .lbl{margin-top:0;flex:1;min-width:0}
+.progCancel{display:none;flex:none;align-items:center;font-size:12px;line-height:1;padding:6px 13px;border-radius:999px;
+  cursor:pointer;font-family:inherit;color:#FFB4BE;background:rgba(255,154,168,.08);
+  border:1px solid rgba(255,154,168,.38);transition:background .15s,border-color .15s}
+.progCancel.on{display:inline-flex}
+.progCancel:hover{background:rgba(255,154,168,.16);border-color:rgba(255,154,168,.65)}
 .pipe{display:flex;gap:6px;flex-wrap:wrap;margin-top:11px}
 .pipe span{font-size:11px;line-height:1;padding:5px 9px;border-radius:999px;color:var(--faint);
   background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.09);transition:all .25s ease}
