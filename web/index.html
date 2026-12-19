@@ -5,14 +5,14 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>拾谱 · 把声音变成谱子</title>
 <link rel="stylesheet" href="https://miaoda.feishu.cn/fonts/css2?family=Noto+Serif+SC:wght@500;700;900&family=Noto+Sans+SC:wght@300;400;500;700&display=swap">
-<link rel="stylesheet" href="./style.css?v=0.26.2">
+<link rel="stylesheet" href="./style.css?v=0.27.0">
 </head>
 
 <body>
 <header class="nav">
   <div class="wrap nav-in">
     <div class="brand"><span class="dot"></span>拾谱 <em>PICKSCORE</em></div>
-    <div class="nav-links"><span>把声音变成谱子</span><span id="verTag">v0.26.2</span></div>
+    <div class="nav-links"><span>把声音变成谱子</span><span id="verTag">v0.27.0</span></div>
   </div>
 </header>
 
@@ -272,10 +272,23 @@
             <option value="right">右手分谱</option>
             <option value="left">左手分谱</option>
           </select></label>
+          <label class="volbox handsel" title="简谱每行排几小节：自动 = 按版心动态平衡；固定小节数 = 每行等量小节，像出版简谱那样一行一行对齐（小节太密装不下时自动少排几小节，不会冲出右边界）"><span>简谱行</span><select id="jpBarsSel">
+            <option value="0">自动分行</option>
+            <option value="4">每行 4 小节</option>
+            <option value="6">每行 6 小节</option>
+            <option value="8">每行 8 小节</option>
+          </select></label>
+        </div>
+        <div class="tgroup">
+          <span class="tlab">移调</span>
+          <button class="btn ghost" id="trDown" title="整首降半音：音符、1=X 调号、和弦名、五线谱、简谱、试听与导出一起跟着走">♭ −1</button>
+          <b class="trshow" id="trShow" title="当前调">1=C</b>
+          <button class="btn ghost" id="trUp" title="整首升半音：音符、1=X 调号、和弦名、五线谱、简谱、试听与导出一起跟着走">♯ +1</button>
         </div>
         <div class="tgroup">
           <span class="tlab">导出</span>
           <button class="btn" id="btnPrint" title="生成 A4 分页的简谱，新窗口里直接打印或存 PDF">打印 / 存 PDF</button>
+          <button class="btn" id="btnJpPng" title="把整份简谱导成一张长图 PNG（2 倍清晰度，适合发群、发朋友圈、手机看谱）">简谱长图</button>
           <button class="btn" id="btnSvg" title="下载当前谱面的矢量图">图片 SVG</button>
           <button class="btn" id="btnXml" title="下载 MusicXML，可导入 MuseScore / Sibelius">MusicXML</button>
           <button class="btn" id="btnAbc">ABC</button>
@@ -323,11 +336,11 @@
   </section>
 
   <div class="wrap foot">
-    <span>拾谱 PICKSCORE · v0.26.2</span>
+    <span>拾谱 PICKSCORE · v0.27.0</span>
     <span>Transkun 转录（音符 F1 0.988）· 自研简谱渲染 · 双手大谱表与踏板</span>
   </div>
 </main>
 
-<script src="./app.js?v=0.26.2"></script>
+<script src="./app.js?v=0.27.0"></script>
 </body>
 </html>
