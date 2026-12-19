@@ -47,7 +47,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     if (ok) break; await sleep(250);
   }
   const verTag = await ev("document.getElementById('verTag').textContent");
-  chk('页面版本号含 0.24.2', /0\.24\.2/.test(verTag), verTag);
+  chk('页面版本号含 0.26.0', /0\.26\.0/.test(verTag), verTag);
 
   // ---- A) 合成一份「断奏」谱（每音 dur=1 格、间隔 2 格）3/4、Eb 调、BPM 120 ----
   await ev(`(function(){
