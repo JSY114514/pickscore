@@ -1,0 +1,58 @@
+# 拾谱 PICKSCORE · 上下文检查点（v0.26.2 当前）
+
+> 用途：上下文被压缩 / 换会话时，先读这一份就能接着干。
+> 更新时间：2026-12-19（v0.26.2「全量体检 + 和弦符号避让 + 过期测试对齐」代码 / 文档 / PDF / 实测 / 推送已同步）
+
+## 最新 · 2026-12-19 · v0.26.2 全量体检（`server/jianpu.py` + 测试）
+
+- **用户要求**：「大检查一遍有问题立马改」。
+- **修复 1 — 和弦符号重叠**：542ed2 首行 `Abmaj7`+`Dm7b5`、`Emaj7`+`Cm` 叠字。`server/jianpu.py` 新增 `_text_w(s, fs=12.5)` 估宽；`emit` 每行维护 `chord_right`，后一个和弦 `cx < chord_right+7` → `cx = chord_right+7`，`if cx + cw > width - mr: cx = max(cx, width - mr - cw)`（只右推不回退）；`chord_right = cx + cw`。`_test_jp_overlap.py` 增 `CHORD_RE`/`chord_hits()` 第 5 类检查 `chord×chord`，13/13 仍全过；曲谱库 4 条重渲染（542ed2 100 个和弦重新落位，`Abmaj7` 103.9 → `Dm7b5` 154.4）。
+- **修复 2 — 过期测试**：`_test_midi_vel_jianpu.py` 改为现行规格（简谱 SVG 无 `>(pp|mp|mf|f|p)<`；notes vel 40/110 保留；MusicXML 有 `<dynamics>` p·ff），通过。
+- **全量体检（全绿）**：Python `_test_hand_collide`(五项 0) `_batch_collide`(0) `_batch_hand_modes`(66/66) `_test_print_pages` `_test_hand_mode` `_test_edit_consistency` `_test_scores` `_test_autosave` `_test_noise_gate`(0/10) `_v24_cancel_api`(15/15) `_test_jp_overlap`(13/13) `_test_left_api` `_test_jp_left` `_test_ornaments` `_test_tuplets` `_test_jianpu_tempo`(12/12) `_test_midi_vel_jianpu` `_test_rebuild_tempo` `_test_rebuild12` `_test_user_midi_render` `_test_tmp_cleanup` `_test_tempo`；Node `_test_events` 25/25 `_test_hand_ui` 19/19 `_test_playback` 32/32 `_test_legato` 15/15 `_test_tuplets2` 11/11 及其余全过；真页面 `_v22_live` 35/35 `_v24_cancel_test` 33/33 `_v24_live_regress` 16/16 `_v24_export_test` 16/16 `_v26_edit_test` 40/40；`_audit.py` 无 ✗；`/api/scores` 4 条 `jianpuSvg` 全部新版几何 0；`uv.err` 无异常。
+- **版本 / 文档**：`_bump.py 0.26.2`（main.py ×19、index.html ×4）；研发日志/技术说明书（头部、§0 后端 6,250、§3.8.1 新增、§10.1 标题+行）/PDF/README/server README/本文件；后端重启健康 `0.26.2 pianoWarm=ready busy=False`；推送 `_push_v262.py`。
+
+---
+
+## 上一版 · 2026-12-19 · v0.26.1 简谱遮挡与延音弧修复（仅 `server/jianpu.py`）
+
+- **用户反馈**：截图圈和弦列「遮挡问题还没解决」，且「那个线跳来跳去很不好看」。截图对应曲谱库 531e44（`gridSubdiv=8`，渲染要传 `sub=8` 才复现）。
+- **根因**：固定 `CHORD_GAP=22` → 上层数字下加点压进下层数字、下层数字上加点撞上层；`it.x` 是数字左缘而 ♭ 画在 `x-1` 左侧、`_place_bar` 间距没算下一个音的变音 → 「6♭」；每层下加点都加 `8+under*4.6+6` 偏移掉进下层；相邻同音（含和弦列）都画「列顶弧」+ 连奏补全后同音重击也成弧 → 3 音列顶/2 音列顶差 22px 成锯齿满页瀑布（虫虫《白龙马》《红豆》和弦重复列不画弧）。
+- **修复**：`_row_gap(it,i)`/`_layer_off`/`_layer_y` 行距按每层上/下八度点自适应（无点 22、1 个下加点 34.2、两边带点 37.9、多点多层 40–50），`_draw_item/_up_extent/_dn_extent/_tie_y`/倚音/装饰音/连音记号全走 `_layer_y`；上层下加点贴本层 cy+12.5，只有最低层绕减时线；`_acc_pad/_digit_x/_center` 变音盒模型（`it.x` = 含 ♭ 盒左缘，数字从 `x+ACC_W` 起；`_place_bar`/`_beam_runs`/连音等距/倚音避让/延音弧用 `_digit_x/_center`）；小节内与跨小节延音弧只连「单音→单音同 midi」（`len(digits)==1` 两端；`carry` 只记单音行）→ 等高小拱。曲谱库 4 条 `jianpuSvg` 已重渲染写回（`_jp_rerender_lib.py`）。
+- **实测**：新 `_test_jp_overlap.py` 13/13（4 曲谱×3 hand + 合成和弦：点×数字 0、♭×数字 0、数字×数字 0、延音弧 y1==y2 全过）；`_test_hand_collide` 三模式五项 0、`_batch_collide` 0、`_batch_hand_modes` 66/66、`_test_print_pages` 装得下、`_test_hand_mode`/`_test_edit_consistency`/`_test_scores` FAIL 0；`_v26_edit_test.js` 40/40（版本断言 `/0\.26\.\d+/`）、`_v24_live_regress` 16/16、`_v24_export_test` 16/16（版本断言 `/0\.\d+\.\d+/`）；`_bump.py 0.26.1`，后端已重启健康 `0.26.1 pianoReady=true busy=false`。文档：研发日志/技术说明书（§3.8.1 新增、§10.1 两行）/PDF/README/server README 已更新。
+- **已推送**：`_push_v261.py` 12/12 回读一致（含 jianpu.py、main.py、index.html、文档 PDF、_test_jp_overlap.py 与三个改了版本断言的回归脚本）。向用户汇报并让其 Ctrl+F5。
+
+---
+
+## 上一版 · 2026-12-19 · v0.26.0 专业改谱面板（屏幕钢琴键 / 时值格子 / 和弦逐音 / 调号）
+
+- **用户反馈**：「现在改谱就是最简单的，不能精准改音，只能改时值那些，不能像来音制谱那些软件一样改谱」。
+- **改动（纯前端 `web/app.js` + `style.css` + `index.html`；后端无逻辑改动）**：`#noteEdit` 372px 面板；2 个八度屏幕钢琴键（`#neKbd`，`.ne-key.wk/.bk`，`data-m`=midi，`.on` 当前音 / `.ton` 同和弦音，`kbdLo` 24..84 每次 ±12，打开居中当前音）；`♭−1 ♯+1 −8ve +8ve`；时值格子 `data-op="dur:<f>"`（f=4/2/1/0.5/0.25/0.125 → `round(gsub()*f)`）+ `dot`（×1.5）+ 头部 `#neWhere` 显示「第 N 小节 · 右/左手 · 附点八分音符」；和弦 chip `data-op="chip:<音符索引>"` + `add`（+12，超 108 改 −12）+ 删单音（剩单音面板不关、再删才关）；调号 `#neKey`（`KEY_OPTS` value ASCII `Eb`…显示 `♭`；小调不在表里动态插 `1=Cm（当前）`）；撤销/重做 `editHist`/`editRedo` 各 24 步，快照 `{notes,timeSig,keyName,keyFifths}`，`applyBackendResult` 换谱清栈 + 关面板；面板不关连续调：`setPitchTo/setDurTo/addChordTone/deleteSelNote` → `refreshEditor()` → `rebuildSoon(msg, refreshEditor)`（`rebuildScore` 忙时 return，故忙则 90ms 重试）；`rebuildScore(msg, silent, autoSave, done)` 新增第 4 参 done。**当前编辑音记音符索引 `editCur`（不是排序位置 `editSub`）**——按位置记会在 +8ve 排序翻转后删错音（测试抓到的真 bug）；`scoreClick` 设 `editCur=-1`，`addChordTone` 设 `editCur=新索引`，删音后索引重映射并指回最低音。`#editTip` 文案更新。
+- **实测**：`_v26_edit_test.js` **40/40**（Edge CDP 真页面）；Node 7 个全过；`_v22_live` 35/35、`_v24_live_regress` 16/16、`_v24_export_test` 16/16、`_v24_cancel_test.js` 33/33、`_v24_cancel_api.py` 15/15；`_audit` 0 ✗；`_test_edit_consistency` / `_test_scores` FAIL 0。v24 回归脚本里写死的 0.24.2 版本断言已改通用 `0.x`。
+- **版本 / 文档**：`_bump.py 0.26.0`；研发日志 / 技术说明书（头部、§0 前端 5,297、§3.8 重写、§10.1 行）/ PDF / README / server/README / 本文件；推送 `_push_v260.py`。
+- **调试脚本**：`tmp/_v26_editor_block.js`（面板源码块）、`_v26_patch.py`（替换 app.js 段 + 补丁）、`_v26_fix1.py`（editCur 修复）、`_v26_panel_shot.js`（截面板图 `_v26_panel.png`）、`_v26_edit_test.js`。
+
+---
+
+## 上一版 · 2026-12-19 · v0.25.0 专业简谱（对照虫虫钢琴整版重排）
+
+- **用户反馈**：「简谱还是达不到专业的水平，专业谱面只有五线谱，要虫虫钢琴那种级别的简谱排版」。
+- **改动（只动 `D:\拾谱\server\jianpu.py`，前端零改动）**：
+  - 字体 `FONT = "'Helvetica Neue', Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif"`（`wrap()` 的 `font-family`），数字 `font-size="20" font-weight="600"`、变音 12.5/500。
+  - 页眉：标题居中 22px/700（>18 字 19px）+ 副题「简　谱」letter-spacing 3 + 左 `1=X　4/4　♩=BPM` + 右 `拾谱 PICKSCORE`；`header_h = 100 if title else 68`、`cont_top = 48` 续页「（续）」。
+  - 系统级：小节线每行只画一次、贯穿 `sys_top..sys_bot`；行首左边界竖线；段首 `sec_start` 双细线；**终止线只画全曲最后一小节**（细 1.1 + 粗 3.2）；`two_rows` 大括号包 `sys_top..sys_bot`；行首小节号 `(a+1)` 10.5px 浅灰 `ml-30` 右对齐 `sys_top+12`。全 SVG 不出现 `stroke-width="2"`（`_test_hand_mode` / `_test_left_api` 断言）。
+  - geo 7 元组 `(top, gap, bot, r_up, has_r, has_l, l_up)`；`lead = 8 + lead_ch(16 if chords) + lead_tm(14 if _tm_map or sec_start)`；`top = lead + r_up + 8`（无右手 `lead + l_up + 8`）；`gap = r_dn + l_up + 18`；`line_h = t+g+b + (26 if g>0 else 20)`；`lane_ch = sys_top-7`（和弦 12.5/600 ink .82）、`lane_tm = sys_top - (23 if chords else 7)`（段落字母 accent；`rit./accel.` 同级或再上 14）。**坑：`geo.append` 第 4 项必须是 `r_up` 本身，不能 `max(r_up, l_up)`**（否则单行右手系统的 `sys_top` 被左手和弦顶到半空、和弦压页眉）。
+  - 延音弧：删 `_arc_y_at`，新增 `_tie_y(it, yy, layer) = cy - 17`（该层带八度点 `cy-16-6.2*min(o,3)`）与 `_tie_path`（同高对称拱 `h=clamp(6,span*0.45,13)`；跨层 `|Δy|>7` 改桥形两控制点在高端点上方 `h=clamp(5,span*0.28,10)`）；非列顶 tie 统一画列顶、按 (la,lb)/lb 去重；跨小节 `carry` 按 midi 记 `(x+DIGIT_W/2, _tie_y)`；同小节相邻 `pv.end==cu.start` 且 `set(pv.midi)&set(cu.midi)`。
+  - 减时线：`_beam_runs(items) -> [(level, x1, x2)]`：lv0 把同小节首尾相接（`abs(next.start-prev.end)<1e-6`）的 `under>=1`（含休止 0）连成通长线，lv1/2 按 `beat` 分组且相接；`_draw_item(..., draw_under=False)` 后统一画 `y+8+lv*4.6`、`stroke-width="1.4"`。
+  - 力度记号不再上简谱（`dyn_carry` 仍在但恒空；五线谱/MusicXML 不动）。
+  - 常量：`CHORD_GAP 26→22`、`ACC_W 7.5→9`、`DASH_W 21→22`、`DOT_W 8→7`、`GAP 4.5→4`、`PAD 9→8`、`BAR_GAP 7→6`；`_up_extent` 八度点 `n*CHORD_GAP+17+6.2*(min(octu,3)-1)+2`、倚音 `n*CHORD_GAP+25`、orn 30、trip 27；`_dn_extent` `8+under*4.6+2`、下加点 base `8+under*4.6+6`（无减时线 12.5）+ `6.2*(min(octd,3)-1)+1.8`；三/五连音数字 `yy - max(_up_extent(g)) - 3`。
+  - 曲谱库 4 条 `result.jianpuSvg` 已用新版重渲染写回（`tmp/_jp_rerender_lib.py`）。
+- **验证**：`_test_hand_collide` 三模式五项碰撞全 0；`_batch_collide` 24 样本全 0；`_batch_hand_modes` 66/66；`_test_print_pages`（4 页 / 1 页 / 1 页）装得下；`_test_hand_mode` / `_test_left_api` / `_test_edit_consistency` / `_test_scores` / `_test_autosave` / `_test_noise_gate` / `_test_tmp_cleanup` FAIL 0；`_v24_cancel_api` 15/15；`_audit` 0 ✗；Node 7 个全过（events 25/25、tuplets2 11/11、hand_ui 19/19、playback 32/32、midi_regress 10/10、legato 15/15）；`_v22_live` 35/35、`_v24_live_regress` 16/16。
+- **调试脚本**：`tmp/_jp_shot.py`（曲谱库条目导出 `_jpnew_{后6}.html`）、`tmp/_jp_inspect.py`、`tmp/_jp_crop.py`（PIL 裁剪放大）、`tmp/_jp_patch.py`（本次 emit 段替换脚本）、`tmp/_jp_rerender_lib.py`。
+- **版本 / 文档**：`_bump.py 0.25.0`（main.py 19 处 + index.html 4 处）；研发日志 v0.25.0 段、技术说明书（头部 0.25.0、§0 规模 6,152 / 4,994、§3.6 专业简谱整节重写、§10.1 标题 v0.20.7 → v0.25.0 + 新行）、PDF 重出、README、server/README、本文件；推送 `_push_v250.py`。
+- **未决**：无（用户「专业谱面只有五线谱」若后续想要独立「出版级五线谱视图」再议；目前「专业谱面」tab 即 Verovio 五线谱）。
+
+---
+
+## 上一版 · v0.24.2 取消转谱任务 + 取消后重拖不等待
+
+- 后端 `JobCancelled(BaseException)` + `PROG[job]["cancel"]` + `POST /api/cancel`（499）；前端 `JOB{seq,cur}` + `#btnCancelJob` + `cancelActiveJob` + `pipeGen` + 拖新文件自动取消旧的 + 409 排队 1.2 s 可取消。`_v24_cancel_api` 15/15、`_v24_cancel_test.js` 33/33、`_v24_live_regress` 16/16、`_v24_export_test` 16/16、`_v22_live` 35/35。已推送 13/13。
