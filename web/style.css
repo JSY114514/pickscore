@@ -419,15 +419,15 @@ input[type=text]::placeholder{color:var(--faint)}
 .edithint.on{ background:#DCEBFA; color:#1D4A6B }
 
 .note-edit{
-  position:fixed; z-index:9999; display:none; width:236px;
+  position:fixed; z-index:9999; display:none; width:372px;
   background:rgba(18,26,40,.96); backdrop-filter:blur(14px) saturate(140%);
   border:1px solid rgba(120,170,220,.28); border-radius:13px;
   box-shadow:0 18px 46px rgba(6,14,28,.44); padding:10px 10px 9px;
   font-family:inherit; color:#E8F1FA;
 }
-.note-edit .ne-hd{ display:flex; align-items:baseline; justify-content:space-between; gap:8px; padding:0 2px 7px }
-.note-edit .ne-hd b{ font-size:15px; letter-spacing:.3px; color:#BFE0FF; font-weight:600 }
-.note-edit .ne-hd span{ font-size:11px; color:#8FA6BC; white-space:nowrap }
+.note-edit .ne-hd{ display:flex; align-items:baseline; justify-content:space-between; gap:8px; padding:0 2px 6px }
+.note-edit .ne-hd b{ font-size:16px; letter-spacing:.3px; color:#BFE0FF; font-weight:600 }
+.note-edit .ne-hd span{ font-size:11px; color:#8FA6BC; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
 .note-edit .ne-row{ display:flex; gap:5px; margin-bottom:5px }
 .note-edit button{
   flex:1; min-width:0; padding:6px 2px; font-size:12px; line-height:1.2; cursor:pointer;
@@ -435,13 +435,41 @@ input[type=text]::placeholder{color:var(--faint)}
   border-radius:8px; font-family:inherit; transition:background .15s,border-color .15s;
 }
 .note-edit button:hover{ background:rgba(120,180,240,.22); border-color:rgba(150,200,240,.5) }
+.note-edit button.on{ background:rgba(110,190,255,.26); border-color:rgba(150,210,255,.75); color:#fff; font-weight:600 }
+.note-edit button:disabled{ opacity:.35; cursor:default }
 .note-edit button.ne-del{ color:#FFC9C9; border-color:rgba(230,140,140,.36) }
 .note-edit button.ne-del:hover{ background:rgba(220,90,90,.26) }
 .note-edit .ne-ts{ align-items:center; gap:4px; margin-top:2px;
   padding-top:7px; border-top:1px solid rgba(150,190,225,.16) }
 .note-edit .ne-ts .ne-lb{ font-size:11px; color:#8FA6BC; flex:0 0 auto; padding-right:2px }
 .note-edit .ne-hint{ font-size:10.5px; line-height:1.45; color:#7E93A8; padding:1px 2px 0 }
-@media (max-width:560px){ .note-edit{ width:210px } }
+/* v0.26.0 专业改谱面板：和弦条 / 屏幕钢琴键 / 时值格子 / 调号下拉 */
+.note-edit .ne-chord{ display:flex; flex-wrap:wrap; align-items:center; gap:4px; margin:0 0 6px }
+.note-edit .ne-chord .ne-lb{ font-size:11px; color:#8FA6BC; padding-right:2px }
+.note-edit .ne-chord button{ flex:0 0 auto; padding:3px 9px; font-size:11.5px; border-radius:999px }
+.note-edit .ne-kbd{ position:relative; height:78px; margin:2px 0 5px; user-select:none;
+  border-radius:5px; overflow:hidden; background:#132033 }
+.note-edit .ne-key{ position:absolute; top:0; box-sizing:border-box; cursor:pointer }
+.note-edit .ne-key.wk{ height:100%; background:#E9F1F8; border:1px solid #8FA6BC; border-radius:0 0 4px 4px }
+.note-edit .ne-key.wk.ton{ background:#BFE0FF }
+.note-edit .ne-key.wk.on{ background:linear-gradient(#7DC2FF,#4D9CE8); border-color:#3C8FE0 }
+.note-edit .ne-key.wk:hover{ background:#D3E8FB }
+.note-edit .ne-key.wk.on:hover{ background:linear-gradient(#7DC2FF,#4D9CE8) }
+.note-edit .ne-key.bk{ height:62%; z-index:2; background:#1B2636; border:1px solid #0B131F; border-radius:0 0 3px 3px }
+.note-edit .ne-key.bk.ton{ background:#3E6B9A }
+.note-edit .ne-key.bk.on{ background:#2F8BE6; border-color:#8CCBFF }
+.note-edit .ne-key.bk:hover{ background:#2B3D55 }
+.note-edit .ne-key.bk.on:hover{ background:#2F8BE6 }
+.note-edit .ne-klab{ position:absolute; left:0; right:0; bottom:3px; text-align:center;
+  font-size:9px; color:#4A6076; pointer-events:none }
+.note-edit .ne-key.on .ne-klab{ color:#06213C; font-weight:600 }
+.note-edit .ne-kbdnav{ display:flex; align-items:center; gap:5px; margin-bottom:5px }
+.note-edit .ne-kbdnav span{ flex:1; text-align:center; font-size:11px; color:#8FA6BC }
+.note-edit .ne-kbdnav button{ flex:0 0 56px; padding:3px 0; font-size:11.5px }
+.note-edit .ne-durs button{ padding:5px 1px; font-size:11px }
+.note-edit .ne-ts select{ flex:1; min-width:0; background:rgba(255,255,255,.07); color:#DCE9F6;
+  border:1px solid rgba(150,190,225,.22); border-radius:8px; padding:4px 6px; font-size:12px; font-family:inherit }
+@media (max-width:560px){ .note-edit{ width:300px } }
 /* ---------- v0.9.0 识谱跟播 ---------- */
 .ps-follow rect{
   fill:rgba(111,227,196,.13);
