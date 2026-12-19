@@ -1,9 +1,18 @@
-# 拾谱 PICKSCORE · 上下文检查点（v0.29.0 当前）
+# 拾谱 PICKSCORE · 上下文检查点（v0.29.1 当前）
 
 > 用途：上下文被压缩 / 换会话时，先读这一份就能接着干。
-> 更新时间：2026-12-20（v0.29.0「手型跨度可选 + 手动左右手 / 制谱级改谱 / A–B 循环慢练」代码 / 测试 / 文档 / PDF / 推送已同步）
+> 更新时间：2026-12-20（v0.29.1 大检查修复：三连音顺延 / 循环间隙停止 / 跨度归一；文档 / PDF / 推送已同步）
 
-## 最新 · 2026-12-20 · v0.29.0 手型跨度/手动锁定 + 制谱级改谱 + A–B 循环慢练
+## 最新 · 2026-12-20 · v0.29.1 大检查修复（3 处真问题）
+
+- **用户要求**：「大检查一遍」。全量 Python / Node / 真页面回归全过 + 截图巡检新控件无错位，额外查出并修复：
+  - `insertNoteAfter/insertRestAfter`：后移 `start` 时同步 `tb += gap`；当前音在 `trip`/`tupl` 组内时插入整组之后（`grpEnd`），不劈开连音。
+  - 延时重播竞态：AB 循环 130ms、整曲循环 160ms、`onABChanged`、变速、换音色、真实音色、循环勾选等所有 `setTimeout(playNoteSequence)` 统一记 `synth.loadToken` 并回调校验，间隙内停止/换谱不再自动重起。
+  - 前端 `normHandSpan` 改为 `<=0→14`、否则夹 8..24，与 `hands.norm_span` 逐值一致（新增 10 个归一值 parity 测试）。
+  - 曲谱库 5 条 `abc/abcMap/jianpuSvg/musicxml` 已按 v0.29 排版重渲染（`_rerender_lib_v280.py`）。
+- **验证**：`_v29_features_test.js` 45/45、`_test_v29_hand_parity.js` 31/31；回归 JS 全过、真页面 v27 23/23/v22_live 35/35/v24_* 全过、Python scores/hand_span/v29_api 6/6/jp_overlap 16/16/edit_consistency 全过、剩余全量 `_batch_collide`/`_batch_hand_modes` 66/66/`_audit` 等全过；健康 `0.29.1 pianoWarm=ready busy=False`。推送 `_push_v291.py`。
+
+## 上一版 · 2026-12-20 · v0.29.0 手型跨度/手动锁定 + 制谱级改谱 + A–B 循环慢练
 
 - **用户要求**：「1 2 3 都在这一轮补了」：① 手动改左右手 + 手型跨度可选（8 度手极限 9 度，默认 14 半音）；② 改谱像制谱软件（插音/休止、复制粘贴小节、多选批量）；③ 练习向试听（A–B 小节循环 + 速度慢练）。
 - **手型跨度**：`server/hands.py` 重写 `split_hands(notes, hand_span=14)`，新增 `HAND_SPAN_MIN=8`、`HAND_SPAN_LIMIT=24`、`norm_span()`、`fix_of()`（`fixHand` 1 右 / 2 左）；基准归属尊重锁定，同刻评分用 `span_max=norm_span`、`comfort=max(0,span_max-2)`，枚举 cut 后 `_apply_locks` 强制写回，三连音多数决只改未锁定音；无锁默认 14 与旧算法逐位一致。`jianpu.render_jianpu(..., hand_span=0)`、`xml_gen.build_score_xml(..., hand_span=0)`、`main.build_abc/build_musicxml/hands_of` 全透传；`PrintIn/RebuildIn.handSpan`；`api_jianpu_print` notes 白名单加 `fixHand`；`api_rebuild` 保留/保存/回传 `handSpan`。前端 `state.handSpan=14` + `ps_handSpan` + `normHandSpan/setHandSpan/switchHandSpan`（切换先停播、重排后从 `.follow.bar` 重起），`splitHands(notes, spanMax)` 逐位镜像；`#handSpanSel` 12/14/16/18（7/8/9/10 度手）。
