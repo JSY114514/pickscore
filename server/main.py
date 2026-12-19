@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-拾谱后端 v0.28.0
+拾谱后端 v0.29.0
 两条引擎，自动选路：
   piano  —— Transkun v2（半 CRF 事件级钢琴转录，MAESTRO v3 onset+offset F1 0.983）
   basic  —— basic-pitch（通用单声部 / 轻复音，兜底）
@@ -28,7 +28,7 @@ TMP = BASE_DIR / "tmp"
 TMP.mkdir(exist_ok=True)
 CACHE_DIR = BASE_DIR / "cache"          # 同一份音频 + 同一套参数，第二次直接秒出
 CACHE_DIR.mkdir(exist_ok=True)
-CACHE_VERSION = "0.28.0"           # 0.11.0：MusicXML 改为按格自建，旧缓存里的谱面时间轴是错的，必须重算
+CACHE_VERSION = "0.29.0"           # 0.11.0：MusicXML 改为按格自建，旧缓存里的谱面时间轴是错的，必须重算
 
 
 def _code_stamp() -> str:
@@ -183,7 +183,7 @@ SEG_HOP = CFG["seg_hop"]                # 每段前进步长，8→12 可省 1/3
 SEP_MODEL = CFG["sep_model"]            # 人声/伴奏分离，2-stem，CPU 可跑
 DEMUCS_MODEL = CFG["demucs_model"]      # 6-stem，能单独把钢琴轨拿出来的就是它
 
-app = FastAPI(title="拾谱 API", version="0.28.0")
+app = FastAPI(title="拾谱 API", version="0.29.0")
 
 # 网页版（豆包托管 / 本地 html）要能跨域调本机后端；后端只监听 127.0.0.1，不对外
 app.add_middleware(
@@ -238,12 +238,12 @@ def api_progress(job: str = ""):
             return {"ok": True, "stage": "", "label": "", "elapsed": 0, "extra": {}}
         return {"ok": True, "stage": r.get("stage", ""), "label": r.get("label", ""),
                 "elapsed": round(time.time() - r.get("t0", time.time()), 1),
-                "cancelled": bool(r.get("cancel")),   # v0.28.0：用户已点取消
+                "cancelled": bool(r.get("cancel")),   # v0.29.0：用户已点取消
                 "extra": r.get("extra") or {}}
 
 
 # ------------------------------------------------------------
-# 取消正在跑的任务（v0.28.0）：误选了文件 / 想换一首，不用等上一份跑完。
+# 取消正在跑的任务（v0.29.0）：误选了文件 / 想换一首，不用等上一份跑完。
 # 标记挂在 PROG 的同一个 job 记录上；流水线在各个阶段之间、以及 Transkun
 # 每段推理之前看一眼就停。停掉后 guard_job 的 finally 立刻释放信号量。
 # ------------------------------------------------------------
@@ -363,7 +363,7 @@ def _cleanup_old_tmp(days=None):
 
 @app.on_event("startup")
 def _on_start():
-    _LOG.info("拾谱后端 0.28.0 启动，tmp=%s", TMP)
+    _LOG.info("拾谱后端 0.29.0 启动，tmp=%s", TMP)
     _cleanup_old_tmp()
     # 冷启动预热：piano 模型是懒加载的，第一次点「开始」要干等 15~20 s。
     # 这里起个后台线程先把权重读进内存，用户上传的时候已经就绪。
@@ -517,7 +517,7 @@ def transcribe_piano(wav_path: pathlib.Path, seg: int = None, hop: int = None, c
     seg/hop 默认用配置里的 16/12；精修模式会再跑一遍 16/8（官方默认重叠更大），
     两次结果互补后并集去重，实测音符 F1 能再抬一点点（见 精度审计.md）。
 
-    cancel（v0.28.0）：`cancel()` 为真时在「下一段推理之前」抛 JobCancelled。
+    cancel（v0.29.0）：`cancel()` 为真时在「下一段推理之前」抛 JobCancelled。
     transkun 的 model.transcribe 内部是按段循环（每段 16 s 窗口一次前向），
     没法从外面喊停 —— 这里在实例上给 transcribeFrames 套一层：每段开始前看标记，
     粒度 = 一段推理（几秒），模型与权重不动。只影响本次调用，finally 里恢复。"""
@@ -797,7 +797,8 @@ def midi_to_abc(midi: int, key_sig: dict, flat=False) -> str:
 
 def build_abc(notes, title='未命名', key_name='C', key_sig=None, bpm=100,
               time_sig=(4, 4), flat=False, dyn=True, hands=None, trace=False,
-              pedals=None, chords=None, sub=4, tempo_marks=None, hand=None):
+              pedals=None, chords=None, sub=4, tempo_marks=None, hand=None,
+              hand_span=0):
     """按制谱规矩出 ABC：钢琴大谱表（高音 + 低音谱号）、两轨小节严格对齐。
 
     v0.8.0 起改成双声部。以前是单声部，左手那些 A1–G2 的音全挂在同一个高音
@@ -805,7 +806,7 @@ def build_abc(notes, title='未命名', key_name='C', key_sig=None, bpm=100,
     现在按音高分两只手（边界区跟着上一个音走，避免同一只手来回跳），
     各自单声部化、各自补齐休止，两轨小节数与小节内格数完全一致。
 
-    hand（v0.28.0）：both = 大谱表；right / left = 分谱，只出一条声部
+    hand（v0.29.0）：both = 大谱表；right / left = 分谱，只出一条声部
     （右手高音谱号 / 左手低音谱号），力度、踏板、和弦、速度记号照常标。
     左右手判据用 hands.split_hands，和 MusicXML、简谱同一份。
 
@@ -824,7 +825,7 @@ def build_abc(notes, title='未命名', key_name='C', key_sig=None, bpm=100,
     order = sorted(range(len(notes)), key=lambda i: (notes[i]["start"], notes[i]["midi"]))
     ordered = [notes[i] for i in order]
     if hands is None:
-        _hs = HM.split_hands(notes)            # 按原下标；这里要按 order 取
+        _hs = HM.split_hands(notes, hand_span=hand_span)   # 按原下标；这里要按 order 取
         hands = [_hs[i] for i in order]
 
     # 圆滑线：按乐句判据自动标（v0.10.0），不认识的段落就不标，不做满篇弧线
@@ -1369,14 +1370,14 @@ def quantize_sections(raw, default_bpm=110):
 
 def build_musicxml(notes, bpm, path_stem: pathlib.Path, pedals=None, two_staff=True, fifths=0,
                    time_sig=(4, 4), grid_times=None, title='', flat=False, legacy=False,
-                   chords=None, sub=4, tempo_marks=None, hand=None):
+                   chords=None, sub=4, tempo_marks=None, hand=None, hand_span=0):
     """音符数组 → 钢琴大谱表 MusicXML。
 
     v0.11.0 起直接用 xml_gen 按十六分格自己排时间，不再走 MIDI → music21。
     旧链路（legacy=True）留着做对照：它会把同一声部里同时发声的音写成串行，
     小节时值虚长、整曲时间轴比真实演奏长 36%，跟播定位跟着系统性偏快。
 
-    hand（v0.28.0）：both / right / left —— 分谱只出单手单谱表（右手高音谱号 /
+    hand（v0.29.0）：both / right / left —— 分谱只出单手单谱表（右手高音谱号 /
     左手低音谱号），Verovio 专业谱面与 MusicXML 导出跟着一起变。
     """
     if not legacy:
@@ -1386,7 +1387,8 @@ def build_musicxml(notes, bpm, path_stem: pathlib.Path, pedals=None, two_staff=T
                                            bpm=bpm, pedals=pedals or [],
                                            grid_times=grid_times, title=title,
                                            flat=flat, chords=chords, sub=sub,
-                                           tempo_marks=tempo_marks, hand=hand)
+                                           tempo_marks=tempo_marks, hand=hand,
+                                           hand_span=hand_span)
         except Exception:
             traceback.print_exc()
 
@@ -1423,7 +1425,7 @@ def build_musicxml(notes, bpm, path_stem: pathlib.Path, pedals=None, two_staff=T
 
 
 def hand_of(midi, prev=None):
-    """分左右手（v0.28.0 起实现在 hands.py，全站唯一一份）。"""
+    """分左右手（v0.29.0 起实现在 hands.py，全站唯一一份）。"""
     return HM.hand_of(midi, prev)
 
 
@@ -1541,10 +1543,10 @@ def slur_tags_from_xml(xml_text, split=58, max_gap=6, max_step=5, max_len=8, min
             k += 1
     return tags
 
-def hands_of(notes):
+def hands_of(notes, hand_span=0):
     """按时间顺序给每个音定左右手（和 build_abc / 简谱 / MusicXML 同一份 hands.split_hands）。"""
     order = sorted(range(len(notes)), key=lambda i: (notes[i]["start"], notes[i]["midi"]))
-    return order, HM.split_hands(notes)
+    return order, HM.split_hands(notes, hand_span=hand_span)
 
 
 def legato_chains(notes, order, hands, bar_len, max_gap=6, max_step=5, max_len=8, min_len=3):
@@ -2024,7 +2026,7 @@ def transcribe(wav_path: pathlib.Path, title='未命名', engine='auto', separat
     """返回 dict：abc / notes / bpm / keyName / keySig / totalUnits / musicxml / engine
 
     mode='refine' 时跑两遍 Transkun（16/12 与 16/8）再合并，时间翻倍，精度略高。
-    cancel（v0.28.0）：可选回调，为真就抛 JobCancelled（阶段之间 + Transkun 每段推理前）。
+    cancel（v0.29.0）：可选回调，为真就抛 JobCancelled（阶段之间 + Transkun 每段推理前）。
     """
     t_all = time.time()
     if cancel is not None and cancel():
@@ -2354,7 +2356,7 @@ def download_audio(url: str, outdir: pathlib.Path) -> pathlib.Path:
 def health():
     import importlib.util as _iu
     return {
-        "ok": True, "name": "pickscore", "version": "0.28.0",
+        "ok": True, "name": "pickscore", "version": "0.29.0",
         "engines": ["auto", "piano", "basic"],
         "modes": ["fast", "refine"],
         "separators": {
@@ -2424,13 +2426,21 @@ def api_score_del(sid: str):
 def _hand_mode(hand, left_hand=True) -> str:
     """左右手分谱开关归一化：both（合谱）/ right（右手分谱）/ left（左手分谱）。
 
-    v0.28.0 起前端传 hand；v0.28.0 的老前端只传 leftHand（布尔），按它换算：
+    v0.29.0 起前端传 hand；v0.29.0 的老前端只传 leftHand（布尔），按它换算：
     leftHand=False → right。两者都没给 → both。
     """
     h = str(hand or "").strip().lower()
     if h in ("both", "right", "left"):
         return h
     return "both" if left_hand else "right"
+
+
+def _hand_span(v) -> int:
+    """手型跨度归一化（v0.29.0）：空 / 非法 / <=0 → 14（8 度手、极限 9 度）。"""
+    try:
+        return HM.norm_span(v)
+    except Exception:
+        return HM.HAND_SPAN_MAX
 
 
 class PrintIn(BaseModel):
@@ -2443,9 +2453,10 @@ class PrintIn(BaseModel):
     gridSubdiv: int = 4
     chords: list = []          # 和弦符号（{start,label}），打印版也要带着
     tempoMarks: dict = {}      # 速度记号 {bar: "rit"|"accel"}，打印版也要带着
-    leftHand: bool = True      # 旧字段（v0.28.0）：False = 只出右手，等价 hand="right"
-    hand: str = ""             # both / right / left（v0.28.0 左右手分谱）
-    barsPerLine: int = 0       # v0.28.0 每行固定小节数（0=自动）
+    leftHand: bool = True      # 旧字段（v0.29.0）：False = 只出右手，等价 hand="right"
+    hand: str = ""             # both / right / left（v0.29.0 左右手分谱）
+    barsPerLine: int = 0       # v0.29.0 每行固定小节数（0=自动）
+    handSpan: int = 0          # v0.29.0 手型跨度（极限半音数，默认 14 = 极限 9 度）
 
 
 @app.post("/api/jianpu-print")
@@ -2455,12 +2466,13 @@ async def api_jianpu_print(body: PrintIn):
     try:
         import jianpu as JI
         hm = _hand_mode(body.hand, body.leftHand)
+        hspan = _hand_span(body.handSpan)
         width = int(body.width or CFG.get("jianpu_width", 1120))
         ts = (int(body.timeSig.get("beats", 4)), int(body.timeSig.get("unit", 4)))
         _bpl = max(0, min(32, int(body.barsPerLine or 0)))
         # 190mm 版心 ÷ 1120px → 277mm 版心高 ≈ 1630px
         page_h = int(round(1630 * (1120.0 / width)))
-        notes = [{k: n[k] for k in ("start", "dur", "midi", "vel", "trip", "tpos", "tb", "tupl") if k in n} for n in body.notes]
+        notes = [{k: n[k] for k in ("start", "dur", "midi", "vel", "trip", "tpos", "tb", "tupl", "fixHand") if k in n} for n in body.notes]
         pages = await run_in_threadpool(
             lambda: JI.render_jianpu(notes, bpm=float(body.bpm), key_name=body.keyName,
                                      time_sig=ts, width=width, title=body.title[:60],
@@ -2470,7 +2482,7 @@ async def api_jianpu_print(body: PrintIn):
                                      chords=[{"start": c.get("start"), "label": c.get("label")}
                                              for c in (body.chords or [])],
                                      tempo_marks=dict(body.tempoMarks or {}),
-                                     bars_per_line=_bpl))
+                                     bars_per_line=_bpl, hand_span=hspan))
         if isinstance(pages, str):
             pages = [pages]
         blocks = "\n".join(f'<div class="page">{p}</div>' for p in pages)
@@ -2515,9 +2527,10 @@ class RebuildIn(BaseModel):
     scoreId: str = ""          # 来自曲谱库的话带上 id，改完顺手把库里那份也更新
     autoSave: bool = False     # 只有「用户刚传了一份 MIDI」才允许自动建档；
                                # 改谱重排、批处理、打印预览都不许往库里塞东西
-    leftHand: bool = True      # 旧字段（v0.28.0）：False = 只出右手，等价 hand="right"
-    hand: str = ""             # both / right / left（v0.28.0 左右手分谱；空 = 看 leftHand）
-    barsPerLine: int = 0       # v0.28.0 每行固定小节数（0=自动）
+    leftHand: bool = True      # 旧字段（v0.29.0）：False = 只出右手，等价 hand="right"
+    hand: str = ""             # both / right / left（v0.29.0 左右手分谱；空 = 看 leftHand）
+    barsPerLine: int = 0       # v0.29.0 每行固定小节数（0=自动）
+    handSpan: int = 0          # v0.29.0 手型跨度（极限半音数，默认 14 = 极限 9 度）
 
 
 @app.post("/api/rebuild")
@@ -2591,6 +2604,14 @@ async def api_rebuild(body: RebuildIn):
                     item["gr"] = [int(x) for x in n["gr"]][:4]
                 except Exception:
                     pass
+            # v0.29.0：手动改左右手（1 右 / 2 左）必须原样带回去，
+            # 不然改个音高就把用户手动锁定的手别冲掉，谱面/试听又跳回自动。
+            try:
+                _fh = int(n.get("fixHand") or 0)
+            except Exception:
+                _fh = 0
+            if _fh in (1, 2):
+                item["fixHand"] = _fh
             notes.append(item)
         if not notes:
             raise HTTPException(status_code=400, detail="没有可用音符")
@@ -2601,7 +2622,8 @@ async def api_rebuild(body: RebuildIn):
         key_sig = dict((l, 1) for l in sig_letters(fifths))
         title = (body.title or "未命名")[:60]
         hm = _hand_mode(body.hand, body.leftHand)      # both / right / left
-        _bpl = max(0, min(32, int(body.barsPerLine or 0)))   # v0.28.0 每行固定小节数
+        _bpl = max(0, min(32, int(body.barsPerLine or 0)))   # v0.29.0 每行固定小节数
+        hspan = _hand_span(body.handSpan)                    # v0.29.0 手型跨度
 
         abc, abc_map = await run_in_threadpool(
             lambda: build_abc(notes, title=title, key_name=body.keyName or "C",
@@ -2609,7 +2631,7 @@ async def api_rebuild(body: RebuildIn):
                               flat=fifths < 0, trace=True,
                               pedals=body.pedals or [], chords=body.chords or [],
                               sub=sub, tempo_marks=dict(body.tempoMarks or {}),
-                              hand=hm))
+                              hand=hm, hand_span=hspan))
         svg = None
         try:
             import jianpu as JI
@@ -2620,7 +2642,7 @@ async def api_rebuild(body: RebuildIn):
                                          chords=[{"start": c.get("start"), "label": c.get("label")}
                                                  for c in (body.chords or [])],
                                          tempo_marks=dict(body.tempoMarks or {}),
-                                         bars_per_line=_bpl))
+                                         bars_per_line=_bpl, hand_span=hspan))
         except Exception:
             traceback.print_exc()
         # 改完谱一定要重出 MusicXML：专业谱面视图（Verovio）和导出都读它，
@@ -2638,7 +2660,8 @@ async def api_rebuild(body: RebuildIn):
                                        grid_times=body.gridTimes or None,
                                        title=title, flat=fifths < 0,
                                        chords=body.chords or [], sub=sub,
-                                       tempo_marks=dict(body.tempoMarks or {}), hand=hm))
+                                       tempo_marks=dict(body.tempoMarks or {}), hand=hm,
+                                       hand_span=hspan))
         except Exception:
             traceback.print_exc()
         finally:
@@ -2664,6 +2687,7 @@ async def api_rebuild(body: RebuildIn):
                     "tempoMarks": dict(body.tempoMarks or {}),
                     "gridSubdiv": sub,
                     "hand": hm,
+                    "handSpan": hspan,
                     "barsPerLine": _bpl,
                 })
                 if xml is not None:
@@ -2691,6 +2715,7 @@ async def api_rebuild(body: RebuildIn):
                     "totalUnits": max(n["start"] + n["dur"] for n in notes),
                     "title": title,
                     "hand": hm,
+                    "handSpan": hspan,
                     "barsPerLine": _bpl,
                 }, title=title, audio_sha1="midi:" + hashlib.sha1(
                     json.dumps([(n["start"], n["dur"], n["midi"]) for n in notes[:400]],
@@ -2701,7 +2726,7 @@ async def api_rebuild(body: RebuildIn):
                 "notes": notes, "bpm": round(bpm), "chords": body.chords or [],
                 "gridSubdiv": sub,
                     "tempoMarks": dict(body.tempoMarks or {}),
-                "scoreId": _sid, "hand": hm, "barsPerLine": _bpl,
+                "scoreId": _sid, "hand": hm, "barsPerLine": _bpl, "handSpan": hspan,
                 "totalUnits": max(n["start"] + n["dur"] for n in notes)}
     except HTTPException:
         raise
@@ -2857,7 +2882,7 @@ async def api_from_url(body: UrlIn, job: str = ""):
 
 
 # ============================================================
-# 本地音色样本（v0.28.0）：试听的「真实音色」不再依赖外网
+# 本地音色样本（v0.29.0）：试听的「真实音色」不再依赖外网
 #   外网音源站（tonejs.github.io / cdn.jsdelivr.net/gh / raw.githubusercontent）
 #   在部分网络不可达（实测用户本机：DNS 失败或超时）。以前前端取 29 个锚点样本
 #   要卡「正在取真实音色 4/29」两分钟以上才退回合成音。
