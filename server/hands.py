@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""左右手判据 —— 全站唯一一份（v0.21.0）。
+"""左右手判据 —— 全站唯一一份（v0.21.0 起统一；v0.28.0 起带手型跨度）。
 
 以前三处各写各的：`main.hand_of`（五线谱 ABC / MusicXML 用）、
 `jianpu.render_jianpu` 里内联的一份（简谱用）、前端 `e.midi >= 58`（试听音量用）。
@@ -7,16 +7,31 @@
 归属不同。以前只是「五线谱和简谱长得略不一样」；做了左右手分谱以后，
 「右手分谱」在五线谱和简谱里音符数就对不上了，必须统一。
 
-规则（沿用 v0.8.0 起五线谱那一套）：
-  · ≥ 62（D4 及以上）→ 右手
-  · ≤ 54（升 F3 及以下）→ 左手
-  · 55–61 边界区：跟随上一个音的归属；全曲第一个音按 58（降 B3）分
-  · 同一时刻起音的音各自判（不跟上一个），否则「左手 C3 + 右手 C4」这种
-    八度齐奏会把 C4 带进左手，右手那一拍变空白休止
+规则：
+  · 基准分界：≥ 62（D4 及以上）→ 右手；≤ 54（升 F3 及以下）→ 左手；
+    55–61 边界区：跟随上一个音的归属；全曲第一个音按 58（降 B3）分。
+    同一时刻起音的音各自按音高判（不跟上一个），否则「左手 C3 + 右手 C4」
+    这种八度齐奏会把 C4 带进左手，右手那一拍变空白休止。
+  · 手型跨度（v0.28.0）：按普通人的「8 度手、极限 9 度」算 ——
+    一只手同时按住/同一时刻弹下的音，最高到最低不能超过 9 度（14 个半音），
+    超过 8 度（12 个半音）只给一点轻微罚分，能舒服放 8 度就优先 8 度。
+    · 同一时刻的一组音，基准判法会把整组塞进一只手（比如 G3+G5、A1+A2+A3、
+      E2+A3 全给了左手）—— 实际根本够不着。这里按音高排序枚举手的分界点
+      （低的一截给左手、高的一截给右手），每只手的「同刻跨度」超过 14 半音
+      记重罚（必须拆）；同时参考上一刻还在按住的音（时值还没结束的）——
+      新音和这只手正按住的音合起来超过 14 半音也罚，尽量不把音塞给腾不出
+      来的那只手。
+    · 拆完之后尽量保持原来的归属（切换一次只罚 10），并优先在音高缝隙最大
+      的地方下刀；音域仍按 58 附近分：左手弹 58 以上、右手弹 58 以下都有
+      轻微罚分（每半音 5）。普通单音、正常和弦的基准判法本来就是最优解，
+      原样不动。
   · 同一组三连音必须落在同一只手，否则分到两只手后谁都标不出「3」
+    （整组多数服从；平票归右）。
 """
 
 HAND_SPLIT = 58
+HAND_SPAN_MAX = 14      # 极限 9 度（14 半音）：同刻 / 同时按住的音跨度上限
+HAND_SPAN_COMFORT = 12  # 舒服的 8 度（12 半音）
 
 
 def hand_of(midi, prev=None):
@@ -31,22 +46,93 @@ def hand_of(midi, prev=None):
 def split_hands(notes):
     """整首 notes → 与 notes 等长的列表（1 = 右，2 = 左，按原下标）。
 
+    先按老规则逐音给出基准归属，再按「同一时刻起音的一组」检查手型跨度：
+    只有基准判法超出一只手的跨度（同刻 > 14 半音，或和这只手还在按住的音
+    合起来 > 14 半音）时，才在组内按音高重新分界（低音给左手、高音给右手）。
+    代价全部是整数，和前端的 JS 版逐位一致。
+
     三连音成组判：一组里少数服从多数（平票归右），整组改写。
     """
-    hs = [0] * len(notes)
-    order = sorted(range(len(notes)), key=lambda i: (notes[i]["start"], notes[i]["midi"]))
+    n = len(notes)
+    hs = [0] * n
+    order = sorted(range(n), key=lambda i: (notes[i]["start"], notes[i]["midi"]))
+
+    # 1) 基准归属（老规则原样保留：边界音跟随上一个，同刻各自判）
+    base = [0] * n
     prev, prev_st = None, None
     for i in order:
-        n = notes[i]
-        st = n["start"]
+        st = notes[i]["start"]
         p = prev if st != prev_st else None
-        prev = hand_of(n["midi"], p)
+        prev = hand_of(notes[i]["midi"], p)
         prev_st = st
-        hs[i] = prev
+        base[i] = prev
+
+    # 2) 按起音时刻分组，逐组做跨度检查与拆分
+    groups = {}
+    for i in order:
+        groups.setdefault(notes[i]["start"], []).append(i)
+    active = {1: [], 2: []}          # 每只手还在按住的音：(结束时刻, midi)
+    for st in sorted(groups):
+        for h in (1, 2):
+            active[h] = [(e, m) for (e, m) in active[h] if e > st]
+        idx = sorted(groups[st], key=lambda i: (notes[i]["midi"], i))
+        m = len(idx)
+
+        def _span(a):
+            return (a[-1] - a[0]) if len(a) > 1 else 0
+
+        def _uspan(a, act):
+            """新音（已按音高升序）+ 这只手还在按住的音的合并跨度。"""
+            if not a:
+                if len(act) < 2:
+                    return 0
+                ms = [mm for _, mm in act]
+                return max(ms) - min(ms)
+            mn, mx = a[0], a[-1]
+            for _, mm in act:
+                if mm < mn:
+                    mn = mm
+                if mm > mx:
+                    mx = mm
+            return mx - mn
+
+        def _score(cand):
+            new1, new2 = [], []
+            for i, h in zip(idx, cand):
+                (new1 if h == 1 else new2).append(notes[i]["midi"])
+            s1, s2 = _span(new1), _span(new2)
+            hard = max(0, s1 - HAND_SPAN_MAX) + max(0, s2 - HAND_SPAN_MAX)
+            a1 = _uspan(new1, active[1])
+            a2 = _uspan(new2, active[2])
+            cost = (hard * 1000000
+                    + (max(0, a1 - HAND_SPAN_MAX) + max(0, a2 - HAND_SPAN_MAX)) * 2000
+                    + (max(0, s1 - HAND_SPAN_COMFORT) + max(0, s2 - HAND_SPAN_COMFORT)) * 4)
+            for i, h in zip(idx, cand):
+                mid = notes[i]["midi"]
+                cost += (max(0, HAND_SPLIT - mid) * 5 if h == 1 else max(0, mid - HAND_SPLIT) * 5)
+                if base[i] != h:
+                    cost += 10
+            return cost
+
+        bc = [base[i] for i in idx]
+        best, best_c = _score(bc), bc
+        # 枚举分界：前 cut 个（较低的音）给左手，其余给右手
+        for cut in range(m + 1):
+            cand = [2] * cut + [1] * (m - cut)
+            c = _score(cand)
+            if 0 < cut < m:
+                c -= notes[idx[cut]]["midi"] - notes[idx[cut - 1]]["midi"]   # 缝隙越大越优先在这切
+            if c < best:
+                best, best_c = c, cand
+        for i, h in zip(idx, best_c):
+            hs[i] = h
+            active[h].append((notes[i]["start"] + notes[i].get("dur", 0), notes[i]["midi"]))
+
+    # 3) 三连音整组同手
     tg = {}
-    for i, n in enumerate(notes):
-        if n.get("trip"):
-            tg.setdefault(n["trip"], []).append(i)
+    for i, nn in enumerate(notes):
+        if nn.get("trip"):
+            tg.setdefault(nn["trip"], []).append(i)
     for grp in tg.values():
         vals = [hs[i] for i in grp]
         if len(set(vals)) > 1:
