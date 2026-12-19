@@ -657,7 +657,7 @@ def _draw_item(it, y, ink, draw_under=True):
 
 def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
                   title="", two_staff=True, split=58, theme=None, page_height=0, sub=4,
-                  chords=None, tempo_marks=None, hand="both"):
+                  chords=None, tempo_marks=None, hand="both", bars_per_line=0):
     """notes: [{'start':16分单位,'dur':16分单位,'midi':int,'vel':int}] → SVG 字符串。
     page_height > 0 时按该高度分页，返回 SVG 字符串列表（每页一张，A4 打印用）。
 
@@ -750,6 +750,23 @@ def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
         min_ws.append(max(_bar_min_w(mR[i]) if i < len(mR) else 0.0,
                           _bar_min_w(mL[i]) if i < len(mL) else 0.0))
     lines = _pack_lines(min_ws, avail)
+    # v0.27.0：每行固定 N 小节（0 = 自动按版心动态平衡）。
+    # 出版简谱常是一行固定几小节，整首看下来对齐得像格纸；但密集小节挤不下时
+    # 自动退成更少的小节，宁可这一行少几小节，也不让它冲出右版心。
+    try:
+        _bpl = int(bars_per_line or 0)
+    except (TypeError, ValueError):
+        _bpl = 0
+    if 1 <= _bpl <= 32 and len(min_ws) > _bpl:
+        fixed_lines, _i = [], 0
+        _n = len(min_ws)
+        while _i < _n:
+            _j = min(_n, _i + _bpl)
+            while _j > _i + 1 and sum(min_ws[_i:_j]) > avail:
+                _j -= 1
+            fixed_lines.append((_i, _j))
+            _i = _j
+        lines = fixed_lines
 
     # 段落：织体密度突变处下双小节线，段首标 A/B/C
     sec_start = set(x for x in _sections(mR, mL) if x > 0)
