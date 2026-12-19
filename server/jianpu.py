@@ -389,7 +389,7 @@ def _place_bar(items, bar_x, bar_w, bar_start, upb, beat=4, beat_gap=0.62):
     prev = None
     for it in items:
         if prev is not None:
-            need = prev.x + prev.w + GAP * 0.5
+            need = prev.x + prev.w + GAP * 0.75
             if it.x < need:
                 it.x = need
         prev = it
@@ -657,7 +657,8 @@ def _draw_item(it, y, ink, draw_under=True):
 
 def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
                   title="", two_staff=True, split=58, theme=None, page_height=0, sub=4,
-                  chords=None, tempo_marks=None, hand="both", bars_per_line=0):
+                  chords=None, tempo_marks=None, hand="both", bars_per_line=0,
+                  hand_span=0):
     """notes: [{'start':16分单位,'dur':16分单位,'midi':int,'vel':int}] → SVG 字符串。
     page_height > 0 时按该高度分页，返回 SVG 字符串列表（每页一张，A4 打印用）。
 
@@ -725,7 +726,7 @@ def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
         else:
             fixed.append(n)
     notes = fixed
-    _hs = HM.split_hands(notes)
+    _hs = HM.split_hands(notes, hand_span=hand_span)
     right = [n for n, h in zip(notes, _hs) if h == 1]
     left = [n for n, h in zip(notes, _hs) if h == 2]
     right.sort(key=lambda z: (z["start"], z["midi"]))
