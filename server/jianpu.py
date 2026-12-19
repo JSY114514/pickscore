@@ -138,12 +138,83 @@ class _Item:
 
 def _item_w(it):
     """一个 item 的横向占地。变音记号画在数字左边，必须计入宽度，
-    否则密集段落里 ♭6 会压到前一个音上。"""
+    否则密集段落里 ♭6 会压到前一个音上。
+
+    v0.26.1：it.x 改为「含变音记号的盒子左缘」，数字本体从 x + _acc_pad(it) 起画，
+    盒子里所有内容都在 [x, x+w] 内，排版的间距计算才不会漏掉下一个音的 ♭。"""
     acc = getattr(it, "accs", None) or []
     w = DIGIT_W + (DOT_W if it.dot else 0) + it.dashes * DASH_W
     if any(a for a in acc):
         w += ACC_W
     return w
+
+
+def _acc_pad(it):
+    acc = getattr(it, "accs", None) or []
+    return ACC_W if any(a for a in acc) else 0.0
+
+
+def _digit_x(it):
+    """数字本体（不含变音记号）的左缘。"""
+    return it.x + _acc_pad(it)
+
+
+def _center(it):
+    """数字本体中心 x（延音弧 / 连音记号 / 对位都以这个为准）。"""
+    return _digit_x(it) + DIGIT_W / 2
+
+
+# ---- 和弦行距（v0.26.1）：按每层八度点自适应，点不再压在数字上 ----
+DOT_STEP = 6.2
+DOT_R = 1.7
+
+
+def _oct_dn(it, i):
+    if i < 0 or i >= len(it.octs):
+        return 0
+    return min(max(-int(it.octs[i] or 0), 0), 3)
+
+
+def _oct_up(it, i):
+    if i < 0 or i >= len(it.octs):
+        return 0
+    return min(max(int(it.octs[i] or 0), 0), 3)
+
+
+def _dots_up_h(k):
+    """k 个上加点从基线算起占多高。"""
+    return 0.0 if k <= 0 else 17.0 + DOT_STEP * (k - 1) + DOT_R
+
+
+def _dots_dn_h(it, i):
+    """第 i 层 k 个下加点从该层基线算起占多深（只考虑点本身）。"""
+    k = _oct_dn(it, i)
+    if k <= 0:
+        return 0.0
+    base = (8 + it.under * 4.6 + 6) if (it.under and i == 0) else 12.5
+    return base + DOT_STEP * (k - 1) + DOT_R
+
+
+def _row_gap(it, i):
+    """第 i 层（低）与 i+1 层（高）之间的行距。
+    下层的上加点 + 上层的下加点都要放进这段空隙，否则旧版 22px 的固定行距
+    会让上层数字的下加点直接压进下层数字里（v0.25.0 最明显的遮挡）。"""
+    low_top = max(DIGIT_UP, _dots_up_h(_oct_up(it, i))) + 3.0
+    up_bot = max(2.0, _dots_dn_h(it, i + 1)) + 3.0
+    return max(CHORD_GAP, low_top + up_bot)
+
+
+def _layer_off(it, i):
+    """第 i 层比最低层高多少像素。"""
+    return sum(_row_gap(it, k) for k in range(max(0, i)))
+
+
+def _layer_y(it, yy, i):
+    return yy - _layer_off(it, i)
+
+
+def _top_layer(it):
+    return max(0, len(it.digits) - 1)
 
 
 def _rest_item(start, end, sub=4):
@@ -399,7 +470,7 @@ def _beam_runs(items):
             while j + 1 < n and items[j + 1].under >= 1 \
                     and abs(items[j + 1].start - items[j].end) < 1e-6:
                 j += 1
-            runs.append((0, items[i].x, items[j].x + DIGIT_W))
+            runs.append((0, _digit_x(items[i]), _digit_x(items[j]) + DIGIT_W))
             i = j + 1
         else:
             i += 1
@@ -413,7 +484,7 @@ def _beam_runs(items):
                         and items[j + 1].beat == it.beat \
                         and abs(items[j + 1].start - items[j].end) < 1e-6:
                     j += 1
-                runs.append((lv, items[i].x, items[j].x + DIGIT_W))
+                runs.append((lv, _digit_x(items[i]), _digit_x(items[j]) + DIGIT_W))
                 i = j + 1
             else:
                 i += 1
@@ -433,45 +504,43 @@ def _esc(s):
 
 
 def _up_extent(it):
-    """一个 item 在基线之上占多高（像素，正值向上）。力度记号靠这个躲开音符。
-    高八度点长在「最上面那个音」的头上，所以必须从和弦顶部再往上数。"""
-    n = max(0, len(it.digits) - 1)
-    up = DIGIT_UP + n * CHORD_GAP
-    octu = max(it.octs or [0])
-    if octu > 0:
-        up = max(up, n * CHORD_GAP + 17 + 6.2 * (min(octu, 3) - 1) + 2)
+    """一个 item 在基线之上占多高（像素，正值向上）。
+    高八度点长在「最上面那个音」的头上；v0.26.1 起行距自适应，
+    高度 = 最上层偏移 _layer_off + 该层数字 / 八度点 / 倚音 / 装饰音。"""
+    n = _top_layer(it)
+    off = _layer_off(it, n)
+    up = off + DIGIT_UP
+    ot = _oct_up(it, n)
+    if ot > 0:
+        up = max(up, off + _dots_up_h(ot))
     if getattr(it, "gr", None):
-        up = max(up, n * CHORD_GAP + 25)
+        up = max(up, off + 26)
     if getattr(it, "orn", None):
-        up = max(up, 30)
+        up = max(up, off + 30)
     if getattr(it, "trip", 0):
-        up = max(up, 27)
+        up = max(up, off + 27)
     return up
 
 
 def _dn_extent(it):
     """一个 item 在基线之下占多深（下加点、下划线）。
-
-    下加点的落点：无减时线 cy+12.5 起；有减时线在所有线之下 8 + under*4.6 + 6 起，
-    每个点再往下 6.2px（_draw_item 里），半径 1.7。
-    旧版点距 7、起点 13 / 8+4.6u+7，这里跟着新参数一起改，别漏算最下面那个点的半径。"""
+    带减时线的下加点在所有线之下 8 + under*4.6 + 6 起，每个点再往下 6.2px，半径 1.7。
+    其余层的下加点都落在行与行之间的空隙里（由 _row_gap 让位），不参与基线以下深度。"""
     dn = 5.0
     if it.under:
         dn = max(dn, 8 + it.under * 4.6 + 2)
-    octd = max([-o for o in (it.octs or [])] or [0])
-    if octd > 0:
-        base = 8 + it.under * 4.6 + 6 if it.under else 12.5
-        dn = max(dn, base + 6.2 * (min(octd, 3) - 1) + 1.8)
+    if _oct_dn(it, 0) > 0:
+        dn = max(dn, _dots_dn_h(it, 0))
     return dn
 
 
 def _tie_y(it, yy, layer):
-    """延音弧端点的高度：该层数字顶上 2px；顶上的数字带八度点时抬到点上面，
+    """延音弧端点的高度：该层数字顶上 2px；顶上的数字带八度点时抬到最上面那个点之上，
     否则弧会压在点上。layer = 0 是最下面那个音。"""
-    cy = yy - layer * CHORD_GAP
-    o = it.octs[layer] if layer < len(it.octs) else 0
-    if o and o > 0:
-        return cy - 16 - 6.2 * min(o, 3)
+    cy = _layer_y(it, yy, layer)
+    o = _oct_up(it, layer)
+    if o > 0:
+        return cy - _dots_up_h(o) - 2.0
     return cy - 17
 
 
@@ -504,10 +573,10 @@ def _dyn_extent(items, x0, x1):
 
 
 def _draw_item(it, y, ink, draw_under=True):
-    x = it.x
+    x = _digit_x(it)
     p = []
     for i, d in enumerate(it.digits):
-        cy = y - i * CHORD_GAP
+        cy = _layer_y(it, y, i)
         if it.accs[i]:
             p.append(f'<text x="{x-1.0:.1f}" y="{cy-7.0:.1f}" font-size="12.5" font-weight="500" fill="{ink}" '
                      f'text-anchor="end">{it.accs[i]}</text>')
@@ -516,13 +585,16 @@ def _draw_item(it, y, ink, draw_under=True):
         octv = it.octs[i]
         if octv > 0:
             for k in range(min(octv, 3)):
-                p.append(f'<circle cx="{x+DIGIT_W/2:.1f}" cy="{cy-17-k*6.2:.1f}" r="1.7" fill="{ink}"/>')
+                p.append(f'<circle cx="{x+DIGIT_W/2:.1f}" cy="{cy-17-k*DOT_STEP:.1f}" r="{DOT_R}" fill="{ink}"/>')
         elif octv < 0:
-            # 减时线画在 y+8..y+8+under*4.6，下加点得落在它下面；没有减时线时
-            # 紧贴数字下方 12.5px 就够
-            base = cy + ((8 + it.under * 4.6 + 6) if it.under else 12.5)
+            # 减时线画在 y+8..y+8+under*4.6（只在最低层下面），最低层的下加点得落在它下面；
+            # 上面各层的下加点就紧贴自己那层数字下方 12.5px，行距已按点的个数撑开
+            if i == 0:
+                base = cy + ((8 + it.under * 4.6 + 6) if it.under else 12.5)
+            else:
+                base = cy + 12.5
             for k in range(min(-octv, 3)):
-                p.append(f'<circle cx="{x+DIGIT_W/2:.1f}" cy="{base+k*6.2:.1f}" r="1.7" fill="{ink}"/>')
+                p.append(f'<circle cx="{x+DIGIT_W/2:.1f}" cy="{base+k*DOT_STEP:.1f}" r="{DOT_R}" fill="{ink}"/>')
     if draw_under:
         for l in range(it.under):
             yy = y + 8 + l * 4.6
@@ -532,7 +604,7 @@ def _draw_item(it, y, ink, draw_under=True):
     if grs:
         # 倚音：主音左上方一串小数字。以前简谱完全不画倚音，
         # 五线谱上有、简谱上没有，同一个音在两边对不上。
-        top_g = y - (len(it.digits) - 1) * CHORD_GAP
+        top_g = _layer_y(it, y, _top_layer(it))
         cx0 = x + DIGIT_W / 2
         step_g = getattr(it, "gr_step", 11.0) or 11.0
         for gi, (gd, goct) in enumerate(grs):
@@ -552,7 +624,7 @@ def _draw_item(it, y, ink, draw_under=True):
         # 简谱的装饰音写在数字上方：tr 颤音、∿ 上波音、∼ 下波音、∽ 回音
         mark = {"trill": "tr", "umordent": "∿", "mordent": "∼", "turn": "∽"}.get(orn)
         if mark:
-            top = y - (len(it.digits) - 1) * CHORD_GAP
+            top = _layer_y(it, y, _top_layer(it))
             p.append(f'<text x="{x+DIGIT_W/2:.1f}" y="{top-24:.1f}" font-size="9.5" fill="{ink}" '
                      f'text-anchor="middle" font-style="italic">{mark}</text>')
     if it.dot:
@@ -839,11 +911,12 @@ def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
                         if len(g) < 3:
                             continue
                         g.sort(key=lambda z: z.x)
-                        x0, x1 = g[0].x, g[-1].x
-                        step = (x1 - x0) / (len(g) - 1)
+                        # 按数字本体中心等距（各音可能带 ♭ 占位不同），盒左缘再反推
+                        c0, c1 = _center(g[0]), _center(g[-1])
+                        step = (c1 - c0) / (len(g) - 1)
                         for k, it in enumerate(g):
-                            it.x = x0 + step * k
-                        trip_marks.append((x0, x1, g))
+                            it.x = c0 + step * k - _acc_pad(it) - DIGIT_W / 2
+                        trip_marks.append((g[0].x, g[-1].x, g))
 
                     # 五连音 / 七连音：同拍同组的音等距排开，上方标小 5 / 7
                     tupls = {}
@@ -856,20 +929,20 @@ def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
                         if len(g) < n_t:
                             continue
                         g.sort(key=lambda z: z.x)
-                        x0, x1 = g[0].x, g[-1].x
-                        step = (x1 - x0) / max(1, len(g) - 1)
+                        c0, c1 = _center(g[0]), _center(g[-1])
+                        step = (c1 - c0) / max(1, len(g) - 1)
                         for k, it in enumerate(g):
-                            it.x = x0 + step * k
-                        tupl_marks.append((x0, x1, n_t, g))
+                            it.x = c0 + step * k - _acc_pad(it) - DIGIT_W / 2
+                        tupl_marks.append((g[0].x, g[-1].x, n_t, g))
 
                     # 倚音避让：前一个音压得太近就收窄间距，免得小数字叠在一起
                     prev_right = -1e9
                     for it in items:
                         if it.gr:
-                            room = (it.x + DIGIT_W / 2) - prev_right
+                            room = _center(it) - prev_right
                             n_g = max(1, len(it.gr))
                             it.gr_step = max(5.5, min(11.0, (room - 5.0) / n_g))
-                        prev_right = it.x + DIGIT_W
+                        prev_right = _digit_x(it) + DIGIT_W
 
                     # 力度记号不上简谱：虫虫钢琴式简谱通篇不标 p/mp/mf（本曲的力度在
                     # 五线谱 / MusicXML 里已有），以前在每小节顶乱飘、压字压和弦，删掉更干净。
@@ -902,22 +975,19 @@ def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
                                    f'font-size="12" font-style="italic" fill="{ink}" '
                                    f'fill-opacity=".75">{_tm_map[mi]}</text>')
 
-                    # 跨小节延音：上一小节末尾 → 本小节首音（贴层小弧，同层 / 列顶合并画一条）
+                    # 跨小节延音：上一小节末尾 → 本小节首音（贴层小弧）
+                    # v0.26.1：和行内延音弧同一条规矩 —— 只连「单音旋律」的同音。
+                    # 和弦跨行时前后两列音数不同，弧两端高低差一层行距，会变成斜线/折线；
+                    # 单音同音高两端永远等高，是平滑小拱。
                     first = items[0]
-                    if first.tie_from and carry:
-                        _drawn_lb = set()
-                        for m in first.tie_from:
-                            if m in carry and m in first.midi:
-                                a2 = first.midi.index(m)
-                                lb = a2 if a2 == len(first.digits) - 1 else len(first.digits) - 1
-                                if lb in _drawn_lb:
-                                    continue
-                                _drawn_lb.add(lb)
-                                x1, y1 = carry[m]
-                                x2 = first.x + DIGIT_W / 2
-                                y2 = _tie_y(first, yy, lb)
-                                buf.append(f'<path d="{_tie_path(x1, y1, x2, y2)}" fill="none" '
-                                           f'stroke="{ink}" stroke-width="1.2" opacity=".8"/>')
+                    if first.tie_from and carry and len(first.digits) == 1 and not first.rest:
+                        m = first.midi[0]
+                        if m in carry and m in first.tie_from:
+                            x1, y1 = carry[m]
+                            x2 = _center(first)
+                            y2 = _tie_y(first, yy, 0)
+                            buf.append(f'<path d="{_tie_path(x1, y1, x2, y2)}" fill="none" '
+                                       f'stroke="{ink}" stroke-width="1.2" opacity=".8"/>')
 
                     # 数字本体（减时线统一由 _beam_runs 连成整段后再画）
                     for it in items:
@@ -928,46 +998,45 @@ def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
                                    f'stroke="{ink}" stroke-width="1.4"/>')
 
                     for tx1, tx2, g in trip_marks:
-                        mx = (tx1 + tx2) / 2 + DIGIT_W / 2
+                        mx = (_center(g[0]) + _center(g[-1])) / 2
                         ty2 = yy - max(_up_extent(z) for z in g) - 3
                         buf.append(f'<text x="{mx:.1f}" y="{ty2:.1f}" font-size="11" font-style="italic" '
                                    f'fill="{accent}" text-anchor="middle" opacity=".9">3</text>')
 
                     for tx1, tx2, n_t, g in tupl_marks:
-                        mx = (tx1 + tx2) / 2 + DIGIT_W / 2
+                        mx = (_center(g[0]) + _center(g[-1])) / 2
                         ty2 = yy - max(_up_extent(z) for z in g) - 3
                         buf.append(f'<text x="{mx:.1f}" y="{ty2:.1f}" font-size="11" font-style="italic" '
                                    f'fill="{accent}" text-anchor="middle" opacity=".9">{n_t}</text>')
 
-                    # 小节内相邻同音的延音弧：小弧贴数字顶；非列顶的音合并画在列顶
+                    # 小节内延音弧（v0.26.1）：只给「单音旋律」画。
+                    # 旧版对任意相邻同音（含和弦列）都画一条「列顶弧」，但和弦每列的
+                    # 音数不一样，同一个音在 3 音列顶和 2 音列顶高度差 22px，
+                    # 弧线于是上下乱跳（用户截图里的锯齿）；而且连奏补全后同音重击
+                    # 都会被误当延音线，密集和弦上铺满弧。和弦列的同音重复不画，
+                    # 与 ABC / 五线谱的连法一致（那边同音重复不连）。
+                    # 单音同音高 → 弧两端永远等高，是平滑的小拱。
                     for i1 in range(1, len(items)):
                         pv, cu = items[i1 - 1], items[i1]
                         if pv.rest or cu.rest or pv.end != cu.start:
                             continue
-                        seen = set()
-                        for m in set(pv.midi) & set(cu.midi):
-                            a1 = pv.midi.index(m)
-                            a2 = cu.midi.index(m)
-                            la = a1 if a1 == len(pv.digits) - 1 else len(pv.digits) - 1
-                            lb = a2 if a2 == len(cu.digits) - 1 else len(cu.digits) - 1
-                            if (la, lb) in seen:
-                                continue
-                            seen.add((la, lb))
-                            x1 = pv.x + DIGIT_W / 2
-                            x2 = cu.x + DIGIT_W / 2
-                            y1 = _tie_y(pv, yy, la)
-                            y2 = _tie_y(cu, yy, lb)
-                            buf.append(f'<path d="{_tie_path(x1, y1, x2, y2)}" fill="none" '
-                                       f'stroke="{ink}" stroke-width="1.1" opacity=".8"/>')
+                        if len(pv.digits) != 1 or len(cu.digits) != 1:
+                            continue
+                        if pv.midi[0] != cu.midi[0]:
+                            continue
+                        x1 = _center(pv)
+                        x2 = _center(cu)
+                        y1 = _tie_y(pv, yy, 0)
+                        y2 = _tie_y(cu, yy, 0)
+                        buf.append(f'<path d="{_tie_path(x1, y1, x2, y2)}" fill="none" '
+                                   f'stroke="{ink}" stroke-width="1.1" opacity=".8"/>')
 
                     carry = {}
                     last = items[-1]
-                    if not last.rest:
+                    if not last.rest and len(last.digits) == 1:
                         for m in last.tie_to:
                             if m in last.midi:
-                                a1 = last.midi.index(m)
-                                la = a1 if a1 == len(last.digits) - 1 else len(last.digits) - 1
-                                carry[m] = (last.x + DIGIT_W / 2, _tie_y(last, yy, la))
+                                carry[m] = (_center(last), _tie_y(last, yy, 0))
                 dyn_carry[rk] = dyn_state
             y += line_h[li]
         return buf
