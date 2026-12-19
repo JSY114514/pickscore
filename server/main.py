@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-拾谱后端 v0.24.1
+拾谱后端 v0.24.2
 两条引擎，自动选路：
   piano  —— Transkun v2（半 CRF 事件级钢琴转录，MAESTRO v3 onset+offset F1 0.983）
   basic  —— basic-pitch（通用单声部 / 轻复音，兜底）
@@ -28,7 +28,7 @@ TMP = BASE_DIR / "tmp"
 TMP.mkdir(exist_ok=True)
 CACHE_DIR = BASE_DIR / "cache"          # 同一份音频 + 同一套参数，第二次直接秒出
 CACHE_DIR.mkdir(exist_ok=True)
-CACHE_VERSION = "0.24.1"           # 0.11.0：MusicXML 改为按格自建，旧缓存里的谱面时间轴是错的，必须重算
+CACHE_VERSION = "0.24.2"           # 0.11.0：MusicXML 改为按格自建，旧缓存里的谱面时间轴是错的，必须重算
 
 
 def _code_stamp() -> str:
@@ -183,7 +183,7 @@ SEG_HOP = CFG["seg_hop"]                # 每段前进步长，8→12 可省 1/3
 SEP_MODEL = CFG["sep_model"]            # 人声/伴奏分离，2-stem，CPU 可跑
 DEMUCS_MODEL = CFG["demucs_model"]      # 6-stem，能单独把钢琴轨拿出来的就是它
 
-app = FastAPI(title="拾谱 API", version="0.24.1")
+app = FastAPI(title="拾谱 API", version="0.24.2")
 
 # 网页版（豆包托管 / 本地 html）要能跨域调本机后端；后端只监听 127.0.0.1，不对外
 app.add_middleware(
@@ -238,7 +238,45 @@ def api_progress(job: str = ""):
             return {"ok": True, "stage": "", "label": "", "elapsed": 0, "extra": {}}
         return {"ok": True, "stage": r.get("stage", ""), "label": r.get("label", ""),
                 "elapsed": round(time.time() - r.get("t0", time.time()), 1),
+                "cancelled": bool(r.get("cancel")),   # v0.24.2：用户已点取消
                 "extra": r.get("extra") or {}}
+
+
+# ------------------------------------------------------------
+# 取消正在跑的任务（v0.24.2）：误选了文件 / 想换一首，不用等上一份跑完。
+# 标记挂在 PROG 的同一个 job 记录上；流水线在各个阶段之间、以及 Transkun
+# 每段推理之前看一眼就停。停掉后 guard_job 的 finally 立刻释放信号量。
+# ------------------------------------------------------------
+class JobCancelled(BaseException):
+    """用户点了「取消」。故意继承 BaseException 而不是 Exception：
+    转谱流水线里有不少 `except Exception: 换个引擎重试` 的兜底，
+    继承 Exception 会被沿途吞掉，变成「取消了又换引擎从头再跑」。"""
+
+
+def pg_cancel(job):
+    if not job:
+        return False
+    with PROG_LOCK:
+        rec = PROG.get(job)
+        if not rec:
+            return False
+        rec["cancel"] = True
+        return True
+
+
+def pg_cancelled(job):
+    if not job:
+        return False
+    with PROG_LOCK:
+        r = PROG.get(job)
+        return bool(r and r.get("cancel"))
+
+
+@app.post("/api/cancel")
+def api_cancel(job: str = ""):
+    hit = pg_cancel(job)
+    LOG.info("取消任务 job=%s hit=%s", job, hit)
+    return {"ok": True, "job": job, "hit": hit}
 
 
 @contextlib.contextmanager
@@ -325,7 +363,7 @@ def _cleanup_old_tmp(days=None):
 
 @app.on_event("startup")
 def _on_start():
-    _LOG.info("拾谱后端 0.24.1 启动，tmp=%s", TMP)
+    _LOG.info("拾谱后端 0.24.2 启动，tmp=%s", TMP)
     _cleanup_old_tmp()
     # 冷启动预热：piano 模型是懒加载的，第一次点「开始」要干等 15~20 s。
     # 这里起个后台线程先把权重读进内存，用户上传的时候已经就绪。
@@ -473,12 +511,16 @@ def _gate_noise(raw: list) -> list:
     return keep
 
 
-def transcribe_piano(wav_path: pathlib.Path, seg: int = None, hop: int = None):
+def transcribe_piano(wav_path: pathlib.Path, seg: int = None, hop: int = None, cancel=None):
     """返回 (raw_events, audio_seconds)。raw_events: [{s,e,midi,vel}]，单位秒。
 
     seg/hop 默认用配置里的 16/12；精修模式会再跑一遍 16/8（官方默认重叠更大），
     两次结果互补后并集去重，实测音符 F1 能再抬一点点（见 精度审计.md）。
-    """
+
+    cancel（v0.24.2）：`cancel()` 为真时在「下一段推理之前」抛 JobCancelled。
+    transkun 的 model.transcribe 内部是按段循环（每段 16 s 窗口一次前向），
+    没法从外面喊停 —— 这里在实例上给 transcribeFrames 套一层：每段开始前看标记，
+    粒度 = 一段推理（几秒），模型与权重不动。只影响本次调用，finally 里恢复。"""
     import numpy as np, soundfile as sf, torch
 
     seg = SEG_SIZE if seg is None else seg
@@ -492,11 +534,24 @@ def transcribe_piano(wav_path: pathlib.Path, seg: int = None, hop: int = None):
         audio = soxr.resample(audio, sr, 44100)
     dur = audio.shape[0] / 44100.0
 
+    _orig_tf = None
+    if cancel is not None:
+        _orig_tf = model.transcribeFrames
+        def _tf_cancel_aware(*a, **kw):
+            if cancel():
+                raise JobCancelled()
+            return _orig_tf(*a, **kw)
+        model.transcribeFrames = _tf_cancel_aware
+
     t0 = time.time()
-    with torch.inference_mode():
-        events = model.transcribe(torch.from_numpy(audio),
-                                  stepInSecond=hop,
-                                  segmentSizeInSecond=seg)
+    try:
+        with torch.inference_mode():
+            events = model.transcribe(torch.from_numpy(audio),
+                                      stepInSecond=hop,
+                                      segmentSizeInSecond=seg)
+    finally:
+        if _orig_tf is not None:
+            model.transcribeFrames = _orig_tf
     cost = time.time() - t0
 
     raw = []
@@ -557,12 +612,16 @@ def merge_runs(base, extra, tol=0.05):
 # ============================================================
 # 引擎二：basic-pitch（通用兜底）
 # ============================================================
-def transcribe_basic(wav_path: pathlib.Path):
+def transcribe_basic(wav_path: pathlib.Path, cancel=None):
     from basic_pitch.inference import predict
 
+    if cancel is not None and cancel():
+        raise JobCancelled()
     t0 = time.time()
     _, midi_data, _ = predict(str(wav_path))
     cost = time.time() - t0
+    if cancel is not None and cancel():
+        raise JobCancelled()
 
     raw = []
     for inst in midi_data.instruments:
@@ -746,7 +805,7 @@ def build_abc(notes, title='未命名', key_name='C', key_sig=None, bpm=100,
     现在按音高分两只手（边界区跟着上一个音走，避免同一只手来回跳），
     各自单声部化、各自补齐休止，两轨小节数与小节内格数完全一致。
 
-    hand（v0.24.1）：both = 大谱表；right / left = 分谱，只出一条声部
+    hand（v0.24.2）：both = 大谱表；right / left = 分谱，只出一条声部
     （右手高音谱号 / 左手低音谱号），力度、踏板、和弦、速度记号照常标。
     左右手判据用 hands.split_hands，和 MusicXML、简谱同一份。
 
@@ -1317,7 +1376,7 @@ def build_musicxml(notes, bpm, path_stem: pathlib.Path, pedals=None, two_staff=T
     旧链路（legacy=True）留着做对照：它会把同一声部里同时发声的音写成串行，
     小节时值虚长、整曲时间轴比真实演奏长 36%，跟播定位跟着系统性偏快。
 
-    hand（v0.24.1）：both / right / left —— 分谱只出单手单谱表（右手高音谱号 /
+    hand（v0.24.2）：both / right / left —— 分谱只出单手单谱表（右手高音谱号 /
     左手低音谱号），Verovio 专业谱面与 MusicXML 导出跟着一起变。
     """
     if not legacy:
@@ -1364,7 +1423,7 @@ def build_musicxml(notes, bpm, path_stem: pathlib.Path, pedals=None, two_staff=T
 
 
 def hand_of(midi, prev=None):
-    """分左右手（v0.24.1 起实现在 hands.py，全站唯一一份）。"""
+    """分左右手（v0.24.2 起实现在 hands.py，全站唯一一份）。"""
     return HM.hand_of(midi, prev)
 
 
@@ -1961,12 +2020,15 @@ def detect_meter(raw, bpm):
 
 
 def transcribe(wav_path: pathlib.Path, title='未命名', engine='auto', separate=False, mode='fast',
-               progress=None):
+               progress=None, cancel=None):
     """返回 dict：abc / notes / bpm / keyName / keySig / totalUnits / musicxml / engine
 
     mode='refine' 时跑两遍 Transkun（16/12 与 16/8）再合并，时间翻倍，精度略高。
+    cancel（v0.24.2）：可选回调，为真就抛 JobCancelled（阶段之间 + Transkun 每段推理前）。
     """
     t_all = time.time()
+    if cancel is not None and cancel():
+        raise JobCancelled()
 
     _tm = [time.time()]
 
@@ -1977,6 +2039,8 @@ def transcribe(wav_path: pathlib.Path, title='未命名', engine='auto', separat
         _tm.append(now)
 
     def _pg(stage, label, **extra):
+        if cancel is not None and cancel():
+            raise JobCancelled()
         if progress:
             try:
                 progress(stage, label, extra or None)
@@ -2024,17 +2088,21 @@ def transcribe(wav_path: pathlib.Path, title='未命名', engine='auto', separat
     if engine in ('auto', 'piano'):
         _pg("transcribe", "Transkun 正在识别音符…")
         try:
-            raw, dur, cost, pedals = transcribe_piano(src)
+            raw, dur, cost, pedals = transcribe_piano(src, cancel=cancel)
             if str(mode).lower() == 'refine':
                 try:
                     _pg("transcribe", "精修：第二遍识别（重叠更大，更慢）…")
-                    raw2, _, cost2, _ = transcribe_piano(src, seg=SEG_SIZE, hop=8)
+                    raw2, _, cost2, _ = transcribe_piano(src, seg=SEG_SIZE, hop=8, cancel=cancel)
                     raw, n_add = merge_runs(raw, raw2)
                     cost += cost2
                     LOG.info("精修合并：补回 %d 个音，合计 %d 个，耗时 %.0fs", n_add, len(raw), cost)
+                except JobCancelled:
+                    raise
                 except Exception:
                     traceback.print_exc()
                     LOG.warning("精修第二遍失败，用单遍结果")
+        except JobCancelled:
+            raise                                   # 用户取消：别被下面「退回 basic-pitch」吞掉
         except Exception:
             traceback.print_exc()
             raw = []
@@ -2042,14 +2110,16 @@ def transcribe(wav_path: pathlib.Path, title='未命名', engine='auto', separat
         # 稀疏到不像钢琴（或引擎不可用）时退回 basic-pitch
         if engine == 'auto' and (not raw or (dur > 6 and len(raw) / max(dur, 1) < 0.25)):
             try:
-                raw_b, dur_b, cost_b, _ = transcribe_basic(wav_path)
+                raw_b, dur_b, cost_b, _ = transcribe_basic(wav_path, cancel=cancel)
                 if len(raw_b) > len(raw):
                     raw, dur, cost, used, pedals = raw_b, dur_b, cost_b, 'basic', []
+            except JobCancelled:
+                raise
             except Exception:
                 traceback.print_exc()
 
     elif engine == 'basic':
-        raw, dur, cost, pedals = transcribe_basic(wav_path)
+        raw, dur, cost, pedals = transcribe_basic(wav_path, cancel=cancel)
         used = 'basic'
 
     _pg("transcribe", "识别结束", notes=len(raw), audioSec=round(dur, 1))
@@ -2284,7 +2354,7 @@ def download_audio(url: str, outdir: pathlib.Path) -> pathlib.Path:
 def health():
     import importlib.util as _iu
     return {
-        "ok": True, "name": "pickscore", "version": "0.24.1",
+        "ok": True, "name": "pickscore", "version": "0.24.2",
         "engines": ["auto", "piano", "basic"],
         "modes": ["fast", "refine"],
         "separators": {
@@ -2354,7 +2424,7 @@ def api_score_del(sid: str):
 def _hand_mode(hand, left_hand=True) -> str:
     """左右手分谱开关归一化：both（合谱）/ right（右手分谱）/ left（左手分谱）。
 
-    v0.24.1 起前端传 hand；v0.24.1 的老前端只传 leftHand（布尔），按它换算：
+    v0.24.2 起前端传 hand；v0.24.2 的老前端只传 leftHand（布尔），按它换算：
     leftHand=False → right。两者都没给 → both。
     """
     h = str(hand or "").strip().lower()
@@ -2373,8 +2443,8 @@ class PrintIn(BaseModel):
     gridSubdiv: int = 4
     chords: list = []          # 和弦符号（{start,label}），打印版也要带着
     tempoMarks: dict = {}      # 速度记号 {bar: "rit"|"accel"}，打印版也要带着
-    leftHand: bool = True      # 旧字段（v0.24.1）：False = 只出右手，等价 hand="right"
-    hand: str = ""             # both / right / left（v0.24.1 左右手分谱）
+    leftHand: bool = True      # 旧字段（v0.24.2）：False = 只出右手，等价 hand="right"
+    hand: str = ""             # both / right / left（v0.24.2 左右手分谱）
 
 
 @app.post("/api/jianpu-print")
@@ -2442,8 +2512,8 @@ class RebuildIn(BaseModel):
     scoreId: str = ""          # 来自曲谱库的话带上 id，改完顺手把库里那份也更新
     autoSave: bool = False     # 只有「用户刚传了一份 MIDI」才允许自动建档；
                                # 改谱重排、批处理、打印预览都不许往库里塞东西
-    leftHand: bool = True      # 旧字段（v0.24.1）：False = 只出右手，等价 hand="right"
-    hand: str = ""             # both / right / left（v0.24.1 左右手分谱；空 = 看 leftHand）
+    leftHand: bool = True      # 旧字段（v0.24.2）：False = 只出右手，等价 hand="right"
+    hand: str = ""             # both / right / left（v0.24.2 左右手分谱；空 = 看 leftHand）
 
 
 @app.post("/api/rebuild")
@@ -2639,6 +2709,8 @@ async def api_transcribe(file: UploadFile = File(...), engine: str = "auto",
     work = pathlib.Path(tempfile.mkdtemp(dir=TMP))
 
     def _p(stage, label, extra=None):
+        if pg_cancelled(job):
+            raise JobCancelled()
         pg_set(job, stage, label, extra)
 
     try:
@@ -2653,6 +2725,8 @@ async def api_transcribe(file: UploadFile = File(...), engine: str = "auto",
                     chunk = await file.read(1 << 20)
                     if not chunk:
                         break
+                    if pg_cancelled(job):
+                        raise JobCancelled()
                     got += len(chunk)
                     if got > cap:
                         raise HTTPException(status_code=413,
@@ -2684,7 +2758,7 @@ async def api_transcribe(file: UploadFile = File(...), engine: str = "auto",
             wav = await run_in_threadpool(to_wav, src, work / "in.wav")
             result = await run_in_threadpool(
                 lambda: transcribe(wav, title=title, engine=engine, separate=separate,
-                                   mode=mode, progress=_p))
+                                   mode=mode, progress=_p, cancel=lambda: pg_cancelled(job)))
             result["ok"] = True
             try:
                 result["scoreId"] = score_save(result, title=title, audio_sha1=_sha1)
@@ -2692,6 +2766,9 @@ async def api_transcribe(file: UploadFile = File(...), engine: str = "auto",
                 traceback.print_exc()
             cache_put(key, result)
             return JSONResponse(result)
+    except JobCancelled:
+        LOG.info("转谱任务被用户取消 job=%s", job)
+        raise HTTPException(status_code=499, detail="已取消")
     except HTTPException:
         raise
     except Exception as e:
@@ -2715,6 +2792,8 @@ async def api_from_url(body: UrlIn, job: str = ""):
     work = pathlib.Path(tempfile.mkdtemp(dir=TMP))
 
     def _p(stage, label, extra=None):
+        if pg_cancelled(job):
+            raise JobCancelled()
         pg_set(job, stage, label, extra)
 
     try:
@@ -2746,7 +2825,8 @@ async def api_from_url(body: UrlIn, job: str = ""):
 
             result = await run_in_threadpool(
                 lambda: transcribe(wav, title="来自链接", engine=body.engine or "auto",
-                                   separate=body.separate, mode=body.mode, progress=_p))
+                                   separate=body.separate, mode=body.mode, progress=_p,
+                                   cancel=lambda: pg_cancelled(job)))
             result["ok"] = True
             try:
                 result["scoreId"] = score_save(result, title="来自链接", audio_sha1=_sha1)
@@ -2754,6 +2834,9 @@ async def api_from_url(body: UrlIn, job: str = ""):
                 traceback.print_exc()
             cache_put(key, result)
             return JSONResponse(result)
+    except JobCancelled:
+        LOG.info("链接转谱任务被用户取消 job=%s", job)
+        raise HTTPException(status_code=499, detail="已取消")
     except HTTPException:
         raise
     except Exception as e:
@@ -2766,7 +2849,7 @@ async def api_from_url(body: UrlIn, job: str = ""):
 
 
 # ============================================================
-# 本地音色样本（v0.24.1）：试听的「真实音色」不再依赖外网
+# 本地音色样本（v0.24.2）：试听的「真实音色」不再依赖外网
 #   外网音源站（tonejs.github.io / cdn.jsdelivr.net/gh / raw.githubusercontent）
 #   在部分网络不可达（实测用户本机：DNS 失败或超时）。以前前端取 29 个锚点样本
 #   要卡「正在取真实音色 4/29」两分钟以上才退回合成音。
