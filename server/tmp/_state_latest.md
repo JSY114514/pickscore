@@ -1,7 +1,7 @@
-# 拾谱 PICKSCORE · 上下文检查点（v0.26.2 当前）
+# 拾谱 PICKSCORE · 上下文检查点（v0.27.0 当前）
 
 > 用途：上下文被压缩 / 换会话时，先读这一份就能接着干。
-> 更新时间：2026-12-19（v0.26.2「全量体检 + 和弦符号避让 + 过期测试对齐」代码 / 文档 / PDF / 实测 / 推送已同步）
+> 更新时间：2026-12-19（v0.27.0「移调 + 简谱每行小节数 + 简谱长图 PNG」代码 / 文档 / PDF / 实测 / 推送已同步）
 
 ## 最新 · 2026-12-19 · v0.26.2 全量体检（`server/jianpu.py` + 测试）
 
@@ -10,6 +10,16 @@
 - **修复 2 — 过期测试**：`_test_midi_vel_jianpu.py` 改为现行规格（简谱 SVG 无 `>(pp|mp|mf|f|p)<`；notes vel 40/110 保留；MusicXML 有 `<dynamics>` p·ff），通过。
 - **全量体检（全绿）**：Python `_test_hand_collide`(五项 0) `_batch_collide`(0) `_batch_hand_modes`(66/66) `_test_print_pages` `_test_hand_mode` `_test_edit_consistency` `_test_scores` `_test_autosave` `_test_noise_gate`(0/10) `_v24_cancel_api`(15/15) `_test_jp_overlap`(13/13) `_test_left_api` `_test_jp_left` `_test_ornaments` `_test_tuplets` `_test_jianpu_tempo`(12/12) `_test_midi_vel_jianpu` `_test_rebuild_tempo` `_test_rebuild12` `_test_user_midi_render` `_test_tmp_cleanup` `_test_tempo`；Node `_test_events` 25/25 `_test_hand_ui` 19/19 `_test_playback` 32/32 `_test_legato` 15/15 `_test_tuplets2` 11/11 及其余全过；真页面 `_v22_live` 35/35 `_v24_cancel_test` 33/33 `_v24_live_regress` 16/16 `_v24_export_test` 16/16 `_v26_edit_test` 40/40；`_audit.py` 无 ✗；`/api/scores` 4 条 `jianpuSvg` 全部新版几何 0；`uv.err` 无异常。
 - **版本 / 文档**：`_bump.py 0.26.2`（main.py ×19、index.html ×4）；研发日志/技术说明书（头部、§0 后端 6,250、§3.8.1 新增、§10.1 标题+行）/PDF/README/server README/本文件；后端重启健康 `0.26.2 pianoWarm=ready busy=False`；推送 `_push_v262.py`。
+
+## 最新 · 2026-12-19 · v0.27.0 移调 + 简谱每行小节数 + 简谱长图 PNG（对标 GitHub dolce / Lingfeng 后首批）
+
+- **用户要求**：「继续开发功能，在 GitHub 上找找」。GitHub 调研 `lodebar2026/dolce`、`li-Ko-Ko/Lingfeng` 后挑三项实现（详见 `研发日志.md` v0.27.0）。
+- **全曲移调**：`web/app.js` `MAJOR_KEY_BY_PC` / `MINOR_KEY_BY_PC`（与 `main.py` `MAJOR_KEYS`/`MINOR_KEYS` 一致）、`keyNameToPc`、`transposeChordLabel`（根音+性质+斜杠低音；降号调拼 ♭、升号调拼 ♯）、`updateTrShow`、`transposeScore(semis)`（midi 21–108 夹边；清 `editSel/editCur/editHist/editRedo` 并关面板；在播先 `stopAudio()`；走 `rebuildScore`）；`index.html` 移调组 `#trDown/#trShow/#trUp`。
+- **简谱每行小节数**：`server/jianpu.py` `render_jianpu(..., bars_per_line=0)`，自动 `_pack_lines` 后按 `_bpl` 切行，超 `avail` 自动 `_j-=1` 不退版心；`main.py` `RebuildIn/PrintIn.barsPerLine`、rebuild 写库与回传 `barsPerLine`；前端 `state.barsPerLine` + `#jpBarsSel`（自动/4/6/8）+ `ps_jpBars` + `switchJpBars`，`applyBackendResult` 补重排条件加 `_dbars`。
+- **简谱长图 PNG**：`#btnJpPng` → `exportJpPng()`：`#jpView svg`（兜底 `state.jianpuSvg`）→ XMLSerializer → Image → 2× canvas → `toBlob('image/png')` → `${title}_简谱长图.png`。
+- **顺手修的老 bug**：老库条目 `result.keyFifths=None`（ba20ba G / c66f66 Eb）会让前端当成 0 个升降号；`applyBackendResult` 非数字时按 `keyName` 反查表兜底。
+- **验证**：新增 `_test_v27_api.py` 7/7、`_v27_test.js` 23/23；`_test_jp_overlap.py` 13/13；回归 `_v26_edit_test` 40/40（版本断言改为通用 `/0\.\d+\.\d+/`）、`_v24_live_regress` 16/16、`_v24_export_test` 16/16、`_v24_cancel_test` 33/33、`_v22_live` 35/35；Python `_test_hand_mode` / `_test_left_api` / `_test_scores` / `_test_edit_consistency` FAIL 0、`_test_print_pages` / `_test_midi_vel_jianpu` / `_audit` 通过。
+- **版本 / 文档**：`_bump.py 0.27.0`（main.py ×19、index.html ×4，main.py 内共 22 处 0.27.0）；研发日志/技术说明书（头部、§0 后端 6,270 / 前端 5,505、§3.8.1、§10.1 标题+行）/PDF/README/server README/本文件；后端重启健康 0.27.0；推送 `_push_v270.py`。
 
 ---
 
