@@ -364,7 +364,7 @@ def _note_xml(step, alter, octave, ticks, staff, tie_stop=False, tie_start=False
 def build_score_xml(notes, time_sig=(4, 4), fifths=0, bpm=148, pedals=None,
                     grid_times=None, title='', flat=False, hands=None,
                     dyn=True, pedal_marks=True, chords=None, sub=4, tempo_marks=None,
-                    hand=None):
+                    hand=None, hand_span=0):
     """音符数组 → 一份时间轴严格的钢琴大谱表 MusicXML（字符串）。
 
     sub 是「一拍分几格」：4 = 十六分格（默认），8 = 三十二分格。
@@ -394,7 +394,7 @@ def build_score_xml(notes, time_sig=(4, 4), fifths=0, bpm=148, pedals=None,
     bar_ticks = bpb * U
 
     if hands is None:
-        hands = HM.split_hands(notes)
+        hands = HM.split_hands(notes, hand_span=hand_span)
 
     ev = _group_events(notes, hands, sub=sub)
     end_unit = 0.0
