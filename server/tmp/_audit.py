@@ -150,7 +150,8 @@ js = io.open(os.path.join(WEB, "app.js"), encoding="utf-8").read()
 fe = sorted(set(re.findall(r"['\"`](/api/[a-zA-Z0-9\-_/]+)", js)))
 P(f"  前端调用 {len(fe)} 个：")
 for p in fe:
-    hit = any(p == rp or p.startswith(rp) for _, rp in routes)
+    # 路由模板里的 {占位} 去掉再比：前端拼接路径（'/api/sample/' + timbre + '/' + a）只截到 '/api/sample/'（v0.23.0）
+    hit = any(p == rp or p.startswith(rp) or p.startswith(re.sub(r"\{[^}]+\}/?", "", rp)) for _, rp in routes)
     P(f"    {p}  {'✓' if hit else '✗ 后端无此路由'}")
 
 # ---- 磁盘与缓存 ----
