@@ -32,8 +32,41 @@ var state = {
   // 五线谱、简谱、专业谱面（Verovio）、打印一起切成单手单谱。
   // 左手低音区在简谱里会堆成「点墙」，所以右手分谱 / 左手分谱各出一张。
   handMode: 'both',
+  barsPerLine: 0,    // v0.27.0 简谱每行固定小节数（0 = 自动按版心平衡）
   view: 'staff'
 };
+
+// 简谱分行上次的选择（v0.27.0）：2–12 才生效，其余按自动。
+try {
+  var _bp0 = parseInt(localStorage.getItem('ps_jpBars') || '0', 10);
+  if (_bp0 >= 2 && _bp0 <= 12) state.barsPerLine = _bp0;
+} catch (e) {}
+
+// 只改状态与下拉框，不动谱面。
+function setJpBars(v, persist){
+  v = parseInt(v, 10) || 0;
+  if (v < 2 || v > 12) v = 0;
+  state.barsPerLine = v;
+  var sel = document.getElementById('jpBarsSel');
+  if (sel && parseInt(sel.value, 10) !== v) sel.value = String(v);
+  if (persist !== false){
+    try { localStorage.setItem('ps_jpBars', String(v)) } catch (e) {}
+  }
+}
+
+// 用户改「简谱行」：记住选择，让后端按新分行重排（打印 / 试听 / 导出都走 state，跟着变）。
+function switchJpBars(v){
+  v = parseInt(v, 10) || 0;
+  if (v < 2 || v > 12) v = 0;
+  if (v === (state.barsPerLine || 0)) return;
+  setJpBars(v, true);
+  if (BACKEND_OK === false){
+    toastEdit && toastEdit('简谱分行要本地后端在跑（server\\启动.bat）');
+    return;
+  }
+  if (!state.notes || !state.notes.length) return;
+  rebuildScore(v ? ('简谱改为每行 ' + v + ' 小节…') : '简谱改回自动分行…');
+}
 
 // 拍 → 格的换算一律走这里：所有「一格多少」的地方都不许再写死 4，
 // 否则后端一加密到 1/32，跟播、试听、导出会整体错位一倍。
@@ -74,6 +107,96 @@ function switchHandMode(mode){
   setHandMode(mode, true);
   if (!state.notes || !state.notes.length) return;   // 还没谱：记住选择，等谱出来再生效
   rebuildScore(mode === 'both' ? '正在排双手合谱…' : '正在排' + HAND_LABEL[mode] + '…');
+}
+
+/* ---------- 移调（v0.27.0）：整首升 / 降半音 ----------
+   听到的歌原调太高 / 太低，一键平移：音符 midi 全部 ±n，1=X 调号跟着换，
+   和弦符号同步转调；简谱数字（首调）保持不变，五线谱 / 试听 / MIDI / MusicXML 全是新调。
+   调名与五度数表和后端 main.py 的 MAJOR_KEYS / MINOR_KEYS 保持完全一致。 */
+var MAJOR_KEY_BY_PC = {0:['C',0], 7:['G',1], 2:['D',2], 9:['A',3], 4:['E',4], 11:['B',5], 6:['F#',6],
+                       5:['F',-1], 10:['Bb',-2], 3:['Eb',-3], 8:['Ab',-4], 1:['Db',-5]};
+var MINOR_KEY_BY_PC = {9:['Am',0], 4:['Em',1], 11:['Bm',2], 6:['F#m',3], 1:['C#m',4], 8:['G#m',5],
+                       2:['Dm',-1], 7:['Gm',-2], 0:['Cm',-3], 5:['Fm',-4], 10:['Bbm',-5], 3:['Ebm',-6]};
+var TR_NOTE_PC = {C:0, D:2, E:4, F:5, G:7, A:9, B:11};
+var TR_FLAT_ROOT = ['C','Db','D','Eb','E','F','Gb','G','Ab','A','Bb','B'];
+var TR_SHARP_ROOT = ['C','C#','D','D#','E','F','F#','G','G#','A','A#','B'];
+
+function keyNameToPc(k){
+  var s = String(k || 'C').trim();
+  var minor = false;
+  if (/min$/.test(s)){ minor = true; s = s.slice(0, -3) }
+  else if (/m$/.test(s)){ minor = true; s = s.slice(0, -1) }
+  var m = /^([A-G])([#b]?)/.exec(s);
+  if (!m) return { pc: 0, minor: minor };
+  var pc = TR_NOTE_PC[m[1]] + (m[2] === '#' ? 1 : m[2] === 'b' ? -1 : 0);
+  return { pc: ((pc % 12) + 12) % 12, minor: minor };
+}
+
+// 和弦名转调：根音 + 后缀 + 斜杠低音。如 Dm7b5 / Abmaj7 / C7/E
+function _trChordPart(part, semis, flat){
+  var m = /^([A-G])([#b♯♭]?)(.*)$/.exec(String(part || '').trim());
+  if (!m) return part;
+  var acc = m[2] === '#' || m[2] === '♯' ? 1 : (m[2] === 'b' || m[2] === '♭' ? -1 : 0);
+  var pc = ((TR_NOTE_PC[m[1]] + acc + semis) % 12 + 12) % 12;
+  return (flat ? TR_FLAT_ROOT : TR_SHARP_ROOT)[pc] + m[3];
+}
+function transposeChordLabel(lbl, semis, flat){
+  var s = String(lbl || '');
+  if (!s) return s;
+  return s.split('/').map(function(p){ return _trChordPart(p, semis, flat) }).join('/');
+}
+
+function keyLabelText(kn){
+  var s = String(kn || 'C');
+  return s.replace(/b/g, '♭').replace(/#/g, '♯');
+}
+function updateTrShow(){
+  var el = document.getElementById('trShow');
+  if (!el) return;
+  el.textContent = '1=' + keyLabelText(state.keyName || 'C');
+  el.title = '当前调 ' + keyLabelText(state.keyName || 'C') + '：点两边按钮整首升 / 降半音';
+}
+
+function transposeScore(semis){
+  semis = parseInt(semis, 10) || 0;
+  if (!semis) return;
+  if (!state.notes || !state.notes.length){
+    toastEdit && toastEdit('还没有谱，先传一段音频或 MIDI');
+    return;
+  }
+  if (BACKEND_OK === false){
+    toastEdit('移调要本地后端在跑（server\\启动.bat）');
+    return;
+  }
+  if (editBusy){ toastEdit('上一拍还在重排，稍等一下再点'); return }
+  var ki = keyNameToPc(state.keyName || 'C');
+  var npc = ((ki.pc + semis) % 12 + 12) % 12;
+  var ent = (ki.minor ? MINOR_KEY_BY_PC : MAJOR_KEY_BY_PC)[npc] || (ki.minor ? ['Cm', -3] : ['C', 0]);
+  var clamped = 0;
+  state.notes.forEach(function(n){
+    var m2 = Math.round(n.midi) + semis;
+    if (m2 < 21){ m2 = 21; clamped++ }
+    else if (m2 > 108){ m2 = 108; clamped++ }
+    n.midi = m2;
+  });
+  state.keyName = ent[0];
+  state.keyFifths = ent[1];
+  var flat = ent[1] < 0;
+  state.chords = (state.chords || []).map(function(c){
+    var o = {}; for (var k in c) o[k] = c[k];
+    o.label = transposeChordLabel(c.label, semis, flat);
+    return o;
+  });
+  updateTrShow();
+  var mk = document.getElementById('mKey');
+  if (mk) mk.textContent = keyLabelText(ent[0]) + (ki.minor ? ' 小调' : ' 大调');
+  // 所有音都换了个位置：改谱面板选中的音与撤销栈作废，免得撤销回退到旧调的音
+  editSel = null; editCur = -1; editHist.length = 0; editRedo.length = 0;
+  var d0 = document.getElementById('noteEdit'); if (d0) d0.style.display = 'none';
+  if (synth.playing || synth.pending) stopAudio();
+  rebuildScore('已移调 ' + (semis > 0 ? '♯+' : '♭') + semis + ' → 1=' + keyLabelText(ent[0]) +
+               '，重新排版…');
+  if (clamped) setTimeout(function(){ toastEdit('有 ' + clamped + ' 个音超出钢琴音域，已贴到最边上') }, 600);
 }
 
 var LETTERS = ['C','D','E','F','G','A','B'];
@@ -2158,7 +2281,8 @@ function rebuildScore(msg, silent, autoSave, done){
       tempoMarks: state.tempoMarks || {},
       scoreId: state.scoreId || '',
       autoSave: !!autoSave,
-      hand: state.handMode || 'both'
+      hand: state.handMode || 'both',
+      barsPerLine: state.barsPerLine || 0
     })
   }).then(function(r){
     if (!r.ok) throw new Error('HTTP ' + r.status);
@@ -2288,7 +2412,8 @@ function printJianpu(){
       gridSubdiv: gsub(),
       chords: (state.chords || []).map(function(c){ return { start: c.start, label: c.label }; }),
       tempoMarks: state.tempoMarks || {},
-      hand: state.handMode || 'both'
+      hand: state.handMode || 'both',
+      barsPerLine: state.barsPerLine || 0
     })
   }).then(function(r){
     if (!r.ok) throw new Error('HTTP ' + r.status);
@@ -2303,6 +2428,52 @@ function printJianpu(){
   }).then(function(){
     btn.disabled = false; btn.textContent = old;
   });
+}
+
+/* v0.27.0：简谱整张长图导出 PNG（2 倍清晰度），发群 / 发朋友圈 / 手机看谱用 */
+function exportJpPng(){
+  var host = document.getElementById('jpView');
+  var svgEl = host ? host.querySelector('svg') : null;
+  if (!svgEl && state.jianpuSvg && host){
+    host.innerHTML = state.jianpuSvg;
+    svgEl = host.querySelector('svg');
+  }
+  if (!svgEl){
+    alert('还没有简谱可以导出，先等谱面排出来。');
+    return;
+  }
+  var w = parseFloat(svgEl.getAttribute('width')) || 1120;
+  var h = parseFloat(svgEl.getAttribute('height')) || 800;
+  var xml = new XMLSerializer().serializeToString(svgEl);
+  if (xml.indexOf('xmlns=') < 0){
+    xml = xml.replace('<svg ', '<svg xmlns="http://www.w3.org/2000/svg" ');
+  }
+  var url = URL.createObjectURL(new Blob([xml], { type: 'image/svg+xml;charset=utf-8' }));
+  var img = new Image();
+  img.onload = function(){
+    try{
+      var sc = 2;
+      var cv = document.createElement('canvas');
+      cv.width = Math.max(1, Math.round(w * sc));
+      cv.height = Math.max(1, Math.round(h * sc));
+      var ctx = cv.getContext('2d');
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, cv.width, cv.height);
+      ctx.drawImage(img, 0, 0, cv.width, cv.height);
+      cv.toBlob(function(b){
+        if (b) download((state.title || '简谱') + '_简谱长图.png', b);
+        else alert('导出 PNG 失败，可以先用「打印 / 存 PDF」。');
+      }, 'image/png');
+    } catch (e){
+      alert('导出 PNG 失败：' + (e.message || e));
+    }
+    URL.revokeObjectURL(url);
+  };
+  img.onerror = function(){
+    URL.revokeObjectURL(url);
+    alert('导出 PNG 失败，可以先用「打印 / 存 PDF」。');
+  };
+  img.src = url;
 }
 
 function exportMidi(){
@@ -3593,6 +3764,7 @@ function finish(notes, opt){
                      opt.keySig.fifths >= -7 && opt.keySig.fifths <= 7)
                     ? opt.keySig.fifths : ks.fifths;
   state.duration = maxEnd;
+  updateTrShow();
 
   document.getElementById('resTitle').textContent = state.title;
   document.getElementById('mNotes').textContent = notes.length;
@@ -3666,7 +3838,14 @@ function applyBackendResult(data, title){
   }
   state.gridTimes = (data.gridTimes && data.gridTimes.length > 8) ? data.gridTimes : null;
   state.keyName = data.keyName || 'C';
-  state.keyFifths = data.keyFifths || 0;
+  // v0.27.0：老曲谱库条目没有存 keyFifths（G / Eb 这些调会被当成 0 个升降号），
+  // 缺就按调名反查五度数，调号才不会凭空消失。
+  var _kf0 = data.keyFifths;
+  if (typeof _kf0 !== 'number' || isNaN(_kf0)){
+    var _kpc = keyNameToPc(state.keyName);
+    _kf0 = ((_kpc.minor ? MINOR_KEY_BY_PC : MAJOR_KEY_BY_PC)[_kpc.pc] || [state.keyName, 0])[1];
+  }
+  state.keyFifths = _kf0;
   state.abcMap = data.abcMap || null;
   state.pedals = data.pedals || [];
   state.chords = data.chords || [];
@@ -3713,8 +3892,12 @@ function applyBackendResult(data, title){
   // 后端这份谱的左右手模式（data.hand；转录音频 / 老库条目没有这个字段 = 双手合谱）。
   // 和当前选择不一致就补一次重排：不然换了「右手分谱 / 左手分谱」每换一首歌就失效，
   // 打开曲谱库里以前存的双手谱也会跟下拉框对不上。
+  // v0.27.0：简谱每行小节数（data.barsPerLine，老条目没有 = 自动）同理。
+  updateTrShow();
   var _dhand = (data.hand === 'right' || data.hand === 'left') ? data.hand : 'both';
-  if ((_dhand !== state.handMode || _legFilled > 0) && BACKEND_OK && state.notes && state.notes.length){
+  var _dbars = parseInt(data.barsPerLine || 0, 10) || 0;
+  if ((_dhand !== state.handMode || _dbars !== (state.barsPerLine || 0) || _legFilled > 0)
+      && BACKEND_OK && state.notes && state.notes.length){
     var gHand = scoreGen;
     (function tryRebuild(n){
       if (gHand !== scoreGen) return;                 /* 又换谱了，这次别补了 */
@@ -4071,6 +4254,16 @@ function initUI(){
   applyHandVolume();
   syncPlayBtn();
 
+  var jbSel = document.getElementById('jpBarsSel');
+  if (jbSel){
+    jbSel.value = String(state.barsPerLine || 0);
+    jbSel.addEventListener('change', function(){ switchJpBars(jbSel.value) });
+  }
+  var trD = document.getElementById('trDown'), trU = document.getElementById('trUp');
+  if (trD) trD.addEventListener('click', function(){ transposeScore(-1) });
+  if (trU) trU.addEventListener('click', function(){ transposeScore(1) });
+  var bpng = document.getElementById('btnJpPng');
+  if (bpng) bpng.addEventListener('click', exportJpPng);
   // 左右手分谱（v0.21.0）：双手合谱 / 右手分谱 / 左手分谱。
   // 左手低音区在简谱里只能堆下加点（点墙），分谱后每只手各出一张单谱。
   // 选择记在本地，换歌、重开都保持。v0.22.0 起试听也跟着分谱走：谱上只有哪只手，耳朵就只听见哪只手。
@@ -4376,6 +4569,7 @@ function loadDemo(){
   state.tempos = null;
   state.gridTimes = null;
   state.timeSig = { beats: 4, unit: 4 };
+  updateTrShow();
   document.getElementById('resTitle').textContent = '小星星（示例）';
   document.getElementById('mNotes').textContent = String(state.notes.length);
   document.getElementById('mKey').textContent = 'C 大调';
