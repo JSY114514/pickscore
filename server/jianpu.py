@@ -503,6 +503,25 @@ def _esc(s):
     return str(s).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
+def _text_w(s, fs=12.5):
+    """粗略估算一段西文 / 和弦符号在 fs 字号下的渲染宽度（px）。
+    用于和弦符号层的避让：12.5px 粗体下大写 / 数字约 0.60em，小写窄字母（i l j）约 0.28em，
+    m / w 约 0.84em，空格 0.28em，♭/♯/°/7/# 等按 0.5em。宁宽勿窄。"""
+    w = 0.0
+    for ch in str(s):
+        if ch in "iljI.,:;'|!() ":
+            w += 0.28
+        elif ch in "mwMW":
+            w += 0.84
+        elif ch.isupper() or ch.isdigit():
+            w += 0.64
+        elif ch in "♭♯°#":
+            w += 0.55
+        else:
+            w += 0.54
+    return w * fs
+
+
 def _up_extent(it):
     """一个 item 在基线之上占多高（像素，正值向上）。
     高八度点长在「最上面那个音」的头上；v0.26.1 起行距自适应，
@@ -889,6 +908,7 @@ def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
                 rows.append((mL, yl, "top" if not has_r else "bot", "l"))
             lane_ch = sys_top - 7                      # 和弦符号基线（贴系统顶）
             lane_tm = sys_top - (23 if chords else 7)  # 段落字母 / 速度记号再上一层
+            chord_right = -1e9                         # 本行已画和弦符号的最右端（避让用）
             for ms, yy, side, rk in rows:
                 carry = {}
                 dyn_state = dyn_carry[rk]
@@ -949,6 +969,8 @@ def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
                     dyn_state = ""
 
                     # 和弦符号：按格定位，画在系统上方一层（v0.15 新增；v0.25.0 改到系统顶）
+                    # v0.26.1：密集和弦（如 Abmaj7 → Dm7b5 只隔半拍）按估算字宽依次右推，
+                    # 不再叠成「Abmaj7Dm7b5」；推过了页边就顶到右版心内。
                     if chords and side == "top":
                         for c in chords:
                             try:
@@ -958,10 +980,17 @@ def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
                             cb = int(cs // upb)
                             if cb != mi or not (c.get("label") or ""):
                                 continue
+                            label = str(c["label"])
+                            cw = _text_w(label, 12.5)
                             cx = bar_x + (cs - cb * upb) / float(upb) * bar_w + 2.0
+                            if cx < chord_right + 7.0:
+                                cx = chord_right + 7.0
+                            if cx + cw > width - mr:
+                                cx = max(cx, width - mr - cw)   # 只许右推，不回退去压前一个
+                            chord_right = cx + cw
                             buf.append(f'<text x="{cx:.1f}" y="{lane_ch:.1f}" font-size="12.5" '
                                        f'font-weight="600" fill="{ink}" fill-opacity=".82">'
-                                       f'{_esc(c["label"])}</text>')
+                                       f'{_esc(label)}</text>')
 
                     if is_sec:
                         buf.append(f'<text x="{bar_x:.1f}" y="{lane_tm:.1f}" font-size="12.5" '
