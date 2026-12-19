@@ -162,6 +162,18 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   await ev("doEdit('undo'); 'ok'");
   chk('撤销多选删除：回到原音符数', await waitFor("editBusy === false && state.notes.length === " + N0, 8000));
 
+  // 3.5 含三连音小节：插音顺延 tb、连音组内插在整组之后、复制粘贴换新组号
+  await ev("resetDemoForTrip = function(){ loadDemo(); state.notes = [{start:0,dur:4,midi:60,vel:80},{start:4,dur:2,midi:64,vel:80,trip:1,tpos:0,tb:4},{start:6,dur:2,midi:64,vel:80,trip:1,tpos:1,tb:4},{start:8,dur:2,midi:64,vel:80,trip:1,tpos:2,tb:4},{start:10,dur:4,midi:67,vel:80}]; state.scoreId=''; editSel={idxs:[0],v:1,bar:0}; editCur=0; editHist.length=0; editRedo.length=0; editClip=null; }; resetDemoForTrip(); 'ok'");
+  s = await ev("(function(){ var old=window.rebuildSoon; window.rebuildSoon=function(){}; try { insertNoteAfter(); } finally { window.rebuildSoon=old; } var tr=state.notes.filter(function(n){return n.trip===1}).sort(function(a,b){return a.start-b.start}); return {len:state.notes.length, newNotes:state.notes.filter(function(n){return n.start===4 && n.midi===60}), tr:tr.map(function(n){return {s:n.start,tb:n.tb}}), last:state.notes.filter(function(n){return n.midi===67})[0].start}; })()");
+  chk('插音在含三连音的小节：三连音 start/tb 一起顺延到 8，后音到 14，新音在 4', s.len === 6 && s.newNotes.length === 1 && JSON.stringify(s.tr) === JSON.stringify([{s:8,tb:8},{s:10,tb:8},{s:12,tb:8}]) && s.last === 14, s);
+  await ev("resetDemoForTrip(); editSel={idxs:[1],v:1,bar:0}; editCur=1; 'ok'");
+  s = await ev("(function(){ var old=window.rebuildSoon; window.rebuildSoon=function(){}; try { insertNoteAfter(); } finally { window.rebuildSoon=old; } var tr=state.notes.filter(function(n){return n.trip===1}).sort(function(a,b){return a.start-b.start}); return {tr:tr.map(function(n){return n.start}), newAfter:state.notes.filter(function(n){return n.start===10 && n.midi===64}).length, last:state.notes.filter(function(n){return n.midi===67})[0].start}; })()");
+  chk('在三连音中间点插音：不劈开连音组，新音插在整组之后（10），后音顺延到 12', JSON.stringify(s.tr) === JSON.stringify([4,6,8]) && s.newAfter === 1 && s.last === 12, s);
+  await ev("resetDemoForTrip(); 'ok'");
+  s = await ev("(function(){ var old=window.rebuildSoon; window.rebuildSoon=function(){}; try { copyBar(); editSel={idxs:[4],v:1,bar:1}; editCur=4; pasteBar(1); } finally { window.rebuildSoon=old; } var tr=state.notes.filter(function(n){return n.trip}).sort(function(a,b){return a.start-b.start}); var other=tr.filter(function(n){return n.start>=16}); return {tr:tr.map(function(n){return {s:n.start,trip:n.trip,tb:n.tb}}), otherLen:other.length, otherOk:other.every(function(n){return n.trip!==1 && n.tb>=16})}; })()");
+  chk('复制含三连音小节到下一小节：组号重分配、tb 平移到 20，原组不动', s.otherLen === 3 && s.otherOk && s.tr.filter(function(n){return n.trip===1}).length === 3 && s.tr.filter(function(n){return n.trip===1}).every(function(n){return n.tb===4}), s);
+  await resetDemo();
+
   // ================= 4. 练习向试听：A–B 循环 =================
   chk('abLoopRange 基本：第 2–3 小节', await ev("(function(){ var tm={barLen:16,tOf:function(u){return u/2}}; var r=abLoopRange(tm,8,2,3); return !!r && r.a===2 && r.b===3 && r.la===8 && r.lb===24; })()"));
   chk('abLoopRange 边界：缺省/倒置 → null，超总小节夹到末尾', await ev("(function(){ var tm={barLen:16,tOf:function(u){return u/2}}; return abLoopRange(tm,8,0,3)===null && abLoopRange(tm,8,3,2)===null && (function(){ var r=abLoopRange(tm,8,9,12); return !!r && r.a===8 && r.b===8 && r.la===56 && r.lb===64; })(); })()"));
@@ -184,6 +196,12 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   const looped = await waitFor("synth.loopPass >= 1", 6000);
   chk('到 B 小节末尾自动回到 A 重播（loopPass ≥ 1）', looped, await ev("synth.loopPass"));
   chk('循环重起后继续播放（不是停掉）', await waitFor("synth.playing === true || synth.pending === true", 1500));
+  // 循环间隙内按停止：不能 130ms 后又自己重起
+  const bp = await ev("synth.loopPass");
+  const caughtGap = await ev("new Promise(function(res){ var iv=setInterval(function(){ if(synth.loopPass > " + bp + "){ clearInterval(iv); stopAudio(); res(true); } }, 10); setTimeout(function(){ clearInterval(iv); res(false); }, 4000); })");
+  await sleep(350);
+  const stillStopped = await ev("synth.playing !== true && synth.pending !== true");
+  chk('A–B 循环间隙内按停止后不会自动重起', caughtGap && stillStopped, { caughtGap: caughtGap, playing: await ev("synth.playing"), pending: await ev("synth.pending") });
   await ev("stopAudio(); state.bpm = 100; REAL_ON = true; synth.speed = 1; document.getElementById('loopA').value=''; document.getElementById('loopB').value=''; document.getElementById('loopChk').checked=false; synth.loop=false; 'ok'");
 
   chk('全程无页面异常', exceptions.length === 0, exceptions.slice(0, 3));
