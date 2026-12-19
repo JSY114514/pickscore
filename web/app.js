@@ -114,12 +114,14 @@ function switchHandMode(mode){
    12 = 7 度手、16 = 9 度手、18 = 10 度手。前后端用同一个值 split_hands/splitHands。 */
 function normHandSpan(v){
   v = parseInt(v, 10) || 0;
-  if (v < 8 || v > 24) v = 14;
+  if (v <= 0) return 14;
+  if (v < 8) return 8;
+  if (v > 24) return 24;
   return v;
 }
 try {
   var _hs0 = parseInt(localStorage.getItem('ps_handSpan') || '0', 10);
-  if (_hs0 >= 8 && _hs0 <= 24) state.handSpan = _hs0;
+  if (_hs0 > 0) state.handSpan = normHandSpan(_hs0);
 } catch (e) {}
 
 function setHandSpan(v, persist){
@@ -2444,8 +2446,23 @@ function insertNoteAfter(){
   var n = state.notes[i];
   var gap = Math.max(1, n.dur);
   var at = n.start + gap;
+  /* 若当前音在连音组里，插在整组之后，别把三/五/七连音从中间劈开 */
+  if (n.trip || n.tupl){
+    var grpEnd = at;
+    state.notes.forEach(function(x){
+      var same = n.trip ? (x.trip && String(x.trip) === String(n.trip))
+                        : (x.tupl && x.tupl === n.tupl && x.tb === n.tb);
+      if (same && x.start + x.dur > grpEnd) grpEnd = x.start + x.dur;
+    });
+    at = grpEnd;
+  }
   snapshot();
-  state.notes.forEach(function(x){ if (x.start >= at) x.start += gap });
+  state.notes.forEach(function(x){
+    if (x.start >= at){
+      x.start += gap;
+      if (x.tb != null) x.tb += gap;      /* 三/五/七连音的绝对拍起点跟着顺延 */
+    }
+  });
   var nn = cloneNote(n);
   nn.start = at; nn.dur = gap;
   delete nn.trip; delete nn.tpos; delete nn.tb; delete nn.tupl; delete nn.orn; delete nn.gr;
@@ -2464,8 +2481,22 @@ function insertRestAfter(){
   var n = state.notes[i];
   var gap = Math.max(1, n.dur);
   var at = n.start + gap;
+  if (n.trip || n.tupl){
+    var grpEnd = at;
+    state.notes.forEach(function(x){
+      var same = n.trip ? (x.trip && String(x.trip) === String(n.trip))
+                        : (x.tupl && x.tupl === n.tupl && x.tb === n.tb);
+      if (same && x.start + x.dur > grpEnd) grpEnd = x.start + x.dur;
+    });
+    at = grpEnd;
+  }
   snapshot();
-  state.notes.forEach(function(x){ if (x.start >= at) x.start += gap });
+  state.notes.forEach(function(x){
+    if (x.start >= at){
+      x.start += gap;
+      if (x.tb != null) x.tb += gap;
+    }
+  });
   refreshEditor();
   rebuildSoon('已在第 ' + (Math.floor(at / barLenUnits()) + 1) + ' 小节插入 ' + durLabel(gap) + '休止（后面的音顺延）', refreshEditor);
 }
@@ -3656,11 +3687,13 @@ function onABChanged(){
   if (synth.playing || synth.pending){
     if (ab && synth.loop){
       stopAudio();
-      setTimeout(function(){ playNoteSequence({ fromBar: ab.a - 1 }) }, 120);
+      var tok = synth.loadToken;
+      setTimeout(function(){ if (synth.loadToken === tok) playNoteSequence({ fromBar: ab.a - 1 }) }, 120);
     } else if (!ab && state.notes && state.notes.length){
       var b0 = Math.max(0, follow.bar || 0);
       stopAudio();
-      setTimeout(function(){ playNoteSequence({ fromBar: b0 }) }, 120);
+      var tok2 = synth.loadToken;
+      setTimeout(function(){ if (synth.loadToken === tok2) playNoteSequence({ fromBar: b0 }) }, 120);
     }
   }
 }
@@ -3944,7 +3977,8 @@ function playNoteSequence(opt){
       if (synth.timer){ clearInterval(synth.timer); synth.timer = null }
       synth.loopPass = (synth.loopPass || 0) + 1;
       stopAudio();
-      setTimeout(function(){ if (synth.loop) playNoteSequence({ fromBar: ab.a - 1 }) }, 130);
+      var ltok = synth.loadToken;
+      setTimeout(function(){ if (synth.loop && synth.loadToken === ltok) playNoteSequence({ fromBar: ab.a - 1 }) }, 130);
       return;
     }
     var horizon = ctx.currentTime + 0.9 - t0;
@@ -3963,7 +3997,12 @@ function playNoteSequence(opt){
     }
     if (!(ab && synth.loop) && idx >= evs.length && ctx.currentTime > t0 + endAt + 0.6){
       if (synth.timer){ clearInterval(synth.timer); synth.timer = null }
-      if (synth.loop){ stopAudio(); setTimeout(playNoteSequence, 160); return }
+      if (synth.loop){
+        stopAudio();
+        var ltok2 = synth.loadToken;
+        setTimeout(function(){ if (synth.loop && synth.loadToken === ltok2) playNoteSequence() }, 160);
+        return;
+      }
       stopAudio();
     }
   }
@@ -4975,10 +5014,16 @@ function initUI(){
   if (tSel){
     tSel.addEventListener('change', function(){
       synth.timbre = tSel.value;
-      if (synth.playing){ var b0 = follow.bar; stopAudio(); setTimeout(function(){ playNoteSequence({ fromBar: b0 }) }, 280) }
+      if (synth.playing){
+        var b0 = follow.bar; stopAudio(); var ttok = synth.loadToken;
+        setTimeout(function(){ if (synth.loadToken === ttok) playNoteSequence({ fromBar: b0 }) }, 280);
+      }
       /* v0.24.0：正在「取音色…」时换了音色 —— 取消这次起播，按新音色重新试听（以前旧音色取完
          照样起播，排音按新音色查不到样本就全变合成音） */
-      else if (synth.pending){ stopAudio(); setTimeout(playNoteSequence, 60) }
+      else if (synth.pending){
+        stopAudio(); var t2 = synth.loadToken;
+        setTimeout(function(){ if (synth.loadToken === t2) playNoteSequence() }, 60);
+      }
       else setTimeout(warmReal, 60);
     });
   }
@@ -4988,8 +5033,14 @@ function initUI(){
     rc.addEventListener('change', function(){
       REAL_ON = rc.checked;
       if (!REAL_ON) setTip('');
-      if (synth.playing){ stopAudio(); setTimeout(playNoteSequence, 280) }
-      else if (synth.pending){ stopAudio(); if (REAL_ON) setTimeout(playNoteSequence, 60) }
+      if (synth.playing){
+        stopAudio(); var rtok = synth.loadToken;
+        setTimeout(function(){ if (synth.loadToken === rtok) playNoteSequence() }, 280);
+      }
+      else if (synth.pending){
+        stopAudio(); var r2 = synth.loadToken;
+        if (REAL_ON) setTimeout(function(){ if (synth.loadToken === r2) playNoteSequence() }, 60);
+      }
     });
   }
   var spd = document.getElementById('speedRange');
@@ -5001,8 +5052,8 @@ function initUI(){
     });
     spd.addEventListener('change', function(){
       if (synth.playing){
-        var b1 = follow.bar; stopAudio();
-        setTimeout(function(){ playNoteSequence({ fromBar: b1 }) }, 240);
+        var b1 = follow.bar; stopAudio(); var stok = synth.loadToken;
+        setTimeout(function(){ if (synth.loadToken === stok) playNoteSequence({ fromBar: b1 }) }, 240);
       }
     });
   }
@@ -5014,7 +5065,10 @@ function initUI(){
     /* 正在放时勾上循环且 A–B 合法：立刻改从 A 起循环练这一段 */
     if (synth.loop && synth.playing && state.notes && state.notes.length){
       var tl = playbackTimeline(), ab = getABRange(tl.tm, tl.bars);
-      if (ab){ stopAudio(); setTimeout(function(){ playNoteSequence({ fromBar: ab.a - 1 }) }, 100) }
+      if (ab){
+        stopAudio(); var lt = synth.loadToken;
+        setTimeout(function(){ if (synth.loadToken === lt) playNoteSequence({ fromBar: ab.a - 1 }) }, 100);
+      }
     }
   });
   var iaEl = document.getElementById('loopA'), ibEl = document.getElementById('loopB');
