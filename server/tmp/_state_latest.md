@@ -1,7 +1,17 @@
-# 拾谱 PICKSCORE · 上下文检查点（v0.28.0 当前）
+# 拾谱 PICKSCORE · 上下文检查点（v0.29.0 当前）
 
 > 用途：上下文被压缩 / 换会话时，先读这一份就能接着干。
-> 更新时间：2026-12-19（v0.28.0「左右手按手型跨度分配（8 度手 / 极限 9 度）」代码 / 缓存 / 文档 / PDF / 实测 / 推送已同步）
+> 更新时间：2026-12-20（v0.29.0「手型跨度可选 + 手动左右手 / 制谱级改谱 / A–B 循环慢练」代码 / 测试 / 文档 / PDF / 推送已同步）
+
+## 最新 · 2026-12-20 · v0.29.0 手型跨度/手动锁定 + 制谱级改谱 + A–B 循环慢练
+
+- **用户要求**：「1 2 3 都在这一轮补了」：① 手动改左右手 + 手型跨度可选（8 度手极限 9 度，默认 14 半音）；② 改谱像制谱软件（插音/休止、复制粘贴小节、多选批量）；③ 练习向试听（A–B 小节循环 + 速度慢练）。
+- **手型跨度**：`server/hands.py` 重写 `split_hands(notes, hand_span=14)`，新增 `HAND_SPAN_MIN=8`、`HAND_SPAN_LIMIT=24`、`norm_span()`、`fix_of()`（`fixHand` 1 右 / 2 左）；基准归属尊重锁定，同刻评分用 `span_max=norm_span`、`comfort=max(0,span_max-2)`，枚举 cut 后 `_apply_locks` 强制写回，三连音多数决只改未锁定音；无锁默认 14 与旧算法逐位一致。`jianpu.render_jianpu(..., hand_span=0)`、`xml_gen.build_score_xml(..., hand_span=0)`、`main.build_abc/build_musicxml/hands_of` 全透传；`PrintIn/RebuildIn.handSpan`；`api_jianpu_print` notes 白名单加 `fixHand`；`api_rebuild` 保留/保存/回传 `handSpan`。前端 `state.handSpan=14` + `ps_handSpan` + `normHandSpan/setHandSpan/switchHandSpan`（切换先停播、重排后从 `.follow.bar` 重起），`splitHands(notes, spanMax)` 逐位镜像；`#handSpanSel` 12/14/16/18（7/8/9/10 度手）。
+- **改谱增强**：`editClip`；helpers `barLenUnits/cloneNote/selStarts/isMultiSel/selBarOr0`；`#noteEdit` 新增 `.ne-hand`（hand:2/0/1 + `#neHandNow`）、`#neBatch`（多选跨时刻显示 batch:down/up/oct-/oct+/dur2/durHalf/hand0/1/2）、`.ne-barops`（ins/rest/copy/paste/pasteNext）；函数 `setNoteHand/batchEditHand/batchShiftPitch/batchScaleDur/insertNoteAfter/insertRestAfter/copyBar/pasteBar/deleteSelectedNotes`（pasteBar 重分配 `trip` 组号、平移 `tb`；插音/休止清新音连音残留字段）；`scoreClick` Shift+点多选。
+- **A–B 循环**：`synth.loopPass`；`abLoopRange(tm,bars,a,b)/getABRange/syncLoopFromAB/onABChanged`；`playNoteSequence` AB 模式自动落 A、过滤/截断 B 小节线外音、禁末尾回退；`pump` 到 B 末尾 clearInterval→`loopPass++`→`stopAudio()`→130ms 后从 A 重播；`#abBox/#loopA/#loopB`，输入合法自动勾 `#loopChk`。
+- **遮挡收尾**：`_test_jp_overlap` 发现 `06d90d` 右手 1 处 `♭` 贴前音（`_place_bar` min gap 2px 经 squeeze 后不足）；把列间最小间隙 `GAP*0.5`→`GAP*0.75`（3px），16/16 全 0。
+- **验证**：新增 `_test_v29_hands.py` 全过、`_test_v29_api.py` 6/6、`_test_v29_hand_parity.js` 21/21、`_v29_features_test.js` 41/41（Edge CDP 真页面，最后循环重起检查改 waitFor 1.5s）；回归 `_v26_edit_test` 40/40、`_v27_test` 23/23、`_v22_live` 35/35、`_v24_live_regress` 16/16、`_v24_export_test` 16/16、`_v24_cancel_test` 33/33；Node `_test_events` 25/25、`_test_playback` 32/32、`_test_legato` 15/15、`_test_hand_ui` 19/19、`_test_hand_span` 21/21、`_test_tuplets2` 11/11、`_test_schedule`/`_test_split` 通过；Python `_test_hand_mode`/`_test_left_api`/`_test_scores`/`_test_edit_consistency` FAIL 0、`_test_hand_collide` 0、`_test_hand_span` 通过、`_test_v27_api` 7/7、`_test_jp_overlap` 16/16、`_test_print_pages`/`_test_midi_vel_jianpu`/`_test_tuplets`/`_test_jianpu_tempo` 12/12/`_test_rebuild_tempo` 7/7/`_test_ornaments`/`_test_jp_left` 通过；健康 `0.29.0 pianoWarm=ready busy=False`。
+- **版本 / 文档 / 推送**：`_bump.py 0.29.0`（main.py ×22、index.html ×4）；研发日志/技术说明书（头部 v0.29.0、后端 6,424 / 前端 6,045、hands.py 184 行、手型段、§10.1 标题+v0.29.0 行）/PDF/README/server README/本文件；推送脚本 `_push_v290.py`。
 
 ## 最新 · 2026-12-19 · v0.26.2 全量体检（`server/jianpu.py` + 测试）
 
