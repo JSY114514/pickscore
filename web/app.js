@@ -427,6 +427,97 @@ function markTuplets(notes, sb){
   return notes;
 }
 
+/* 左右手判据 —— 和后端 server/hands.py 同一套（v0.21.0 起全站唯一一份）。
+   以前试听按「≥58 就是右手」一刀切，做了分谱以后会和谱面上的归属对不上：
+   55–61 的边界音跟随上一个音，同一组三连音整组同手，同一时刻起音各自判。
+   （v0.23.0 起放在这里，midiToUnitNotes 的 legatoFill 也要用；§7 试听同样引用这份。） */
+var HAND_SPLIT = 58;
+
+function handOfMidi(midi, prev){
+  if (midi >= 62) return 1;
+  if (midi <= 54) return 2;
+  return prev || (midi >= HAND_SPLIT ? 1 : 2);
+}
+
+function splitHands(notes){
+  var hs = new Array(notes.length), order = [];
+  for (var i = 0; i < notes.length; i++) order.push(i);
+  order.sort(function(a, b){ return notes[a].start - notes[b].start || notes[a].midi - notes[b].midi });
+  var prev = null, prevSt = null;
+  for (var k = 0; k < order.length; k++){
+    var ii = order[k], st = notes[ii].start;
+    var p = (st !== prevSt) ? prev : null;     // 同一时刻起音各自判，不跟上一个
+    prev = handOfMidi(notes[ii].midi, p);
+    prevSt = st;
+    hs[ii] = prev;
+  }
+  var tg = {};
+  for (var j = 0; j < notes.length; j++){
+    if (notes[j].trip){ (tg[notes[j].trip] = tg[notes[j].trip] || []).push(j) }
+  }
+  Object.keys(tg).forEach(function(k2){
+    var g = tg[k2], c1 = 0;
+    for (var q = 0; q < g.length; q++) if (hs[g[q]] === 1) c1++;
+    if (c1 > 0 && c1 < g.length){
+      var win = (c1 * 2 >= g.length) ? 1 : 2;
+      for (var q2 = 0; q2 < g.length; q2++) hs[g[q2]] = win;
+    }
+  });
+  return hs;
+}
+
+/* 断奏编码的 MIDI：不少来源（从演奏视频扒的、合成器/教学 App 导出的「按键时长」）
+   把音符时长记成实际按住琴键的时间，而不是乐谱上的时值 ——
+   一个八分音符只记 1/4 拍（例如 960 PPQ 下固定 120 tick），后面全是空隙。
+   照原样排谱就是满页「三十二分音符 + 三十二分休止」、简谱 0·6·0·6·，
+   试听听着也全是断音、跟原曲对不上。
+
+   做法：先判它是不是这种编码 —— 「时值 < 到下一个起音间隔的 75%」的音
+   占到 35% 以上（正常记谱的 MIDI 一般不到 15%，不命中就原样不动）。
+   命中后按手（handOfMidi/splitHands 同一套判据）把每个音补到「同一只手的
+   下一个起音」：和弦整组一起补到下一组和弦，八分跑动补成八分、十六分补成十六分；
+   时值已经 ≥ 间隔的音（长音、踏板延音）不动；间隔超过 4 拍的不补（那是真的休止）。 */
+function legatoFill(notes, sb){
+  var n = notes.length;
+  if (n < 12) return 0;
+  var seen = {}, onsets = [], i;
+  for (i = 0; i < n; i++){
+    var s = notes[i].start;
+    if (!seen[s]){ seen[s] = 1; onsets.push(s) }
+  }
+  onsets.sort(function(a, b){ return a - b });
+  function nextOnset(arr, st){
+    var lo = 0, hi = arr.length;
+    while (lo < hi){ var m = (lo + hi) >> 1; if (arr[m] <= st) lo = m + 1; else hi = m }
+    return lo < arr.length ? arr[lo] : -1;
+  }
+  var shortCnt = 0, measured = 0;
+  for (i = 0; i < n; i++){
+    var nxt = nextOnset(onsets, notes[i].start);
+    if (nxt < 0) continue;
+    measured++;
+    if (notes[i].dur < (nxt - notes[i].start) * 0.75) shortCnt++;
+  }
+  if (measured < 12 || shortCnt / measured < 0.35) return 0;
+
+  var hs = splitHands(notes);
+  var handSt = { 1: {}, 2: {} };
+  for (i = 0; i < n; i++) handSt[hs[i]][notes[i].start] = 1;
+  var handOn = {};
+  [1, 2].forEach(function(h){
+    handOn[h] = Object.keys(handSt[h]).map(Number).sort(function(a, b){ return a - b });
+  });
+  var cap = 4 * (sb || 4);          // 最多补 4 拍
+  var filled = 0;
+  for (i = 0; i < n; i++){
+    var nx = nextOnset(handOn[hs[i]], notes[i].start);
+    if (nx < 0) continue;
+    var gap = nx - notes[i].start;
+    if (gap <= cap && notes[i].dur < gap){ notes[i].dur = gap; filled++ }
+  }
+  return filled;
+}
+
 /* 把 MIDI 原始音符量化到网格，单位 = 1/sub 拍。
    sub = 4 是十六分音符（老口径）；sub = 12 时十六分占 3 格、三连音占 4 格，
    两者能共存 —— 三连音的真实 tick 是 division/3，只有 12 格量化才不会
@@ -456,6 +547,10 @@ function midiToUnitNotes(raw, division, sub){
     if (seen[k]) return;
     seen[k] = 1; clean.push(n);
   });
+
+  /* 断奏编码的 MIDI（v0.23.0）：先把「按键时长」按手补成乐谱时值，
+     否则满页三十二分音符 + 休止。不是断奏编码的 MIDI 原样不动（见 legatoFill）。 */
+  legatoFill(clean, sb);
 
   /* 时值吸附：谱上写的时值是「这个音要占多久」，而 MIDI 里的实奏时长
      往往只有 90%~95%（断奏更短）。4 格网格下差半格四舍五入就回去了，
@@ -2004,6 +2099,9 @@ function midiName(m){ return FLAT_NAME[((m % 12) + 12) % 12] + (Math.floor(m / 1
 function anchorUrls(timbre, a){
   var sp = SAMPLER[timbre] || SAMPLER.piano, out = [];
   var oct = Math.floor(a / 12) - 1, pc = ((a % 12) + 12) % 12;
+  /* 同源本地音色优先（v0.23.0）：本地后端用 SoundFont 渲染同一套锚点样本（3 个半音一个），
+     毫秒级到手；纯静态托管 / 后端没装音色库时 404，自动接着走下面的外网地址。 */
+  out.push('/api/sample/' + encodeURIComponent(timbre) + '/' + a);
   if (sp.engine === 'salamander'){
     out.push(SALA_URL + SHARP_NAME[pc].replace('#', 's') + oct + '.mp3');
     out.push(MIDI_URL + 'acoustic_grand_piano-mp3/' + midiName(a) + '.mp3');
@@ -2049,6 +2147,36 @@ function toMono(ctx, buf){
   return out;
 }
 
+/* 同一个 URL 的字节只取一次：可达性探针下到的样本直接留给 loadSample 用，不白下一遍。
+   失败的不缓存（下次还能重试）。 */
+var urlBufs = {};
+function getUrlBuf(url, ms){
+  if (urlBufs[url]) return urlBufs[url];
+  var p = fetchArray(url, ms);
+  urlBufs[url] = p;
+  p.then(null, function(){ try { delete urlBufs[url] } catch(e){} });
+  return p;
+}
+
+/* 音源站通不通，每个音色只探一次：按 anchorUrls 的顺序拿 A4 试，单地址 2.6 秒超时。
+   全挂就把这个音色标成 realOff —— 以前 29 个锚点 × 2 个地址 × 15 秒串着等，
+   用户看到的是「正在取真实音色 4/29」卡两分钟以上。 */
+var realProbe = {};
+function probeReal(timbre){
+  if (realProbe[timbre]) return realProbe[timbre];
+  if (typeof fetch !== 'function'){ realProbe[timbre] = Promise.resolve(false); realOff[timbre] = 1; return realProbe[timbre] }
+  var urls = anchorUrls(timbre, 69);
+  function tryAt(i){
+    if (i >= urls.length) return Promise.resolve(false);
+    return getUrlBuf(urls[i], 2600).then(function(){ return true }, function(){ return tryAt(i + 1) });
+  }
+  realProbe[timbre] = tryAt(0).then(function(ok){
+    if (!ok) realOff[timbre] = 1;
+    return ok;
+  });
+  return realProbe[timbre];
+}
+
 function loadSample(ctx, timbre, a){
   var k = timbre + '|' + a;
   if (realBank[k]) return Promise.resolve(realBank[k]);
@@ -2056,7 +2184,7 @@ function loadSample(ctx, timbre, a){
   var urls = anchorUrls(timbre, a);
   function tryAt(i){
     if (i >= urls.length) return Promise.reject(new Error('no sample'));
-    return fetchArray(urls[i]).then(function(ab){
+    return getUrlBuf(urls[i], 8000).then(function(ab){
       return new Promise(function(res, rej){ ctx.decodeAudioData(ab, res, rej) });
     }).then(function(buf){
       var mono = toMono(ctx, buf);
@@ -2073,25 +2201,28 @@ function loadSample(ctx, timbre, a){
 /* 取齐整曲要用的锚点样本：4 路并发，失败不计较（该音退回合成） */
 function loadRealFor(ctx, timbre, midis, onTick){
   if (!REAL_ON || realOff[timbre] || typeof fetch !== 'function') return Promise.resolve(0);
-  var anchors = [], seen = {}, i, a;
-  for (i = 0; i < midis.length; i++){
-    a = anchorMidi(midis[i]);
-    if (!seen[a]){ seen[a] = 1; anchors.push(a) }
-  }
-  var total = anchors.length, done = 0, fail = 0, q = anchors.slice();
-  function worker(){
-    if (!q.length) return Promise.resolve();
-    var m = q.shift();
-    return loadSample(ctx, timbre, m).then(function(){ done++ }, function(){ fail++ }).then(function(){
-      if (onTick) onTick(done + fail, total);
-      return worker();
+  return probeReal(timbre).then(function(ok){
+    if (!ok) return 0;
+    var anchors = [], seen = {}, i, a;
+    for (i = 0; i < midis.length; i++){
+      a = anchorMidi(midis[i]);
+      if (!seen[a]){ seen[a] = 1; anchors.push(a) }
+    }
+    var total = anchors.length, done = 0, fail = 0, q = anchors.slice();
+    function worker(){
+      if (!q.length) return Promise.resolve();
+      var m = q.shift();
+      return loadSample(ctx, timbre, m).then(function(){ done++ }, function(){ fail++ }).then(function(){
+        if (onTick) onTick(done + fail, total);
+        return worker();
+      });
+    }
+    var ws = [];
+    for (i = 0; i < 4; i++) ws.push(worker());
+    return Promise.all(ws).then(function(){
+      if (!done) realOff[timbre] = 1;     /* 整批取不到，本轮不再重试 */
+      return done;
     });
-  }
-  var ws = [];
-  for (i = 0; i < 4; i++) ws.push(worker());
-  return Promise.all(ws).then(function(){
-    if (!done) realOff[timbre] = 1;     /* 整批取不到，本轮不再重试 */
-    return done;
   });
 }
 
@@ -2417,43 +2548,9 @@ function ornEvents(midi, vel, t, dur, kind){
   return o;
 }
 
-/* 左右手判据 —— 和后端 server/hands.py 同一套（v0.21.0 起全站唯一一份）。
-   以前试听按「≥58 就是右手」一刀切，做了分谱以后会和谱面上的归属对不上：
-   55–61 的边界音跟随上一个音，同一组三连音整组同手，同一时刻起音各自判。 */
-var HAND_SPLIT = 58;
-
-function handOfMidi(midi, prev){
-  if (midi >= 62) return 1;
-  if (midi <= 54) return 2;
-  return prev || (midi >= HAND_SPLIT ? 1 : 2);
-}
-
-function splitHands(notes){
-  var hs = new Array(notes.length), order = [];
-  for (var i = 0; i < notes.length; i++) order.push(i);
-  order.sort(function(a, b){ return notes[a].start - notes[b].start || notes[a].midi - notes[b].midi });
-  var prev = null, prevSt = null;
-  for (var k = 0; k < order.length; k++){
-    var ii = order[k], st = notes[ii].start;
-    var p = (st !== prevSt) ? prev : null;     // 同一时刻起音各自判，不跟上一个
-    prev = handOfMidi(notes[ii].midi, p);
-    prevSt = st;
-    hs[ii] = prev;
-  }
-  var tg = {};
-  for (var j = 0; j < notes.length; j++){
-    if (notes[j].trip){ (tg[notes[j].trip] = tg[notes[j].trip] || []).push(j) }
-  }
-  Object.keys(tg).forEach(function(k2){
-    var g = tg[k2], c1 = 0;
-    for (var q = 0; q < g.length; q++) if (hs[g[q]] === 1) c1++;
-    if (c1 > 0 && c1 < g.length){
-      var win = (c1 * 2 >= g.length) ? 1 : 2;
-      for (var q2 = 0; q2 < g.length; q2++) hs[g[q2]] = win;
-    }
-  });
-  return hs;
-}
+/* 左右手判据（HAND_SPLIT / handOfMidi / splitHands）v0.23.0 起挪到 §2 MIDI 解析 里定义：
+   midiToUnitNotes 的断奏时值补全（legatoFill）也要用同一套判据，
+   而只抽 §0+§2 的回归脚本（_midi2notes.js 等）拿不到 §7 里的函数。见 §2。 */
 
 function buildEvents(notes, tm){
   /* 一拍几格：4 / 8 / 12。以前这里写死 4，12 格制下三连音的 start 是 0/4/8，
@@ -2681,16 +2778,25 @@ function playNoteSequence(opt){
   setTip('正在取真实音色…');
   syncPlayBtn();
 
-  loadRealFor(ctx, synth.timbre, nl, function(done, total){
-    if (synth.loadToken !== token) return;
-    setTip('正在取真实音色 ' + done + '/' + total);
-  }).then(function(){
-    if (synth.loadToken !== token) return;
+  /* v0.23.0：最多等 2 秒音色 —— 本地音色库 / 已预热时几乎瞬间；外网音源站不通时
+     绝不能一直卡在「取音色…」：2 秒一到先用内置合成音起播，之后到的样本
+     由 pickSample 现查 realBank 自动用上（排程是提前 0.9 秒铺的）。 */
+  var began = false;
+  function beginPlay(){
+    if (began || synth.loadToken !== token || !synth.pending) return;
+    began = true;
     synth.pending = false;
-    setTip(handTip());
+    var ht = handTip();
+    if (realOff[synth.timbre]) ht = ht ? (ht + ' · 外网音源不通，改用内置合成') : '外网音源不通，用内置合成音色';
+    setTip(ht);
     syncPlayBtn();
     startPlayback();
-  });
+  }
+  loadRealFor(ctx, synth.timbre, nl, function(done, total){
+    if (synth.loadToken !== token || !synth.pending) return;
+    setTip('正在取真实音色 ' + done + '/' + total);
+  }).then(beginPlay, beginPlay);
+  setTimeout(beginPlay, 2000);
 
   function startPlayback(){
   var master = ctx.createGain();
@@ -3257,6 +3363,7 @@ async function handleFile(file){
       // 后端没起来时这里会静默失败，五线谱和简谱照样能用。
       // autoSave=true：这是用户刚拖进来的 MIDI，值得在曲谱库里留一份。
       rebuildScore(null, true, true);
+      setTimeout(warmReal, 900);     /* v0.23.0：拖 MIDI 进来也趁闲时预热音色，点试听不用等 */
 
     } else if (await probeBackend()){
       var job = 'j' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
