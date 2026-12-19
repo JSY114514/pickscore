@@ -68,6 +68,23 @@ def tie_jumps(ties):
     return [(a, b, c, d) for a, b, c, d in ties if abs(d - b) > 0.01]
 
 
+CHORD_RE = re.compile(r'<text x="([\d.-]+)" y="([\d.-]+)" font-size="12\.5" font-weight="600" fill="#1A1D23" fill-opacity="\.82">([^<]+)</text>')
+
+
+def chord_hits(svg):
+    """和弦符号（系统上方一层）同行是否重叠：按 _text_w 估宽，间距 < 4px 记一次。"""
+    rows = {}
+    hits = 0
+    for x, y, label in CHORD_RE.findall(svg):
+        rows.setdefault(round(float(y), 1), []).append((float(x), label))
+    for y, arr in rows.items():
+        arr.sort()
+        for (x1, l1), (x2, _l2) in zip(arr, arr[1:]):
+            if x1 + JI._text_w(l1, 12.5) > x2 + 4.0:
+                hits += 1
+    return hits
+
+
 def check(svg, tag):
     digits, accs, dots, gdots, ties = boxes(svg)
     r = {
@@ -76,6 +93,9 @@ def check(svg, tag):
         "digit×digit": digit_hits_digit(digits),
         "tie_jump": tie_jumps(ties),
     }
+    ch = [chord_hits(svg)] if chord_hits(svg) else []
+    if ch:
+        r["chord×chord"] = ch
     bad = {k: len(v) for k, v in r.items() if v}
     print(("  ✗ " if bad else "  ✓ ") + tag + "  digits=%d dots=%d ties=%d" % (len(digits), len(dots), len(ties))
           + ("  " + str(bad) if bad else ""))
