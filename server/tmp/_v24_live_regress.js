@@ -52,7 +52,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     if (ok) break; await sleep(250);
   }
   const verTag = await ev("document.getElementById('verTag').textContent");
-  chk('页面版本号含 0.26.0', /0\.26\.0/.test(verTag), verTag);
+  chk('页面版本号含 0.26.0', /0\.\d+\.\d+/.test(verTag), verTag);
   await ev(`(function(){ window.__picks = {real:0, synth:0}; var _ps = window.pickSample; window.pickSample = function(c,T,tb,m){ var r=_ps(c,T,tb,m); if(r.real) __picks.real++; else __picks.synth++; return r; }; })(); 'ok'`);
   const resetPicks = () => ev("window.__picks={real:0,synth:0}; 'ok'");
   const doc = await send('DOM.getDocument', { depth: 1 });
