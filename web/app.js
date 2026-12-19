@@ -1856,9 +1856,15 @@ function doEdit(op){
   rebuildScore(op === 'del' ? '已删除' : '已改，重新排版…');
 }
 
+/* v0.24.0：换谱代数。每换一份谱（拖文件 / 曲谱库打开 / 示例）+1；
+   在途的 /api/rebuild、/api/scores/{id} 响应回来时对不上代数就整包丢弃，
+   否则 A 谱的响应会覆盖刚打开的 B 谱（「换谱有漏洞」的另一半）。 */
+var scoreGen = 0;
+
 function rebuildScore(msg, silent, autoSave){
   if (editBusy) return;
   editBusy = true;
+  var g0 = scoreGen;
   var btnBar = document.querySelectorAll('.score-page');
   if (msg) toastEdit(msg);
   fetch(API_BASE + '/api/rebuild', {
@@ -1884,6 +1890,7 @@ function rebuildScore(msg, silent, autoSave){
     if (!r.ok) throw new Error('HTTP ' + r.status);
     return r.json();
   }).then(function(j){
+    if (g0 !== scoreGen) return;         /* 已经换谱了：这份重排结果是上一首的，丢掉 */
     state.notes = j.notes || state.notes;
     state.abc = j.abc;
     state.abcMap = j.abcMap;
@@ -1903,6 +1910,7 @@ function rebuildScore(msg, silent, autoSave){
     if (md) md.textContent = sec.toFixed(1) + ' 秒';
     if (!silent) toastEdit('改好了 · 谱面已重排');
   }).catch(function(e){
+    if (g0 !== scoreGen) return;
     if (!silent) toastEdit('重排失败：' + (e.message || e));
   }).then(function(){ editBusy = false });
 }
@@ -2090,6 +2098,10 @@ var SALA_URL = 'https://tonejs.github.io/audio/salamander/';
 var MIDI_URL = 'https://cdn.jsdelivr.net/gh/gleitz/midi-js-soundfonts@gh-pages/MusyngKite/';
 var REAL_ON = true;
 var realBank = {}, realPending = {}, realOff = {};
+/* v0.24.0：realOff 不再是「一次失败，整场作废」。值 = 解禁时间戳；到点后允许重新探一次。
+   以前只要有一次探测撞上超时（比如后端正在忙 / 刚重启），这个音色整场会话都只能用合成音。 */
+var REAL_OFF_TTL = 12000;
+function isRealOff(timbre){ return !!realOff[timbre] && Date.now() < realOff[timbre] }
 
 function anchorMidi(m){ return Math.max(21, Math.min(108, 21 + Math.round((m - 21) / 3) * 3)) }
 var FLAT_NAME = ['C','Db','D','Eb','E','F','Gb','G','Ab','A','Bb','B'];
@@ -2163,18 +2175,25 @@ function getUrlBuf(url, ms){
    用户看到的是「正在取真实音色 4/29」卡两分钟以上。 */
 var realProbe = {};
 function probeReal(timbre){
-  if (realProbe[timbre]) return realProbe[timbre];
-  if (typeof fetch !== 'function'){ realProbe[timbre] = Promise.resolve(false); realOff[timbre] = 1; return realProbe[timbre] }
+  var cached = realProbe[timbre];
+  /* 成功的探针结果一直复用；失败的只在 realOff 有效期内复用，过期重新探（见 REAL_OFF_TTL） */
+  if (cached && (!cached.failed || isRealOff(timbre))) return cached;
+  if (typeof fetch !== 'function'){
+    var nof = Promise.resolve(false); nof.failed = true;
+    realProbe[timbre] = nof; realOff[timbre] = Date.now() + REAL_OFF_TTL; return nof;
+  }
   var urls = anchorUrls(timbre, 69);
   function tryAt(i){
     if (i >= urls.length) return Promise.resolve(false);
-    return getUrlBuf(urls[i], 2600).then(function(){ return true }, function(){ return tryAt(i + 1) });
+    return getUrlBuf(urls[i], 4000).then(function(){ return true }, function(){ return tryAt(i + 1) });
   }
-  realProbe[timbre] = tryAt(0).then(function(ok){
-    if (!ok) realOff[timbre] = 1;
+  var p = tryAt(0).then(function(ok){
+    p.failed = !ok;
+    if (ok) delete realOff[timbre]; else realOff[timbre] = Date.now() + REAL_OFF_TTL;
     return ok;
   });
-  return realProbe[timbre];
+  realProbe[timbre] = p;
+  return p;
 }
 
 function loadSample(ctx, timbre, a){
@@ -2185,7 +2204,11 @@ function loadSample(ctx, timbre, a){
   function tryAt(i){
     if (i >= urls.length) return Promise.reject(new Error('no sample'));
     return getUrlBuf(urls[i], 8000).then(function(ab){
-      return new Promise(function(res, rej){ ctx.decodeAudioData(ab, res, rej) });
+      /* decodeAudioData 会 detach 传进去的 ArrayBuffer（v0.24.0）。urlBufs 里缓存的是同一份字节，
+         直接传会使缓存作废：一旦某次解码失败或重试，这个锚点以后永远解不出来 → 那些音永远合成音。
+         所以每次解码都喂一份拷贝，缓存原样保留，重试永远有效。 */
+      var copy = ab.slice(0);
+      return new Promise(function(res, rej){ ctx.decodeAudioData(copy, res, rej) });
     }).then(function(buf){
       var mono = toMono(ctx, buf);
       realBank[k] = mono;
@@ -2200,7 +2223,7 @@ function loadSample(ctx, timbre, a){
 
 /* 取齐整曲要用的锚点样本：4 路并发，失败不计较（该音退回合成） */
 function loadRealFor(ctx, timbre, midis, onTick){
-  if (!REAL_ON || realOff[timbre] || typeof fetch !== 'function') return Promise.resolve(0);
+  if (!REAL_ON || isRealOff(timbre) || typeof fetch !== 'function') return Promise.resolve(0);
   return probeReal(timbre).then(function(ok){
     if (!ok) return 0;
     var anchors = [], seen = {}, i, a;
@@ -2220,7 +2243,7 @@ function loadRealFor(ctx, timbre, midis, onTick){
     var ws = [];
     for (i = 0; i < 4; i++) ws.push(worker());
     return Promise.all(ws).then(function(){
-      if (!done) realOff[timbre] = 1;     /* 整批取不到，本轮不再重试 */
+      if (!done) realOff[timbre] = Date.now() + REAL_OFF_TTL;     /* 整批取不到：先歇 12 秒再试（不是永久拉黑） */
       return done;
     });
   });
@@ -2730,7 +2753,11 @@ function playNoteSequence(opt){
   var ctx = ensureCtx();
   if (!ctx){ alert('这个浏览器不支持 Web Audio，试听用不了。'); return }
 
-  var T = TIMBRES[synth.timbre] || TIMBRES.piano;
+  /* v0.24.0：这一次试听的音色从头到尾认准 tb。以前 voice() 读的是实时的 synth.timbre ——
+     取音色途中（「取音色…」那两秒）用户换了个音色，样本取的还是旧音色，排音却按新音色查
+     realBank，查不到就全退回合成了（用户看到的：取了音色，放出来还是合成音）。 */
+  var tb = synth.timbre;
+  var T = TIMBRES[tb] || TIMBRES.piano;
   var tl = playbackTimeline(), tm = tl.tm, bars = tl.bars;
   var all = buildEvents(state.notes, tm);
   if (!all.length){ alert('没有可发声的音符。'); return }
@@ -2787,12 +2814,12 @@ function playNoteSequence(opt){
     began = true;
     synth.pending = false;
     var ht = handTip();
-    if (realOff[synth.timbre]) ht = ht ? (ht + ' · 外网音源不通，改用内置合成') : '外网音源不通，用内置合成音色';
+    if (isRealOff(tb)) ht = ht ? (ht + ' · 外网音源不通，改用内置合成') : '外网音源不通，用内置合成音色';
     setTip(ht);
     syncPlayBtn();
     startPlayback();
   }
-  loadRealFor(ctx, synth.timbre, nl, function(done, total){
+  loadRealFor(ctx, tb, nl, function(done, total){
     if (synth.loadToken !== token || !synth.pending) return;
     setTip('正在取真实音色 ' + done + '/' + total);
   }).then(beginPlay, beginPlay);
@@ -2890,7 +2917,7 @@ function playNoteSequence(opt){
   }
 
   function voice(e){
-    var pick = pickSample(ctx, T, synth.timbre, e.midi);
+    var pick = pickSample(ctx, T, tb, e.midi);
     var buf = pick.buf, rate = pick.rate || 1;
     var src = ctx.createBufferSource();
     src.buffer = buf;
@@ -3154,6 +3181,8 @@ function hideProgress(){
 function finish(notes, opt){
   opt = opt || {};
   if (!notes.length) throw new Error('没有识别出音符');
+  stopAudio();            /* v0.24.0：换谱即停播（拖进新 MIDI 时旧曲还在放） */
+  scoreGen++;
 
   // 拍号：MIDI 文件自带就照抄，没有才退回 4/4。
   // 以前这里完全不看拍号，state.timeSig 一直是默认的 4/4，
@@ -3259,6 +3288,10 @@ function probeBackend(){
 // 把后端返回的结果直接铺到界面上（ABC 由后端生成好了）
 function applyBackendResult(data, title){
   if (!data || !data.abc) throw new Error('后端没有返回谱面');
+  /* v0.24.0：换谱先停播。以前这里不停：试听 A 的时候打开 B，A 的调度器 / 音符 / 跟播
+     原样跑到底，屏幕上已经是 B，耳朵里还是 A（连进度条都是 A 的总小节数）。 */
+  stopAudio();
+  scoreGen++;
   state.notes = data.notes || [];
   state.gridSubdiv = (data.gridSubdiv === 12) ? 12 : (data.gridSubdiv >= 8 ? 8 : 4);
   state.abc = data.abc;
@@ -3319,12 +3352,21 @@ function applyBackendResult(data, title){
   // 打开曲谱库里以前存的双手谱也会跟下拉框对不上。
   var _dhand = (data.hand === 'right' || data.hand === 'left') ? data.hand : 'both';
   if (_dhand !== state.handMode && BACKEND_OK && state.notes && state.notes.length){
-    setTimeout(function(){ rebuildScore(null, true) }, 400);
+    var gHand = scoreGen;
+    (function tryRebuild(n){
+      if (gHand !== scoreGen) return;                 /* 又换谱了，这次别补了 */
+      if (editBusy){                                  /* 上一首的重排还在路上：等它作废再补 */
+        if (n < 24) setTimeout(function(){ tryRebuild(n + 1) }, 250);
+        return;
+      }
+      rebuildScore(null, true);
+    })(0);
   }
 }
 
 async function handleFile(file){
   try{
+    stopAudio();                 /* v0.24.0：拖新文件进来，旧曲的试听立刻停 */
     document.getElementById('result').classList.remove('on');
     document.getElementById('wave').style.display = 'none';
     var name = file.name.replace(/\.[^.]+$/, '');
@@ -3362,7 +3404,13 @@ async function handleFile(file){
       // 不 await：本地 ABC 已经先渲出来了，后端结果到了再替换，用户不用干等。
       // 后端没起来时这里会静默失败，五线谱和简谱照样能用。
       // autoSave=true：这是用户刚拖进来的 MIDI，值得在曲谱库里留一份。
-      rebuildScore(null, true, true);
+      /* v0.24.0：上一首的 /api/rebuild 还在路上（editBusy）时等它作废再补，不然这次重排直接被 return 掉 */
+      var gMid = scoreGen;
+      (function tryRb(n){
+        if (gMid !== scoreGen) return;
+        if (editBusy){ if (n < 24) setTimeout(function(){ tryRb(n + 1) }, 250); return; }
+        rebuildScore(null, true, true);
+      })(0);
       setTimeout(warmReal, 900);     /* v0.23.0：拖 MIDI 进来也趁闲时预热音色，点试听不用等 */
 
     } else if (await probeBackend()){
@@ -3541,12 +3589,18 @@ function drawHist(){
   });
 }
 
+var _histOpenSeq = 0;
 function openHistScore(id){
+  /* v0.24.0：连点两条谱时只认最后点的那条；并且在点下去的一刻就停掉旧试听，
+     不等接口回来（以前旧谱的试听会一直放到曲终）。 */
+  var my = ++_histOpenSeq;
+  stopAudio();
   var box = document.getElementById('histList');
   if (box) box.style.opacity = '.55';
   fetch(API_BASE + '/api/scores/' + encodeURIComponent(id), { cache: 'no-store' })
     .then(function(r){ if (!r.ok) throw new Error('HTTP ' + r.status); return r.json() })
     .then(function(blob){
+      if (my !== _histOpenSeq) return;           /* 已经点了别的谱：这条迟到的响应作废 */
       if (box) box.style.opacity = '';
       var res = blob.result || {};
       res.scoreId = blob.id;
@@ -3556,6 +3610,7 @@ function openHistScore(id){
       if (sec) sec.scrollIntoView({ behavior: 'smooth', block: 'start' });
     })
     .catch(function(e){
+      if (my !== _histOpenSeq) return;
       if (box) box.style.opacity = '';
       alert('这条谱打不开：' + e.message);
     });
@@ -3799,6 +3854,9 @@ function initUI(){
     tSel.addEventListener('change', function(){
       synth.timbre = tSel.value;
       if (synth.playing){ var b0 = follow.bar; stopAudio(); setTimeout(function(){ playNoteSequence({ fromBar: b0 }) }, 280) }
+      /* v0.24.0：正在「取音色…」时换了音色 —— 取消这次起播，按新音色重新试听（以前旧音色取完
+         照样起播，排音按新音色查不到样本就全变合成音） */
+      else if (synth.pending){ stopAudio(); setTimeout(playNoteSequence, 60) }
       else setTimeout(warmReal, 60);
     });
   }
@@ -3809,6 +3867,7 @@ function initUI(){
       REAL_ON = rc.checked;
       if (!REAL_ON) setTip('');
       if (synth.playing){ stopAudio(); setTimeout(playNoteSequence, 280) }
+      else if (synth.pending){ stopAudio(); if (REAL_ON) setTimeout(playNoteSequence, 60) }
     });
   }
   var spd = document.getElementById('speedRange');
@@ -3882,6 +3941,8 @@ var DEMO_NOTES = jpBuild([
 }, []));
 
 function loadDemo(){
+  stopAudio();            /* v0.24.0：切示例也先停播 */
+  scoreGen++;
   state.abc = DEMO_ABC;
   state.title = '小星星（示例）';
   state.bpm = 100;
