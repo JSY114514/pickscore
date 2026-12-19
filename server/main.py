@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-拾谱后端 v0.22.0
+拾谱后端 v0.23.0
 两条引擎，自动选路：
   piano  —— Transkun v2（半 CRF 事件级钢琴转录，MAESTRO v3 onset+offset F1 0.983）
   basic  —— basic-pitch（通用单声部 / 轻复音，兜底）
@@ -28,7 +28,7 @@ TMP = BASE_DIR / "tmp"
 TMP.mkdir(exist_ok=True)
 CACHE_DIR = BASE_DIR / "cache"          # 同一份音频 + 同一套参数，第二次直接秒出
 CACHE_DIR.mkdir(exist_ok=True)
-CACHE_VERSION = "0.22.0"           # 0.11.0：MusicXML 改为按格自建，旧缓存里的谱面时间轴是错的，必须重算
+CACHE_VERSION = "0.23.0"           # 0.11.0：MusicXML 改为按格自建，旧缓存里的谱面时间轴是错的，必须重算
 
 
 def _code_stamp() -> str:
@@ -183,7 +183,7 @@ SEG_HOP = CFG["seg_hop"]                # 每段前进步长，8→12 可省 1/3
 SEP_MODEL = CFG["sep_model"]            # 人声/伴奏分离，2-stem，CPU 可跑
 DEMUCS_MODEL = CFG["demucs_model"]      # 6-stem，能单独把钢琴轨拿出来的就是它
 
-app = FastAPI(title="拾谱 API", version="0.22.0")
+app = FastAPI(title="拾谱 API", version="0.23.0")
 
 # 网页版（豆包托管 / 本地 html）要能跨域调本机后端；后端只监听 127.0.0.1，不对外
 app.add_middleware(
@@ -325,7 +325,7 @@ def _cleanup_old_tmp(days=None):
 
 @app.on_event("startup")
 def _on_start():
-    _LOG.info("拾谱后端 0.22.0 启动，tmp=%s", TMP)
+    _LOG.info("拾谱后端 0.23.0 启动，tmp=%s", TMP)
     _cleanup_old_tmp()
     # 冷启动预热：piano 模型是懒加载的，第一次点「开始」要干等 15~20 s。
     # 这里起个后台线程先把权重读进内存，用户上传的时候已经就绪。
@@ -746,7 +746,7 @@ def build_abc(notes, title='未命名', key_name='C', key_sig=None, bpm=100,
     现在按音高分两只手（边界区跟着上一个音走，避免同一只手来回跳），
     各自单声部化、各自补齐休止，两轨小节数与小节内格数完全一致。
 
-    hand（v0.22.0）：both = 大谱表；right / left = 分谱，只出一条声部
+    hand（v0.23.0）：both = 大谱表；right / left = 分谱，只出一条声部
     （右手高音谱号 / 左手低音谱号），力度、踏板、和弦、速度记号照常标。
     左右手判据用 hands.split_hands，和 MusicXML、简谱同一份。
 
@@ -1317,7 +1317,7 @@ def build_musicxml(notes, bpm, path_stem: pathlib.Path, pedals=None, two_staff=T
     旧链路（legacy=True）留着做对照：它会把同一声部里同时发声的音写成串行，
     小节时值虚长、整曲时间轴比真实演奏长 36%，跟播定位跟着系统性偏快。
 
-    hand（v0.22.0）：both / right / left —— 分谱只出单手单谱表（右手高音谱号 /
+    hand（v0.23.0）：both / right / left —— 分谱只出单手单谱表（右手高音谱号 /
     左手低音谱号），Verovio 专业谱面与 MusicXML 导出跟着一起变。
     """
     if not legacy:
@@ -1364,7 +1364,7 @@ def build_musicxml(notes, bpm, path_stem: pathlib.Path, pedals=None, two_staff=T
 
 
 def hand_of(midi, prev=None):
-    """分左右手（v0.22.0 起实现在 hands.py，全站唯一一份）。"""
+    """分左右手（v0.23.0 起实现在 hands.py，全站唯一一份）。"""
     return HM.hand_of(midi, prev)
 
 
@@ -2284,7 +2284,7 @@ def download_audio(url: str, outdir: pathlib.Path) -> pathlib.Path:
 def health():
     import importlib.util as _iu
     return {
-        "ok": True, "name": "pickscore", "version": "0.22.0",
+        "ok": True, "name": "pickscore", "version": "0.23.0",
         "engines": ["auto", "piano", "basic"],
         "modes": ["fast", "refine"],
         "separators": {
@@ -2354,7 +2354,7 @@ def api_score_del(sid: str):
 def _hand_mode(hand, left_hand=True) -> str:
     """左右手分谱开关归一化：both（合谱）/ right（右手分谱）/ left（左手分谱）。
 
-    v0.22.0 起前端传 hand；v0.22.0 的老前端只传 leftHand（布尔），按它换算：
+    v0.23.0 起前端传 hand；v0.23.0 的老前端只传 leftHand（布尔），按它换算：
     leftHand=False → right。两者都没给 → both。
     """
     h = str(hand or "").strip().lower()
@@ -2373,8 +2373,8 @@ class PrintIn(BaseModel):
     gridSubdiv: int = 4
     chords: list = []          # 和弦符号（{start,label}），打印版也要带着
     tempoMarks: dict = {}      # 速度记号 {bar: "rit"|"accel"}，打印版也要带着
-    leftHand: bool = True      # 旧字段（v0.22.0）：False = 只出右手，等价 hand="right"
-    hand: str = ""             # both / right / left（v0.22.0 左右手分谱）
+    leftHand: bool = True      # 旧字段（v0.23.0）：False = 只出右手，等价 hand="right"
+    hand: str = ""             # both / right / left（v0.23.0 左右手分谱）
 
 
 @app.post("/api/jianpu-print")
@@ -2442,8 +2442,8 @@ class RebuildIn(BaseModel):
     scoreId: str = ""          # 来自曲谱库的话带上 id，改完顺手把库里那份也更新
     autoSave: bool = False     # 只有「用户刚传了一份 MIDI」才允许自动建档；
                                # 改谱重排、批处理、打印预览都不许往库里塞东西
-    leftHand: bool = True      # 旧字段（v0.22.0）：False = 只出右手，等价 hand="right"
-    hand: str = ""             # both / right / left（v0.22.0 左右手分谱；空 = 看 leftHand）
+    leftHand: bool = True      # 旧字段（v0.23.0）：False = 只出右手，等价 hand="right"
+    hand: str = ""             # both / right / left（v0.23.0 左右手分谱；空 = 看 leftHand）
 
 
 @app.post("/api/rebuild")
@@ -2763,6 +2763,113 @@ async def api_from_url(body: UrlIn, job: str = ""):
     finally:
         if not CFG.get("keep_tmp"):
             shutil.rmtree(work, ignore_errors=True)
+
+
+# ============================================================
+# 本地音色样本（v0.23.0）：试听的「真实音色」不再依赖外网
+#   外网音源站（tonejs.github.io / cdn.jsdelivr.net/gh / raw.githubusercontent）
+#   在部分网络不可达（实测用户本机：DNS 失败或超时）。以前前端取 29 个锚点样本
+#   要卡「正在取真实音色 4/29」两分钟以上才退回合成音。
+#   这里用本地 SoundFont（cache/sf/GeneralUser.sf2，30 MB，tinysoundfont 渲染）在
+#   服务端合成锚点样本 WAV，同源返回：离线可用、单条毫秒级。没有音源文件 / 没装
+#   tinysoundfont 时 404，前端自动回退到外网样本或内置合成，不影响其它功能。
+# ============================================================
+SAMPLE_SR = 32000
+SAMPLE_PRESETS = {"piano": 0, "epiano": 4, "strings": 48, "guzheng": 107, "musicbox": 10}
+SAMPLE_DIR = CACHE_DIR / "sf_samples"
+_SMP = {"lock": threading.Lock(), "synth": None, "sfid": None, "tried": False}
+
+
+def _sample_sf_path():
+    for p in (CACHE_DIR / "sf" / "GeneralUser.sf2", TMP / "GeneralUser.sf2"):
+        if p.exists():
+            return p
+    return None
+
+
+def _sample_synth():
+    """懒加载 SoundFont（按字节流读入：Windows 下中文路径直接传路径会加载失败）。"""
+    if _SMP["synth"] is not None:
+        return _SMP["synth"]
+    if _SMP["tried"]:
+        return None
+    _SMP["tried"] = True
+    p = _sample_sf_path()
+    if not p:
+        return None
+    try:
+        from tinysoundfont import Synth
+        s = Synth(samplerate=SAMPLE_SR, gain=0)
+        _SMP["sfid"] = s.sfload(p.read_bytes())
+        _SMP["synth"] = s
+        return s
+    except Exception as e:
+        LOG.warning("本地音色库不可用，试听回退外网/合成音色：%s", e)
+        return None
+
+
+def _render_sample_wav(timbre, midi, secs=2.0):
+    """单音渲染成 32 kHz 单声道 16-bit WAV；尾部淡出 + 归一到 0.9，避免不同音之间忽大忽小。"""
+    import numpy as np
+    import io
+    import wave
+    with _SMP["lock"]:
+        s = _sample_synth()
+        if s is None:
+            return None
+        try:
+            s.program_select(0, _SMP["sfid"], 0, SAMPLE_PRESETS[timbre])
+            s.control_change(0, 7, 120)
+            s.control_change(0, 10, 64)
+            s.noteon(0, int(midi), 100)
+            block = 512
+            n = int(secs * SAMPLE_SR) // block
+            buf = np.zeros((block, 2), dtype=np.float32)
+            mv = memoryview(buf)
+            chunks = []
+            for i in range(n):
+                if i == n - 8:
+                    s.noteoff(0, int(midi))
+                m = s.generate(block, mv)
+                chunks.append(np.frombuffer(m, dtype=np.float32).reshape(block, 2).copy())
+            s.notes_off(0)
+        except Exception as e:
+            LOG.warning("本地音色渲染失败 timbre=%s midi=%s：%s", timbre, midi, e)
+            return None
+    a = np.concatenate(chunks).mean(axis=1)
+    fade = int(0.12 * SAMPLE_SR)
+    a[-fade:] *= np.linspace(1.0, 0.0, fade, dtype=np.float32)
+    peak = float(np.abs(a).max())
+    if peak > 1e-5:
+        a = a * (0.9 / peak)
+    pcm = (np.clip(a, -1.0, 1.0) * 32767.0).astype(np.int16)
+    bio = io.BytesIO()
+    with wave.open(bio, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(SAMPLE_SR)
+        w.writeframes(pcm.tobytes())
+    return bio.getvalue()
+
+
+@app.get("/api/sample/{timbre}/{midi}")
+def api_sample(timbre: str, midi: int):
+    if timbre not in SAMPLE_PRESETS or not (21 <= midi <= 108):
+        raise HTTPException(status_code=404, detail="没有这段样本")
+    f = SAMPLE_DIR / f"{timbre}_{midi}.wav"
+    if f.exists():
+        data = f.read_bytes()
+    else:
+        data = _render_sample_wav(timbre, midi)
+        if data is None:
+            raise HTTPException(status_code=404, detail="本地音色库未安装")
+        try:
+            SAMPLE_DIR.mkdir(parents=True, exist_ok=True)
+            f.write_bytes(data)
+        except Exception:
+            pass
+    return Response(content=data, media_type="audio/wav",
+                    headers={"Cache-Control": "public, max-age=604800"})
 
 
 # ============================================================
