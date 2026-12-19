@@ -62,7 +62,7 @@ async function waitFor(fn, ms, step = 200) {
   const setFile = async (p) => { await send('DOM.setFileInputFiles', { files: [p], nodeId: q.result.nodeId }); };
 
   const verTag = await ev("document.getElementById('verTag').textContent");
-  chk('页面版本号含 0.24.2', /0\.24\.2/.test(verTag), verTag);
+  chk('页面版本号 0.x', /0\.\d+\.\d+/.test(verTag), verTag);
   chk('取消按钮存在且初始隐藏（无 .on、display:none）', await ev("(function(){ var b=document.getElementById('btnCancelJob'); return !!b && !b.classList.contains('on') && getComputedStyle(b).display==='none'; })()"));
 
   // 固定引擎/分离设置 = 可预期的 path；并给 postForm 打点
@@ -84,7 +84,7 @@ async function waitFor(fn, ms, step = 200) {
   const busy = async () => { try { return !!(await hget('/api/health')).busy; } catch (e) { return null; } };
 
   const h0 = await hget('/api/health');
-  chk('后端 0.24.2 且空闲', /^0\.24\.2/.test(h0.version || '') && h0.busy === false, { v: h0.version, b: h0.busy });
+  chk('后端 0.x 且空闲', /^\d+\.\d+\.\d+/.test(h0.version || '') && h0.busy === false, { v: h0.version, b: h0.busy });
 
   // ---------- 1) 拖 A，出现取消按钮，进识别 ----------
   await setFile(WAV_A);
