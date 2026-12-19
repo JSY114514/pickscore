@@ -16,8 +16,10 @@ function grab(name){
   if (end < 0) throw new Error(name + ' 括号没配平');
   return SRC.slice(i, end);
 }
-const code = 'var HAND_SPLIT = 58;\n' + grab('handOfMidi') + '\n' + grab('splitHands') + '\nreturn splitHands;';
-const splitHands = new Function(code)();
+const code = 'var HAND_SPLIT = 58;\n' + grab('normHandSpan') + '\n' + grab('handOfMidi') + '\n' + grab('splitHands') + '\nreturn {splitHands: splitHands, normHandSpan: normHandSpan};';
+const _F = new Function(code)();
+const splitHands = _F.splitHands;
+const normHandSpan = _F.normHandSpan;
 
 let pass = 0, fail = 0;
 function ck(name, cond, extra){
@@ -76,6 +78,23 @@ fixtures.forEach((f, i) => {
 const h = splitHands(fixtures[5].notes, 14);
 ck('前端：高音锁左手', h[0] === 2, h);
 ck('前端：锁左 + 自由高音 → 自由音去右', JSON.stringify(splitHands(fixtures[7].notes, 14)) === '[2,1]');
+
+// 手型跨度归一：前后端同口径（<=0→14，其余夹 8..24）
+const spanCases = [-1, 0, 4, 8, 12, 14, 18, 24, 30, 'x'];
+const pySpanCode = [
+  'import sys, json',
+  'sys.path.insert(0, "D:/拾谱/server")',
+  'import hands',
+  'vals = json.loads(sys.argv[1])',
+  'out = []',
+  'for v in vals:',
+  '    out.append(hands.norm_span(v))',
+  'print(json.dumps(out))'
+].join('\n');
+const pySpans = JSON.parse(execFileSync(py, ['-X', 'utf8', '-c', pySpanCode, JSON.stringify(spanCases)], { encoding: 'utf8' }).trim());
+spanCases.forEach((v, i) => {
+  ck('normHandSpan(' + JSON.stringify(v) + ') 与后端一致 → ' + pySpans[i], normHandSpan(v) === pySpans[i], normHandSpan(v));
+});
 
 console.log('\n==== ' + pass + '/' + (pass + fail) + ' 通过 ====');
 process.exit(fail ? 1 : 0);
