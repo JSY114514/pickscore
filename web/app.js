@@ -1589,6 +1589,18 @@ function setPlayPos(bar, t){
   if (!follow.bars){ e.textContent = ''; return }
   e.textContent = '第 ' + Math.min(follow.bars, Math.max(1, bar + 1)) + '/' + follow.bars + ' 小节 · '
                 + fmtClock(t) + ' / ' + fmtClock(follow.dur);
+  setSeekUI(t);
+}
+
+/* 进度条：跟播放头同步；用户正在拖的时候不抢（松手 change 才跳） */
+var seekUI = { drag: false };
+function setSeekUI(t){
+  var sk = document.getElementById('playSeek');
+  if (!sk || seekUI.drag) return;
+  var dur = follow.dur || 0;
+  var f = dur > 0 ? Math.max(0, Math.min(1, (t || 0) / dur)) : 0;
+  sk.value = String(Math.round(f * 1000));
+  try { sk.style.setProperty('--p', (f * 100).toFixed(1) + '%') } catch(e){}
 }
 
 function followStop(){
@@ -1962,7 +1974,8 @@ var TIMBRES = {
 };
 
 var synth = {
-  playing:false, pending:false, loadToken:0, timer:null, master:null,
+  playing:false, pending:false, paused:false, loadToken:0, timer:null, master:null,
+  t0:0, base:0,                  // 本次起播的音频基准时钟与起播秒（暂停后恢复跟播要复用）
   timbre:'piano', speed:1, metronome:false, loop:false
 };
 
@@ -2153,10 +2166,48 @@ function syncPlayBtn(){
     b.classList.add('primary');
     return;
   }
+  /* 分谱时试听也只放那一只手，按钮上写明白，免得以为是没声了 */
+  var lab = '▶ 试听';
+  if (state.handMode === 'right') lab = '▶ 试听 · 右手';
+  else if (state.handMode === 'left') lab = '▶ 试听 · 左手';
   b.innerHTML = synth.playing
-    ? '<span class="playing-dot"></span>停止'
-    : '▶ 试听';
+    ? (synth.paused ? '▶ 继续' : '<span class="playing-dot"></span>⏸ 暂停')
+    : lab;
   b.classList.toggle('primary', synth.playing);
+  var st = document.getElementById('btnStop');
+  if (st) st.disabled = !synth.playing;
+}
+
+/* 暂停 / 继续：直接挂起 AudioContext —— 音频时钟、已排的音符、跟播用的 currentTime
+   会一起冻住，恢复后从同一毫秒接上，不用重新取音色。 */
+function pauseAudio(){
+  if (!synth.playing || synth.paused || !audioCtx) return;
+  synth.paused = true;
+  if (follow.raf){ try { (follow.caf || cancelAnimationFrame)(follow.raf) } catch(e){} follow.raf = 0 }
+  try { audioCtx.suspend() } catch(e){}
+  syncPlayBtn();
+}
+
+function resumeAudio(){
+  if (!synth.playing || !synth.paused || !audioCtx) return;
+  synth.paused = false;
+  try { audioCtx.resume() } catch(e){}
+  followStart(audioCtx, synth.t0, synth.base);
+  syncPlayBtn();
+}
+
+/* 试听主按钮：没放 → 开始；在放 → 暂停；暂停 → 继续；取音色途中点 → 取消 */
+function togglePlay(){
+  if (!state.notes || !state.notes.length){
+    alert('还没有音符可以试听，先传一段音频或 MIDI。');
+    return;
+  }
+  if (synth.pending){ stopAudio(); return }
+  if (synth.playing){
+    if (synth.paused) resumeAudio(); else pauseAudio();
+    return;
+  }
+  playNoteSequence();
 }
 
 function ensureCtx(){
@@ -2170,6 +2221,7 @@ function ensureCtx(){
 function stopAudio(){
   synth.loadToken = (synth.loadToken || 0) + 1;   /* 让还在路上的音色请求作废 */
   synth.pending = false;
+  synth.paused = false;
   if (synth.timer){ clearInterval(synth.timer); synth.timer = null }
   var ctx = audioCtx, m = synth.master;
   synth.playing = false;
@@ -2508,6 +2560,68 @@ function applyHandVolume(){
   }
 }
 
+/* 一个试听事件属于哪只手：buildEvents 已经按 hands.py 同一套判据写好 hand（1 右 / 2 左），
+   只有极老的调用没带才退回旧的音高阈值。 */
+function evHand(e){
+  if (e.hand === 1 || e.hand === 2) return e.hand;
+  return e.midi >= HAND_SPLIT ? 1 : 2;
+}
+
+/* 把 buildEvents 的全曲事件表裁成「这一次要放的」：
+   · base 之前已经结束的音不要，跨过 base 的长音从 0 秒起；
+   · 谱面选了右手分谱 / 左手分谱时只留那一只手的音 —— 谱上写一只手，耳朵也只听见一只手。
+   以前这里 push 新对象时把 hand 丢了，voice() 退回「midi >= 58 就是右手」，
+   55–61 的边界音和三连音组的归属跟分谱对不上（独奏 / 推子会分错轨）。 */
+function prepareEvents(all, base, handMode){
+  var out = [], i, e, s, d, h;
+  for (i = 0; i < all.length; i++){
+    e = all[i];
+    if (e.t + e.dur <= base + 0.02) continue;
+    h = evHand(e);
+    if (handMode === 'right' && h !== 1) continue;
+    if (handMode === 'left' && h !== 2) continue;
+    s = e.t - base; d = e.dur;
+    if (s < 0){ d += s; s = 0 }
+    out.push({ t: s, dur: Math.max(0.05, d), midi: e.midi, vel: e.vel, hand: h });
+  }
+  return out;
+}
+
+/* 节拍器要响哪些拍：[{ i: 全曲第几拍(0 基), t: 该拍的绝对秒 }]，只取起播位置之后的。
+   以前 beatIdx 固定从 0 起、click() 直接用 tm.tOf(i*beatGrid) 的绝对秒：
+   点谱面或拖进度条跳到第 20 小节，节拍器还是按第 1 拍往后响，跟耳朵听到的对不上。 */
+function beatWindow(tm, beatGrid, base, totalBeats){
+  var out = [], i, t;
+  if (!(beatGrid > 0) || !(totalBeats > 0)) return out;
+  for (i = 0; i < totalBeats; i++){
+    t = tm.tOf(i * beatGrid);
+    if (t >= base - 1e-6) out.push({ i: i, t: t });
+  }
+  return out;
+}
+
+function handTip(){
+  if (state.handMode === 'right') return '右手分谱 · 只播右手';
+  if (state.handMode === 'left') return '左手分谱 · 只播左手';
+  return '';
+}
+
+/* 试听用的时间轴与总小节数（试听、进度条共用同一份算法，避免两处口径漂） */
+function playbackTimeline(){
+  var tm = makeTimeMap(state.bpm, state.timeSig, state.tempos, synth.speed || 1, state.gridTimes);
+  var bars = (state.abcMap && state.abcMap.bars) || (function(){
+    var m = 1;
+    state.notes.forEach(function(n){
+      /* ceil 而不是 floor+1：正好落在小节线上的收尾音不该多算出一个空小节
+         （否则「第 x/y 小节」和进度条末尾会多出一小节） */
+      var b = Math.ceil((n.start + n.dur) / tm.barLen);
+      if (b > m) m = b;
+    });
+    return m;
+  })();
+  return { tm: tm, bars: bars };
+}
+
 function playNoteSequence(opt){
   opt = opt || {};
   if (!state.notes || !state.notes.length){
@@ -2520,19 +2634,10 @@ function playNoteSequence(opt){
   if (!ctx){ alert('这个浏览器不支持 Web Audio，试听用不了。'); return }
 
   var T = TIMBRES[synth.timbre] || TIMBRES.piano;
-  var tm = makeTimeMap(state.bpm, state.timeSig, state.tempos, synth.speed || 1, state.gridTimes);
+  var tl = playbackTimeline(), tm = tl.tm, bars = tl.bars;
   var all = buildEvents(state.notes, tm);
   if (!all.length){ alert('没有可发声的音符。'); return }
 
-  /* 跟播需要「每小节起始秒」，这里一次算好（tempos 是逐小节实测 BPM） */
-  var bars = (state.abcMap && state.abcMap.bars) || (function(){
-    var m = 1;
-    state.notes.forEach(function(n){
-      var b = Math.floor((n.start + n.dur) / tm.barLen);
-      if (b + 1 > m) m = b + 1;
-    });
-    return m;
-  })();
   followLayout();
   followTimeline(tm, bars);
 
@@ -2541,14 +2646,30 @@ function playNoteSequence(opt){
   var base = 0;
   if (opt.fromBar != null) base = Math.max(0, tm.tOf(Math.max(0, opt.fromBar) * tm.barLen));
   else if (opt.from) base = Math.max(0, opt.from);
-  var evs = [];
-  all.forEach(function(e){
-    if (e.t + e.dur <= base + 0.02) return;
-    var s = e.t - base, d = e.dur;
-    if (s < 0){ d += s; s = 0 }
-    evs.push({ t: s, dur: Math.max(0.05, d), midi: e.midi, vel: e.vel });
-  });
-  if (!evs.length){ stopAudio(); return }
+  var hmode = state.handMode || 'both';
+  var evs = prepareEvents(all, base, hmode);
+  /* 拖到最尾 / 点在末尾休止上：进度条按小节线算总长，最后一个音可能比总长早结束
+     （收尾是休止符），按 base 裁完一个音都不剩 → 听感就是「拖到最尾没声了」。
+     把 base 退回到最后一个音的结束前 0.2 s，尾巴总能放出来。 */
+  if (!evs.length && base > 0){
+    var lastEnd = 0, k, hk;
+    for (k = 0; k < all.length; k++){
+      hk = evHand(all[k]);
+      if (hmode === 'right' && hk !== 1) continue;
+      if (hmode === 'left' && hk !== 2) continue;
+      if (all[k].t + all[k].dur > lastEnd) lastEnd = all[k].t + all[k].dur;
+    }
+    if (lastEnd > 0 && base > lastEnd - 0.05){
+      base = Math.max(0, lastEnd - 0.2);
+      evs = prepareEvents(all, base, hmode);
+    }
+  }
+  if (!evs.length){
+    stopAudio();
+    setTip(hmode === 'right' ? '右手分谱里没有音符可试听' : (hmode === 'left' ? '左手分谱里没有音符可试听' : '这个位置之后没有音符了'));
+    return;
+  }
+  if (hmode !== 'both') setTip(hmode === 'right' ? '右手分谱 · 只播右手' : '左手分谱 · 只播左手');
 
   /* 先把用到的音高采样合成好，播放期间就不会有生成采样造成的顿挫 */
   var need = {}, nl = [];
@@ -2566,7 +2687,7 @@ function playNoteSequence(opt){
   }).then(function(){
     if (synth.loadToken !== token) return;
     synth.pending = false;
-    setTip('');
+    setTip(handTip());
     syncPlayBtn();
     startPlayback();
   });
@@ -2602,7 +2723,8 @@ function playNoteSequence(opt){
   var clickBuf = makeClickBuffer(ctx);
   var perBar = (state.timeSig && state.timeSig.beats) || 4;
   var beatGrid = tm.barLen / perBar;            /* 一拍 = 几格 */
-  var totalBeats = 0;
+  var totalBeats = Math.max(1, bars * perBar);
+  var beats = beatWindow(tm, beatGrid, base, totalBeats);   /* 起播位置之后的所有拍 */
 
   /* 同时发声的音越多，单音越轻，否则十指全下必然爆音 */
   var maxPoly = (function(){
@@ -2617,7 +2739,6 @@ function playNoteSequence(opt){
 
   var endAt = 0;
   evs.forEach(function(e){ if (e.t + e.dur > endAt) endAt = e.t + e.dur });
-  totalBeats = Math.ceil(endAt / 0.05) + 16;    /* 节拍器上界，终止由 <= endAt 的条件判 */
 
   /* 踏板：payload 的 pedals 是 97 条「真实演奏秒」的踩下/抬起区间，之前一次都没用上。
      折到播放时间轴上（跟着 base 和速度一起挪），发音节点按它延音 —— 踏板延音和混响尾
@@ -2716,22 +2837,26 @@ function playNoteSequence(opt){
 
   synth.master = master;
   synth.playing = true;
+  synth.paused = false;
+  synth.t0 = t0; synth.base = base;
   syncPlayBtn();
   followStart(ctx, t0, base);          /* 谱面跟着走 */
 
   var idx = 0, beatIdx = 0;
   /* 分窗调度：只提前 0.9 秒铺节点，长曲也不会一次建上万个源 */
   function pump(){
-    if (!synth.playing) return;
+    if (!synth.playing || synth.paused) return;
     var horizon = ctx.currentTime + 0.9 - t0;
     var guard = 0;
     while (idx < evs.length && evs[idx].t < horizon && guard++ < 400){
       voice(evs[idx]); idx++;
     }
     if (synth.metronome){
-      while (beatIdx < totalBeats && tm.tOf(beatIdx * beatGrid) < horizon
-             && tm.tOf(beatIdx * beatGrid) <= endAt + 0.1){
-        click(t0 + tm.tOf(beatIdx * beatGrid), beatIdx % perBar === 0);
+      while (beatIdx < beats.length && (beats[beatIdx].t - base) < horizon
+             && (beats[beatIdx].t - base) <= endAt + 0.1){
+        var bt = t0 + (beats[beatIdx].t - base);
+        /* 中途才勾上节拍器时，已经过去的拍不补响（AudioContext 把过去时间当「立刻」） */
+        if (bt >= ctx.currentTime - 0.03) click(bt, beats[beatIdx].i % perBar === 0);
         beatIdx++;
       }
     }
@@ -3390,14 +3515,30 @@ function initUI(){
     });
   });
   applyHandVolume();
+  syncPlayBtn();
 
   // 左右手分谱（v0.21.0）：双手合谱 / 右手分谱 / 左手分谱。
   // 左手低音区在简谱里只能堆下加点（点墙），分谱后每只手各出一张单谱。
-  // 选择记在本地，换歌、重开都保持。
+  // 选择记在本地，换歌、重开都保持。v0.22.0 起试听也跟着分谱走：谱上只有哪只手，耳朵就只听见哪只手。
   var hmSel = document.getElementById('handModeSel');
   if (hmSel){
     hmSel.value = state.handMode || 'both';      // 反映上次的选择
-    hmSel.addEventListener('change', function(){ switchHandMode(hmSel.value) });
+    hmSel.addEventListener('change', function(){
+      switchHandMode(hmSel.value);
+      if (state.handMode !== hmSel.value) return;      // 静态模式被还原，后面的事都不做
+      /* 分谱 = 只听那一只手：把另一只手的「独奏」勾去掉，免得两个条件一叠变成全程静音 */
+      if (state.handMode === 'right'){ var sl = document.getElementById('soloL'); if (sl) sl.checked = false }
+      else if (state.handMode === 'left'){ var sr0 = document.getElementById('soloR'); if (sr0) sr0.checked = false }
+      applyHandVolume();
+      syncPlayBtn();
+      setTip(handTip());
+      /* 正在放就从当前小节按新的手重起 */
+      if (synth.playing){
+        var b0 = Math.max(0, follow.bar);
+        stopAudio();
+        setTimeout(function(){ playNoteSequence({ fromBar: b0 }) }, 300);
+      }
+    });
   }
 
   // 专业谱面工具条
@@ -3482,7 +3623,70 @@ function initUI(){
   });
 
   // 工具栏
-  document.getElementById('btnPlay').addEventListener('click', playNoteSequence);
+  document.getElementById('btnPlay').addEventListener('click', togglePlay);
+  var bStop = document.getElementById('btnStop');
+  if (bStop) bStop.addEventListener('click', stopAudio);
+
+  // 试听进度条：拖的时候只预览「第几小节 · 时间」，松手才真正跳（跳 = 从那一秒接着放）
+  var sk = document.getElementById('playSeek');
+  if (sk){
+    function seekTarget(){
+      var tl = playbackTimeline();
+      followLayout();
+      followTimeline(tl.tm, tl.bars);
+      var dur = follow.dur || 0;
+      var t = (sk.value / 1000) * dur;
+      return { t: t, dur: dur };
+    }
+    sk.addEventListener('input', function(){
+      if (!state.notes || !state.notes.length) return;
+      seekUI.drag = true;
+      var st = seekTarget();
+      var bar = followBarAt(st.t);
+      var el = document.getElementById('playPos');
+      if (el && follow.bars){
+        el.textContent = '第 ' + Math.min(follow.bars, Math.max(1, bar + 1)) + '/' + follow.bars + ' 小节 · '
+                       + fmtClock(st.t) + ' / ' + fmtClock(st.dur);
+      }
+      try { sk.style.setProperty('--p', (sk.value / 10).toFixed(1) + '%') } catch(e){}
+    });
+    sk.addEventListener('change', function(){
+      seekUI.drag = false;
+      if (!state.notes || !state.notes.length) return;
+      var st = seekTarget();
+      var t = st.t;
+      if (t >= st.dur - 0.05) t = Math.max(0, st.dur - 0.2);   /* 拖到最尾：从结尾前一点重放，不然没有可放的音 */
+      seekPlayback(t);
+    });
+  }
+
+  // 试听快捷键：空格 = 播放 / 暂停，Esc = 停止，← / → = 上一小节 / 下一小节（播放中）
+  document.addEventListener('keydown', function(ev){
+    if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
+    var tg = ev.target || {};
+    var tag = String(tg.tagName || '').toLowerCase();
+    if (tag === 'input' || tag === 'textarea' || tag === 'select' || tg.isContentEditable) return;
+    var ae = document.activeElement;
+    if (ae && ae !== document.body){
+      var at = String(ae.tagName || '').toLowerCase();
+      if (at === 'input' || at === 'textarea' || at === 'select' || at === 'button' || ae.isContentEditable) return;
+    }
+    var ne = document.getElementById('noteEdit');
+    if (ne && ne.style.display === 'block') return;      /* 改谱浮层开着时不抢键 */
+    if (ev.code === 'Space' || ev.key === ' ' || ev.key === 'Spacebar'){
+      if (!state.notes || !state.notes.length) return;
+      ev.preventDefault();
+      togglePlay();
+    } else if (ev.key === 'Escape'){
+      if (synth.playing || synth.pending) stopAudio();
+    } else if (ev.key === 'ArrowLeft' || ev.key === 'ArrowRight'){
+      if (!synth.playing || !follow.bars) return;
+      ev.preventDefault();
+      var nb = Math.max(0, Math.min(follow.bars - 1,
+        Math.max(0, follow.bar) + (ev.key === 'ArrowRight' ? 1 : -1)));
+      seekPlaybackBar(nb);
+    }
+  });
   var tSel = document.getElementById('timbreSel');
   if (tSel){
     tSel.addEventListener('change', function(){
