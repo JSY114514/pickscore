@@ -451,6 +451,27 @@ input[type=text]::placeholder{color:var(--faint)}
 }
 .playpos.on{ color:#BFE0FF }
 
+/* 试听进度条（v0.22.0）：跟播放头同步，可拖可点 */
+.seekbar{
+  flex:1 1 100%; display:flex; align-items:center; padding:3px 2px 0;
+}
+.seekbar input[type=range]{
+  -webkit-appearance:none; appearance:none; width:100%; height:4px; border-radius:999px;
+  background:linear-gradient(90deg, var(--mint) 0%, var(--mint) var(--p,0%), rgba(255,255,255,.10) var(--p,0%));
+  outline:none; cursor:pointer; margin:0;
+}
+.seekbar input[type=range]::-webkit-slider-thumb{
+  -webkit-appearance:none; width:12px; height:12px; border-radius:50%;
+  background:#E9EEF9; border:2px solid rgba(111,227,196,.9); cursor:pointer;
+  box-shadow:0 0 0 3px rgba(111,227,196,.12);
+}
+.seekbar input[type=range]::-moz-range-thumb{
+  width:12px; height:12px; border-radius:50%; background:#E9EEF9;
+  border:2px solid rgba(111,227,196,.9); cursor:pointer;
+}
+.seekbar input[type=range]::-moz-range-track{ height:4px; border-radius:999px; background:transparent }
+.tools .btn:disabled{ opacity:.42; cursor:not-allowed; filter:none }
+
 /* ---------- v0.20.9 曲谱库 ---------- */
 .hist-head{ display:flex; align-items:flex-end; gap:14px; justify-content:space-between;
   padding:18px 22px 12px; flex-wrap:wrap }
