@@ -3066,7 +3066,9 @@ function drawWave(audioBuffer){
 /* ---------- 9. 主流程 ---------- */
 function setProgress(p, label){
   document.getElementById('prog').classList.add('on');
-  document.getElementById('barFill').style.width = Math.round(p * 100) + '%';
+  var _bf = document.getElementById('barFill');
+  if (_bf.style.background) _bf.style.background = '';   /* v0.24.2：清掉上一次「已取消」/报错留下的渐变 */
+  _bf.style.width = Math.round(p * 100) + '%';
   document.getElementById('progLabel').textContent = label || '';
 }
 /* 转谱流水线：后端每进一个阶段就写一次 /api/progress，这里 450ms 轮询一次画出来 */
@@ -3082,6 +3084,7 @@ var PIPE = [
   {k:'layout',     t:'排版', w:0.95}
 ];
 var pipeTimer = null;
+var pipeGen = 0;   /* v0.24.2：每次 startPipe/stopPipe +1；在途的 /api/progress 响应回来发现代数不对就丢弃（否则取消后还会把旧文案写回去） */
 var pipeSeen = {}, pipeT0 = 0, pipeAudio = 0, pipeIdx = -1, pipeHold = false;
 
 
@@ -3144,11 +3147,13 @@ function drawPipe(stage, label, extra, elapsed){
 }
 
 function stopPipe(){
+  pipeGen++;
   if (pipeTimer){ clearInterval(pipeTimer); pipeTimer = null }
 }
 
 function startPipe(job){
   stopPipe();
+  var myGen = pipeGen;
   pipeSeen = {}; pipeT0 = Date.now(); pipeAudio = 0; pipeIdx = -1; pipeHold = false;
   drawPipe('upload', '上传音频…', null, 0);
   var wrap = document.getElementById('prog');
@@ -3157,7 +3162,8 @@ function startPipe(job){
     fetch('api/progress?job=' + encodeURIComponent(job))
       .then(function(r){ return r.json() })
       .then(function(d){
-        if (!d || !d.stage || pipeHold) return;
+        if (myGen !== pipeGen) return;      /* 已 stopPipe / 已开新任务：在途响应作废 */
+        if (!d || !d.stage || pipeHold || d.cancelled) return;
         if (d.extra && d.extra.audioSec) pipeAudio = d.extra.audioSec;
         if (pipeSeen[d.stage] == null) pipeSeen[d.stage] = (Date.now() - pipeT0) / 1000;
         /* 识别阶段一结束就用地道实测时间校准倍率，下次开跑更准 */
@@ -3171,23 +3177,72 @@ function startPipe(job){
 }
 
 /* 用 XHR 而不是 fetch：只有它能拿到上传进度 */
-function postForm(url, fd, onUp){
+function postForm(url, fd, onUp, ctl){
   return new Promise(function(resolve, reject){
     var xhr = new XMLHttpRequest();
+    if (ctl) ctl.xhr = xhr;
     xhr.open('POST', url);
     xhr.upload.onprogress = function(e){
       if (onUp && e.lengthComputable && e.total) onUp(e.loaded / e.total);
     };
     xhr.onload = function(){
+      if (ctl) ctl.xhr = null;
       var body = null;
       try { body = JSON.parse(xhr.responseText) } catch (e) {}
       if (xhr.status >= 200 && xhr.status < 300) return resolve(body);
       var detail = (body && body.detail) ? body.detail : '';
       reject(new Error('后端返回 ' + xhr.status + (detail ? '：' + detail : '')));
     };
-    xhr.onerror = function(){ reject(new Error('连不上后端（127.0.0.1:8000 起来了吗）')) };
+    xhr.onerror = function(){ if (ctl) ctl.xhr = null; reject(new Error('连不上后端（127.0.0.1:8000 起来了吗）')) };
+    /* v0.24.2：取消 / 拖新文件时 abort() 走的是 onabort（不是 onerror） */
+    xhr.onabort = function(){
+      if (ctl) ctl.xhr = null;
+      var e = new Error('已取消'); e.cancelled = true; reject(e);
+    };
     xhr.send(fd);
   });
+}
+
+/* ---------- v0.24.2：取消当前转谱任务 ----------
+   以前点错了音频没法中途取消，只能干等它转完；而后端同一时刻只跑一个重任务，
+   再拖正确的音频进来会撞 409、在前端排队等上一份跑完。
+   现在 JOB.cur 记着当前任务；点「取消」或拖入新文件都会先把它作废并把 job 报给
+   后端 /api/cancel（后端在阶段之间 + Transkun 每段推理前看标记就停，信号量立即
+   释放），下一份马上开跑。JOB.seq 每开始 / 取消一次 +1，在途的旧流程看到序号变了
+   就自己安静退出，不会来抢进度条。 */
+var JOB = { seq: 0, cur: null };
+
+function showCancelBtn(on){
+  var b = document.getElementById('btnCancelJob');
+  if (b) b.classList.toggle('on', !!on);
+}
+
+function cancelActiveJob(msg){
+  JOB.seq++;
+  var c = JOB.cur;
+  JOB.cur = null;
+  if (c){
+    c.ctl.cancelled = true;
+    if (c.ctl.xhr){ try{ c.ctl.xhr.abort() }catch(e){} c.ctl.xhr = null; }
+    if (c.abort){ try{ c.abort() }catch(e){} }
+    try { fetch('api/cancel?job=' + encodeURIComponent(c.job), { method: 'POST' }).catch(function(){}) } catch (e) {}
+  }
+  stopPipe();
+  showCancelBtn(false);
+  if (c && msg !== false){
+    var mySeq = JOB.seq;
+    setProgress(0, msg || '已取消 · 可以重新选文件了');
+    var bf = document.getElementById('barFill');
+    if (bf) bf.style.background = 'linear-gradient(90deg,#9AA7B8,#C9D3E0)';
+    setTimeout(function(){
+      if (JOB.seq !== mySeq) return;      /* 期间已开了新任务：别把新任务的进度区收掉 */
+      if (bf) bf.style.background = '';
+      var pg = document.getElementById('prog');
+      if (pg) pg.classList.remove('on');
+      if (bf) bf.style.width = '0%';
+    }, 1600);
+  }
+  return !!c;
 }
 
 function hideProgress(){
@@ -3395,8 +3450,11 @@ function applyBackendResult(data, title){
 }
 
 async function handleFile(file){
+  var myJobSeq = 0;
   try{
     stopAudio();                 /* v0.24.0：拖新文件进来，旧曲的试听立刻停 */
+    var hadPrev = !!JOB.cur;    /* v0.24.2：上一份还没转完 → 直接取消（并通知后端停掉），不等它跑完 */
+    if (JOB.cur) cancelActiveJob(false);
     document.getElementById('result').classList.remove('on');
     document.getElementById('wave').style.display = 'none';
     var name = file.name.replace(/\.[^.]+$/, '');
@@ -3444,7 +3502,13 @@ async function handleFile(file){
       setTimeout(warmReal, 900);     /* v0.23.0：拖 MIDI 进来也趁闲时预热音色，点试听不用等 */
 
     } else if (await probeBackend()){
+      /* v0.24.2：记任务序号 + 注册 JOB.cur（「取消」按钮与「拖新文件自动取消旧的」都靠它） */
+      JOB.seq++;
+      myJobSeq = JOB.seq;
       var job = 'j' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+      var ctl = { xhr: null, cancelled: false };
+      JOB.cur = { job: job, ctl: ctl };
+      showCancelBtn(true);
       var fd = new FormData();
       fd.append('file', file);
       var eng = (document.getElementById('engineSel') || {}).value || 'auto';
@@ -3454,40 +3518,58 @@ async function handleFile(file){
       var qs = 'job=' + job + '&engine=' + encodeURIComponent(eng) +
                '&separate=' + encodeURIComponent(sep) + '&mode=' + encodeURIComponent(md);
       var data = null, tries = 0;
-      while (true){
-        try {
-          data = await postForm('api/transcribe?' + qs, fd, function(frac){
-            drawPipe('upload', '上传音频 ' + Math.round(frac * 100) + '%', null, 0);
-          });
-          break;
-        } catch (e1){
-          var msg1 = e1.message || '';
-          if (msg1.indexOf('409') >= 0 && tries < 12){
-            /* 后端同一时刻只跑一个任务。以前是死等 5/10/15 秒再撞一次 —— 一首 4 分钟的
-               歌转谱要 200 秒以上，三次撞完必然还是 409，用户看到的就是「报错」。
-               改成贴着 /api/health 的 busySec 实时等：它一闲下来立刻重试，不猜时间。 */
-            tries++;
-            pipeHold = true;
-            pipeSeen = {}; pipeIdx = -1;
-            var waited = 0;
-            while (waited < 900){
-              var hh = null;
-              try { hh = await (await fetch('api/health', { cache: 'no-store' })).json() } catch (_) {}
-              if (!hh || !hh.busy) break;
-              var bs = Math.round(hh.busySec || 0);
-              setProgress(0.04, '后端正在处理上一份（已跑 ' + bs + ' 秒），本份排队中，转完自动开始…');
-              drawPipe('upload', '后端正在处理上一份（已跑 ' + bs + ' 秒），排队等待中…', null, 0);
-              await new Promise(function(r){ setTimeout(r, 3000) });
-              waited += 3;
+      var stale = function(){ return myJobSeq !== JOB.seq || ctl.cancelled };
+      try {
+        while (true){
+          if (stale()) return;
+          try {
+            data = await postForm('api/transcribe?' + qs, fd, function(frac){
+              if (stale()) return;
+              drawPipe('upload', '上传音频 ' + Math.round(frac * 100) + '%', null, 0);
+            }, ctl);
+            break;
+          } catch (e1){
+            if (stale()) return;                 /* 已点取消 / 已被新文件顶掉：静默退出 */
+            var msg1 = e1.message || '';
+            if (msg1.indexOf('409') >= 0 && tries < 12){
+              /* 后端同一时刻只跑一个任务。以前是死等 5/10/15 秒再撞一次 —— 一首 4 分钟的
+                 歌转谱要 200 秒以上，三次撞完必然还是 409，用户看到的就是「报错」。
+                 改成贴着 /api/health 的 busySec 实时等：它一闲下来立刻重试，不猜时间。
+                 v0.24.2：等待期间也可取消（1.2 s 一步轮询，随时能走）。 */
+              tries++;
+              pipeHold = true;
+              pipeSeen = {}; pipeIdx = -1;
+              var waited = 0;
+              while (waited < 900){
+                if (stale()) return;
+                var hh = null;
+                try { hh = await (await fetch('api/health', { cache: 'no-store' })).json() } catch (_) {}
+                if (stale()) return;
+                if (!hh || !hh.busy) break;
+                var bs = Math.round(hh.busySec || 0);
+                /* 上一份是我们刚叫停的 → 文案别写「处理上一份」，写「正在停止」，否则用户以为没取消成功。
+                   注意后面紧跟 drawPipe：它会把 progLabel 覆盖成自己的 label，所以两处必须给同一句文案。 */
+                var qmsg = hadPrev
+                  ? '正在停止上一份（它已跑 ' + bs + ' 秒），本份马上开始…（点「取消」可放弃）'
+                  : '后端正在处理上一份（已跑 ' + bs + ' 秒），本份排队中，转完自动开始…（点「取消」可放弃）';
+                setProgress(0.04, qmsg);
+                drawPipe('upload', qmsg, null, 0);
+                await new Promise(function(r){ setTimeout(r, 1200) });
+                waited += 1.2;
+              }
+              if (stale()) return;
+              fd = new FormData();
+              fd.append('file', file);
+              pipeHold = false;
+              continue;
             }
-            fd = new FormData();
-            fd.append('file', file);
-            pipeHold = false;
-            continue;
+            throw e1;
           }
-          throw e1;
         }
+      } finally {
+        if (JOB.cur && JOB.cur.job === job){ JOB.cur = null; showCancelBtn(false); }
       }
+      if (myJobSeq !== JOB.seq) return;
       stopPipe();
       if (!data) throw new Error('后端返回空');
       drawPipe('done', data.cached ? '命中缓存' : '转谱完成');
@@ -3511,6 +3593,8 @@ async function handleFile(file){
     }
   } catch(err){
     stopPipe();
+    /* v0.24.2：已点取消 / 已被新任务顶掉 → 静默退出，不要往进度区写「✕ …」抢新任务的灯带 */
+    if ((err && err.cancelled) || (myJobSeq && myJobSeq !== JOB.seq)) return;
     console.error(err);
     setProgress(1, '✕ ' + (err.message || '出错了'));   /* 走 setProgress 才会把进度区亮出来 */
     document.getElementById('barFill').style.background = 'linear-gradient(90deg,#FF9AA8,#F5C87A)';
@@ -3753,7 +3837,19 @@ function initUI(){
   var drop = document.getElementById('drop');
   var input = document.getElementById('fileInput');
   drop.addEventListener('click', function(){ input.click() });
-  input.addEventListener('change', function(){ if (input.files[0]) handleFile(input.files[0]) });
+  input.addEventListener('change', function(){
+    var f0 = input.files[0];
+    if (f0){
+      try { input.value = '' } catch (e) {}   /* 清掉 value：取消后重选同一个文件也能再触发 change */
+      handleFile(f0);
+    }
+  });
+  /* v0.24.2：进度区「取消」按钮 */
+  var bCancelJob = document.getElementById('btnCancelJob');
+  if (bCancelJob) bCancelJob.addEventListener('click', function(e){
+    e.stopPropagation();
+    cancelActiveJob();
+  });
 
   ['dragenter','dragover'].forEach(function(ev){
     drop.addEventListener(ev, function(e){ e.preventDefault(); drop.classList.add('hot') });
@@ -3785,7 +3881,14 @@ function initUI(){
     }
 
     box.innerHTML = '正在下载并转录，进度看卡片顶部那条灯带…';
+    if (JOB.cur) cancelActiveJob(false);     /* v0.24.2：发起链接任务前也把上一份取消 */
+    JOB.seq++;
+    var dySeq = JOB.seq;
     var dyJob = 'dy' + Date.now();
+    var dyCtl = { cancelled: false };
+    var dyAC = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+    JOB.cur = { job: dyJob, ctl: dyCtl, abort: dyAC ? function(){ dyAC.abort() } : null };
+    showCancelBtn(true);
     startPipe(dyJob);
     drawPipe('upload', '从链接下载音频…', null, 0);
     try{
@@ -3795,7 +3898,8 @@ function initUI(){
       var rsp = await fetch('api/from-url?job=' + encodeURIComponent(dyJob), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url: v, engine: dyEng, separate: dySep, mode: dyMode })
+        body: JSON.stringify({ url: v, engine: dyEng, separate: dySep, mode: dyMode }),
+        signal: dyAC ? dyAC.signal : undefined
       });
       if (!rsp.ok){
         var detail = '';
@@ -3803,14 +3907,21 @@ function initUI(){
         throw new Error('后端返回 ' + rsp.status + (detail ? '：' + detail : ''));
       }
       var data = await rsp.json();
+      if (dySeq !== JOB.seq || dyCtl.cancelled) return;
       stopPipe();
       drawPipe('layout', '转谱完成');
       box.innerHTML = data.cached ? '这份链接之前转过，直接用缓存里的谱。' : '转录完成，谱子在下面。';
       applyBackendResult(data, '来自链接');
     } catch(err){
+      if (dySeq !== JOB.seq || dyCtl.cancelled || (err && err.name === 'AbortError')){
+        box.innerHTML = '已取消。';
+        return;
+      }
       stopPipe();
       box.innerHTML = '失败了：' + (err.message || err) +
         '<br><br>抖音解析是全流程最不稳的一环，风控一改就容易失效。可以先把视频存下来、提取音频，再走「上传文件」那一栏。';
+    } finally {
+      if (JOB.cur && JOB.cur.job === dyJob){ JOB.cur = null; showCancelBtn(false); }
     }
   });
 
