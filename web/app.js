@@ -1452,6 +1452,7 @@ function scoreClick(host, abcelem, ev){
   });
   if (!rec) return;
   editSel = { idxs: rec.n.slice(), v: v, bar: best.bar };
+  editCur = -1;            /* v0.26.0：新点一列，和弦里默认从最低音开始编 */
   showNoteEditor(ev ? ev.clientX : 0, ev ? ev.clientY : 0);
 }
 
@@ -1733,11 +1734,44 @@ function followStart(ctx, t0, base){
   tick();
 }
 
-/* ---------- 在线改谱 ---------- */
+/* ---------- 5.5 在线改谱（v0.26.0 专业改谱面板） ----------
+   点五线谱上的音符 → 浮层面板：
+   · 屏幕钢琴键（2 个八度，可左右翻八度）直接点键精准改音高；♭−1 / ♯+1 / ±8ve 快调
+   · 时值格子 全 / 二分 / 四分 / 八分 / 十六 / 三十二 + 附点（按当前网格换算成 dur）
+   · 和弦可逐音点选编辑 / ＋加音 / 删单个音；单音直接删
+   · 拍号、调号（1=X）手改
+   · 改完面板不关，可以连续调；撤销 / 重做（快照含 notes / 拍号 / 调号） */
 var PC_NAMES = ['C','C#','D','D#','E','F','F#','G','G#','A','A#','B'];
+var FLAT_NAMES = ['C','D♭','D','E♭','E','F','G♭','G','A♭','A','B♭','B'];
+/* value 必须是 ASCII 调名（和 state.keyName / ABC 头部 / 后端 fifths_of 一致），界面显示把 b 换成 ♭ */
+var KEY_OPTS = [['C',0],['G',1],['D',2],['A',3],['E',4],['B',5],['F#',6],['F',-1],['Bb',-2],['Eb',-3],['Ab',-4],['Db',-5]];
+var DUR_FACTORS = [['全',4],['二分',2],['四分',1],['八分',0.5],['十六',0.25],['三二',0.125]];
+var DUR_NAMES = { '4':'全音符', '6':'附点全音符', '2':'二分音符', '3':'附点二分音符', '1':'四分音符',
+  '1.5':'附点四分音符', '0.5':'八分音符', '0.75':'附点八分音符', '0.25':'十六分音符',
+  '0.375':'附点十六分音符', '0.125':'三十二分音符', '0.1875':'附点三十二分音符' };
+var editCur = -1, editRedo = [], kbdLo = 48;     // 和弦里正在编辑的那个音的索引 / 重做栈 / 键盘最左 C 的 midi
 
 function noteName(midi){
-  return PC_NAMES[((midi % 12) + 12) % 12] + (Math.floor(midi / 12) - 1);
+  var arr = ((state.keyFifths || 0) < 0) ? FLAT_NAMES : PC_NAMES;
+  return arr[((midi % 12) + 12) % 12] + (Math.floor(midi / 12) - 1);
+}
+function durLabel(du){
+  var q = Math.round(du / Math.max(1, gsub()) * 10000) / 10000;
+  var k = String(q);
+  return DUR_NAMES[k] || (k + ' 拍');
+}
+
+/* 当前选中的音符索引（升序 = 低音在下、高音在上，与谱面一致） */
+function selIdxs(){
+  if (!editSel || !editSel.idxs) return [];
+  return editSel.idxs.filter(function(i){ return i >= 0 && i < state.notes.length })
+                     .sort(function(a, b){ return (state.notes[a].midi - state.notes[b].midi) || (a - b) });
+}
+function selIdx(){
+  var xs = selIdxs();
+  if (!xs.length) return -1;
+  if (xs.indexOf(editCur) < 0) editCur = xs[0];   /* 记的是音符索引：改完音高和弦里排序变了也不漂 */
+  return editCur;
 }
 
 function ensureEditor(){
@@ -1746,60 +1780,197 @@ function ensureEditor(){
   d = document.createElement('div');
   d.id = 'noteEdit';
   d.className = 'note-edit';
+  var durHtml = '';
+  DUR_FACTORS.forEach(function(p){ durHtml += '<button data-op="dur:' + p[1] + '" title="' + p[0] + '音符">' + p[0] + '</button>' });
+  var keyHtml = '<option value="">—</option>';
+  KEY_OPTS.forEach(function(p){ keyHtml += '<option value="' + p[0] + '|' + p[1] + '">1=' + p[0].replace('b', '♭') + '</option>' });
   d.innerHTML =
     '<div class="ne-hd"><b id="nePitch">—</b><span id="neWhere"></span></div>' +
+    '<div id="neChord" class="ne-chord"></div>' +
+    '<div class="ne-kbd" id="neKbd"></div>' +
+    '<div class="ne-kbdnav">' +
+      '<button data-op="kbd-" title="键盘左移一个八度">‹ 八度</button>' +
+      '<span id="neKbdLbl">C3 – B4</span>' +
+      '<button data-op="kbd+" title="键盘右移一个八度">八度 ›</button>' +
+    '</div>' +
     '<div class="ne-row">' +
-      '<button data-op="down" title="降半音">♭ −1</button>' +
-      '<button data-op="up" title="升半音">♯ +1</button>' +
+      '<button data-op="down" title="降半音 ♭">♭ −1</button>' +
+      '<button data-op="up" title="升半音 ♯">♯ +1</button>' +
       '<button data-op="oct-" title="降八度">−8ve</button>' +
       '<button data-op="oct+" title="升八度">+8ve</button>' +
     '</div>' +
+    '<div class="ne-row ne-durs">' + durHtml + '<button data-op="dot" title="附点：时值 ×1.5">附点</button></div>' +
     '<div class="ne-row">' +
-      '<button data-op="dur/" title="时值减半">时值 ÷2</button>' +
-      '<button data-op="dur*" title="时值加倍">时值 ×2</button>' +
-      '<button data-op="del" class="ne-del" title="删掉这个音">删除</button>' +
-    '</div>' +
-    '<div class="ne-row">' +
-      '<button data-op="undo" title="退回上一步改谱">撤销</button>' +
+      '<button data-op="undo" title="撤回上一步改谱">撤销</button>' +
+      '<button data-op="redo" title="重做">重做</button>' +
+      '<button data-op="del" class="ne-del" title="删掉选中的音">删除</button>' +
       '<button data-op="close">关闭</button>' +
     '</div>' +
-    '<div class="ne-row ne-ts">' +
-      '<span class="ne-lb">拍号</span>' +
-      '<button data-op="ts-2/4">2/4</button>' +
-      '<button data-op="ts-3/4">3/4</button>' +
-      '<button data-op="ts-4/4">4/4</button>' +
-      '<button data-op="ts-6/8">6/8</button>' +
-    '</div>' +
-    '<div class="ne-hint">拍号自动判断不准时手改，小节线与简谱分组立刻重排</div>';
+    '<div class="ne-row ne-ts"><span class="ne-lb">拍号</span>' +
+      '<button data-op="ts-2/4">2/4</button><button data-op="ts-3/4">3/4</button>' +
+      '<button data-op="ts-4/4">4/4</button><button data-op="ts-6/8">6/8</button></div>' +
+    '<div class="ne-row ne-ts"><span class="ne-lb">调号</span><select id="neKey">' + keyHtml + '</select></div>' +
+    '<div class="ne-hint">点琴键 = 直接把音改到这个音高 · 点时值格子改时值 · 多音可逐音点选</div>';
   d.addEventListener('click', function(ev){
-    var b = ev.target.closest ? ev.target.closest('button') : null;
-    if (!b) return;
-    doEdit(b.getAttribute('data-op'));
+    var t = ev.target;
+    var b = t.closest ? t.closest('button') : null;
+    if (b && d.contains(b)){ doEdit(b.getAttribute('data-op')); return }
+    var k = t.closest ? t.closest('.ne-key') : null;
+    if (k && d.contains(k)) doEdit('pitch:' + k.getAttribute('data-m'));
+  });
+  d.addEventListener('change', function(ev){
+    var s = ev.target;
+    if (s && s.id === 'neKey' && s.value){
+      var p = s.value.split('|');
+      doEdit('key:' + p[0] + '|' + p[1]);
+    }
   });
   document.body.appendChild(d);
   return d;
 }
 
-function showNoteEditor(x, y){
-  var d = ensureEditor();
-  var ns = editSel.idxs.map(function(i){ return state.notes[i] }).filter(Boolean);
-  if (!ns.length) return;
-  var names = ns.map(function(n){ return noteName(n.midi) }).join(' + ');
-  document.getElementById('nePitch').textContent = names;
-  document.getElementById('neWhere').textContent = '第 ' + (editSel.bar + 1) + ' 小节 · ' +
-    (editSel.v === 1 ? '右手' : '左手');
-  d.style.display = 'block';
-  var w = d.offsetWidth || 240, h = d.offsetHeight || 130;
-  var left = Math.min(Math.max(8, x - w / 2), window.innerWidth - w - 8);
+function drawKbd(){
+  var box = document.getElementById('neKbd');
+  if (!box) return;
+  var WS = [0,2,4,5,7,9,11], BS = [1,3,6,8,10], PW = [0,1,2,3,4];
+  var w = 100 / 14, html = '';
+  for (var o = 0; o < 2; o++){
+    for (var k = 0; k < 7; k++){
+      var m = kbdLo + o * 12 + WS[k];
+      html += '<div class="ne-key wk" data-m="' + m + '" style="left:' + ((o * 7 + k) * w).toFixed(3) +
+              '%;width:' + w.toFixed(3) + '%">' +
+              (WS[k] === 0 ? '<span class="ne-klab">C' + (Math.floor(m / 12) - 1) + '</span>' : '') + '</div>';
+    }
+    for (var j = 0; j < 5; j++){
+      var mb = kbdLo + o * 12 + BS[j];
+      var lf = ((o * 7 + PW[j]) + 1) * w - w * 0.32;
+      html += '<div class="ne-key bk" data-m="' + mb + '" style="left:' + lf.toFixed(3) +
+              '%;width:' + (w * 0.64).toFixed(3) + '%"></div>';
+    }
+  }
+  box.innerHTML = html;
+  var lbl = document.getElementById('neKbdLbl');
+  if (lbl) lbl.textContent = 'C' + (Math.floor(kbdLo / 12) - 1) + ' – B' + (Math.floor((kbdLo + 23) / 12) - 1);
+  paintKbd();
+}
+
+function paintKbd(){
+  var box = document.getElementById('neKbd');
+  if (!box) return;
+  var xs = selIdxs();
+  var ci = selIdx();
+  var cur = ci >= 0 ? state.notes[ci] : null;
+  var chordMidis = xs.map(function(ix){ return state.notes[ix].midi });
+  Array.prototype.forEach.call(box.querySelectorAll('.ne-key'), function(el){
+    var m = +el.getAttribute('data-m');
+    el.classList.toggle('on', !!cur && cur.midi === m);
+    el.classList.toggle('ton', !!cur && cur.midi !== m && chordMidis.indexOf(m) >= 0);
+  });
+}
+
+function refreshEditor(){
+  var d = document.getElementById('noteEdit');
+  if (!d) return;
+  var xs = selIdxs();
+  if (!xs.length){ d.style.display = 'none'; return }
+  var i = selIdx(), n = state.notes[i];
+  if (!n) return;
+  document.getElementById('nePitch').textContent = noteName(n.midi);
+  document.getElementById('neWhere').textContent =
+    '第 ' + ((editSel.bar != null ? editSel.bar : 0) + 1) + ' 小节 · ' +
+    (editSel.v === 1 ? '右手' : '左手') + ' · ' + durLabel(n.dur);
+  /* 和弦条：多音时列出每个音可点选，单音时只留「＋加音」 */
+  var ch = document.getElementById('neChord');
+  var h = '<span class="ne-lb">' + (xs.length > 1 ? '和弦' : '音') + '</span>';
+  if (xs.length > 1){
+    xs.forEach(function(ix){
+      h += '<button data-op="chip:' + ix + '" title="点这只编辑这个音"' +
+           (ix === i ? ' class="on"' : '') + '>' + noteName(state.notes[ix].midi) + '</button>';
+    });
+  }
+  h += '<button data-op="add" title="在此时刻再加一个音（当前音 +12 半音）">＋加音</button>';
+  ch.innerHTML = h;
+  /* 时值格子高亮 */
+  var q = Math.round(n.dur / Math.max(1, gsub()) * 10000) / 10000;
+  Array.prototype.forEach.call(d.querySelectorAll('[data-op^="dur:"]'), function(b){
+    var f = parseFloat(b.getAttribute('data-op').slice(4));
+    b.classList.toggle('on', Math.abs(q - f) < 1e-6);
+  });
+  var dotOn = DUR_FACTORS.some(function(p){ return Math.abs(q - p[1] * 1.5) < 1e-6 });
+  var bdot = d.querySelector('[data-op="dot"]');
+  if (bdot) bdot.classList.toggle('on', dotOn);
+  /* 拍号高亮 */
+  var ts = state.timeSig || { beats: 4, unit: 4 };
+  Array.prototype.forEach.call(d.querySelectorAll('[data-op^="ts-"]'), function(b){
+    b.classList.toggle('on', b.getAttribute('data-op') === 'ts-' + ts.beats + '/' + ts.unit);
+  });
+  /* 调号下拉：大调 12 种；库里可能是小调（如 Cm，fifths -3）不在表里 → 动态插一条「（当前）」显示 */
+  var ks = document.getElementById('neKey');
+  if (ks){
+    var kv = (state.keyName || 'C') + '|' + Math.round(state.keyFifths || 0);
+    var okv = false;
+    for (var k = 0; k < ks.options.length; k++) if (ks.options[k].value === kv) okv = true;
+    var oc = document.getElementById('neKeyCur');
+    if (okv){
+      if (oc) oc.parentNode.removeChild(oc);
+      ks.value = kv;
+    } else {
+      if (!oc){ oc = document.createElement('option'); oc.id = 'neKeyCur'; oc.value = ''; ks.insertBefore(oc, ks.firstChild) }
+      oc.textContent = '1=' + String(state.keyName || 'C').replace('b', '♭') + '（当前）';
+      ks.value = '';
+    }
+  }
+  var bu = d.querySelector('[data-op="undo"]'), br = d.querySelector('[data-op="redo"]');
+  if (bu) bu.disabled = !editHist.length;
+  if (br) br.disabled = !editRedo.length;
+  drawKbd();
+}
+
+function placeEditor(d, x, y){
+  var w = d.offsetWidth || 372, h = d.offsetHeight || 320;
+  var left = Math.min(Math.max(8, x - w / 2), Math.max(8, window.innerWidth - w - 8));
   var top = y + 14;
   if (top + h > window.innerHeight - 8) top = Math.max(8, y - h - 14);
+  if (top + h > window.innerHeight - 8) top = Math.max(8, window.innerHeight - h - 8);
   d.style.left = left + 'px';
   d.style.top = top + 'px';
 }
 
+function showNoteEditor(x, y){
+  var d = ensureEditor();
+  var i = selIdx();
+  if (i < 0) return;
+  var m = state.notes[i].midi;
+  var wasOpen = (d.style.display === 'block');
+  /* 键盘 2 个八度：当前音在范围内就不动，不在就把它放到键盘中间那个八度 */
+  if (!wasOpen || m < kbdLo || m > kbdLo + 23){
+    kbdLo = Math.max(24, Math.min(84, Math.floor(m / 12) * 12 - 12));
+  }
+  refreshEditor();
+  d.style.display = 'block';
+  placeEditor(d, x, y);
+}
+
 function snapshot(){
-  editHist.push(JSON.stringify(state.notes));
-  if (editHist.length > 12) editHist.shift();
+  editHist.push(JSON.stringify({
+    notes: state.notes, timeSig: state.timeSig || null,
+    keyName: state.keyName || 'C', keyFifths: state.keyFifths || 0
+  }));
+  if (editHist.length > 24) editHist.shift();
+  editRedo.length = 0;
+}
+function snapNow(){
+  return JSON.stringify({
+    notes: state.notes, timeSig: state.timeSig || null,
+    keyName: state.keyName || 'C', keyFifths: state.keyFifths || 0
+  });
+}
+function restoreSnap(s){
+  var o = JSON.parse(s);
+  state.notes = o.notes;
+  if (o.timeSig) state.timeSig = o.timeSig;
+  if (o.keyName != null) state.keyName = o.keyName;
+  if (o.keyFifths != null) state.keyFifths = o.keyFifths;
 }
 
 function toastEdit(msg){
@@ -1811,49 +1982,152 @@ function toastEdit(msg){
   toastEdit._h = setTimeout(function(){ t.classList.remove('on') }, 2200);
 }
 
+/* 连点琴键 / 连续改时值：上一次重排还在路上就等它落地再发下一次（rebuildScore 忙时直接 return） */
+function rebuildSoon(msg, done){
+  if (editBusy){ setTimeout(function(){ rebuildSoon(msg, done) }, 90); return }
+  rebuildScore(msg, false, false, done);
+}
+
+function setPitchTo(m){
+  var i = selIdx();
+  if (i < 0) return;
+  m = Math.max(21, Math.min(108, Math.round(m)));
+  var n = state.notes[i];
+  if (!n || n.midi === m) return;
+  snapshot();
+  state.notes[i].midi = m;
+  refreshEditor();
+  rebuildSoon('已改音高 → ' + noteName(m), refreshEditor);
+}
+
+function setDurTo(du, msg){
+  var i = selIdx();
+  if (i < 0) return;
+  du = Math.max(1, Math.min(512, Math.round(du)));
+  var n = state.notes[i];
+  if (!n || n.dur === du) return;
+  snapshot();
+  state.notes[i].dur = du;
+  refreshEditor();
+  rebuildSoon(msg || ('已改时值 → ' + durLabel(du)), refreshEditor);
+}
+
+function addChordTone(){
+  var i = selIdx();
+  if (i < 0) return;
+  var n = state.notes[i];
+  var m2 = (n.midi + 12 <= 108) ? n.midi + 12 : n.midi - 12;
+  if (m2 < 21 || m2 > 108) return;
+  snapshot();
+  state.notes.push({ start: n.start, dur: n.dur, midi: m2, vel: n.vel == null ? 80 : n.vel });
+  var ni = state.notes.length - 1;
+  editSel.idxs = editSel.idxs.concat([ni]);
+  editCur = ni;                           /* 新加的音直接成为当前编辑音 */
+  if (m2 < kbdLo || m2 > kbdLo + 23) kbdLo = Math.max(24, Math.min(84, Math.floor(m2 / 12) * 12 - 12));
+  refreshEditor();
+  rebuildSoon('已加和弦音 ' + noteName(m2), refreshEditor);
+}
+
+function deleteSelNote(){
+  var i = selIdx();
+  if (i < 0) return;
+  var nm = noteName(state.notes[i].midi);
+  var xs = selIdxs(), remain = xs.length - 1;
+  snapshot();
+  state.notes.splice(i, 1);
+  var d = document.getElementById('noteEdit');
+  if (remain > 0){
+    var left = xs.filter(function(x){ return x !== i });
+    editSel.idxs = left.map(function(x){ return x > i ? x - 1 : x });
+    editCur = left[0] > i ? left[0] - 1 : left[0];   /* 接着编剩下的最低音 */
+    refreshEditor();
+    rebuildSoon('已删掉 ' + nm, refreshEditor);
+  } else {
+    editSel = null;
+    if (d) d.style.display = 'none';
+    rebuildSoon('已删除 ' + nm);
+  }
+}
+
 function doEdit(op){
   var d = document.getElementById('noteEdit');
-  if (op === 'close'){ if (d) d.style.display = 'none'; return }
+  if (!d) return;
+  if (op === 'close'){ d.style.display = 'none'; return }
   if (!BACKEND_OK){ toastEdit('改谱要本地后端在跑（server\\启动.bat）'); return }
-  /* 拍号不属于「某个音」，不用选中音符：直接改 state 再重排。
-     自动判拍号在弱起、散板、复拍子上会错，留一个手改的出口比死磕算法划算。 */
+  if (op === 'kbd-'){ kbdLo = Math.max(24, kbdLo - 12); drawKbd(); return }
+  if (op === 'kbd+'){ kbdLo = Math.min(84, kbdLo + 12); drawKbd(); return }
+  /* 拍号 / 调号不属于「某个音」，不用选中音符：直接改 state 再重排。
+     自动判拍号、调号在弱起、散板、复拍子上会错，留一个手改的出口比死磕算法划算。 */
   if (op.indexOf('ts-') === 0){
     var p = op.slice(3).split('/');
     var beats = parseInt(p[0], 10) || 4, unit = parseInt(p[1], 10) || 4;
     if (!state.timeSig || state.timeSig.beats !== beats || state.timeSig.unit !== unit){
+      snapshot();
       state.timeSig = { beats: beats, unit: unit };
-      if (d) d.style.display = 'none';
-      rebuildScore('拍号改为 ' + beats + '/' + unit + '，重新排版…');
+      refreshEditor();
+      rebuildSoon('拍号改为 ' + beats + '/' + unit + '，重新排版…', refreshEditor);
+    }
+    return;
+  }
+  if (op.indexOf('key:') === 0){
+    var kp = op.slice(4).split('|');
+    var kn = kp[0], kf = parseInt(kp[1], 10) || 0;
+    if (state.keyName !== kn || Math.round(state.keyFifths || 0) !== kf){
+      snapshot();
+      state.keyName = kn;
+      state.keyFifths = kf;
+      refreshEditor();
+      rebuildSoon('调号改为 1=' + kn + '，重新排版…', refreshEditor);
     }
     return;
   }
   if (op === 'undo'){
     if (!editHist.length){ toastEdit('没有可以撤销的改动'); return }
-    state.notes = JSON.parse(editHist.pop());
+    editRedo.push(snapNow());
+    if (editRedo.length > 24) editRedo.shift();
+    restoreSnap(editHist.pop());
     editSel = null;
-    if (d) d.style.display = 'none';
-    rebuildScore('已撤销');
+    d.style.display = 'none';
+    rebuildSoon('已撤销');
     return;
   }
-  if (!editSel || !editSel.idxs.length) return;
-  snapshot();
-  var idxs = editSel.idxs.slice();
-  var delta = op === 'up' ? 1 : op === 'down' ? -1 : op === 'oct+' ? 12 : op === 'oct-' ? -12 : 0;
-  var removed = false, next = [];
-  state.notes.forEach(function(n, i){
-    if (idxs.indexOf(i) < 0){ next.push(n); return }
-    if (op === 'del'){ removed = true; return }
-    var m = n.midi + delta;
-    if (op === 'dur*') n.dur = Math.min(64, n.dur * 2);
-    else if (op === 'dur/') n.dur = Math.max(1, Math.floor(n.dur / 2));
-    else { m = Math.max(21, Math.min(108, m)) }
-    n.midi = m;
-    next.push(n);
-  });
-  state.notes = next;
-  if (removed) editSel = null;
-  if (d) d.style.display = 'none';
-  rebuildScore(op === 'del' ? '已删除' : '已改，重新排版…');
+  if (op === 'redo'){
+    if (!editRedo.length){ toastEdit('没有可以重做的改动'); return }
+    editHist.push(snapNow());
+    restoreSnap(editRedo.pop());
+    editSel = null;
+    d.style.display = 'none';
+    rebuildSoon('已重做');
+    return;
+  }
+  if (!editSel) return;
+  var xs = selIdxs();
+  if (!xs.length) return;
+  var i = selIdx(), n = state.notes[i];
+  if (!n) return;
+  if (op.indexOf('chip:') === 0){
+    var ci = parseInt(op.slice(5), 10);
+    if (xs.indexOf(ci) >= 0) editCur = ci;
+    refreshEditor();
+    return;
+  }
+  if (op.indexOf('pitch:') === 0){
+    setPitchTo(parseFloat(op.slice(6)));
+    return;
+  }
+  if (op === 'up' || op === 'down' || op === 'oct+' || op === 'oct-'){
+    var delta = op === 'up' ? 1 : op === 'down' ? -1 : op === 'oct+' ? 12 : -12;
+    setPitchTo(n.midi + delta);
+    return;
+  }
+  if (op.indexOf('dur:') === 0){
+    var f = parseFloat(op.slice(4)) || 1;
+    setDurTo(gsub() * f);
+    return;
+  }
+  if (op === 'dot'){ setDurTo(n.dur * 1.5); return }
+  if (op === 'add'){ addChordTone(); return }
+  if (op === 'del'){ deleteSelNote(); return }
 }
 
 /* v0.24.0：换谱代数。每换一份谱（拖文件 / 曲谱库打开 / 示例）+1；
@@ -1861,7 +2135,7 @@ function doEdit(op){
    否则 A 谱的响应会覆盖刚打开的 B 谱（「换谱有漏洞」的另一半）。 */
 var scoreGen = 0;
 
-function rebuildScore(msg, silent, autoSave){
+function rebuildScore(msg, silent, autoSave, done){
   if (editBusy) return;
   editBusy = true;
   var g0 = scoreGen;
@@ -1909,6 +2183,7 @@ function rebuildScore(msg, silent, autoSave){
     var md = document.getElementById('mDur');
     if (md) md.textContent = sec.toFixed(1) + ' 秒';
     if (!silent) toastEdit('改好了 · 谱面已重排');
+    if (typeof done === 'function') done();
   }).catch(function(e){
     if (g0 !== scoreGen) return;
     if (!silent) toastEdit('重排失败：' + (e.message || e));
@@ -3400,6 +3675,9 @@ function applyBackendResult(data, title){
   state.timeSig = data.timeSig || { beats: 4, unit: 4 };
   state.jianpuSvg = data.jianpuSvg || null;      // 后端排好的专业简谱
   state.scoreId = data.scoreId || '';            // 曲谱库 id：改谱时让后端同步库里那份
+  /* v0.26.0：换谱后改谱面板与撤销 / 重做栈一起作废（否则撤销会退回上一首的音符） */
+  editSel = null; editCur = -1; editHist.length = 0; editRedo.length = 0;
+  (function(){ var _d = document.getElementById('noteEdit'); if (_d) _d.style.display = 'none'; })();
 
   document.getElementById('resTitle').textContent = state.title;
   document.getElementById('mNotes').textContent = state.notes.length;
