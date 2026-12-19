@@ -1,7 +1,7 @@
-# 拾谱 PICKSCORE · 上下文检查点（v0.27.0 当前）
+# 拾谱 PICKSCORE · 上下文检查点（v0.28.0 当前）
 
 > 用途：上下文被压缩 / 换会话时，先读这一份就能接着干。
-> 更新时间：2026-12-19（v0.27.0「移调 + 简谱每行小节数 + 简谱长图 PNG」代码 / 文档 / PDF / 实测 / 推送已同步）
+> 更新时间：2026-12-19（v0.28.0「左右手按手型跨度分配（8 度手 / 极限 9 度）」代码 / 缓存 / 文档 / PDF / 实测 / 推送已同步）
 
 ## 最新 · 2026-12-19 · v0.26.2 全量体检（`server/jianpu.py` + 测试）
 
@@ -20,6 +20,16 @@
 - **顺手修的老 bug**：老库条目 `result.keyFifths=None`（ba20ba G / c66f66 Eb）会让前端当成 0 个升降号；`applyBackendResult` 非数字时按 `keyName` 反查表兜底。
 - **验证**：新增 `_test_v27_api.py` 7/7、`_v27_test.js` 23/23；`_test_jp_overlap.py` 13/13；回归 `_v26_edit_test` 40/40（版本断言改为通用 `/0\.\d+\.\d+/`）、`_v24_live_regress` 16/16、`_v24_export_test` 16/16、`_v24_cancel_test` 33/33、`_v22_live` 35/35；Python `_test_hand_mode` / `_test_left_api` / `_test_scores` / `_test_edit_consistency` FAIL 0、`_test_print_pages` / `_test_midi_vel_jianpu` / `_audit` 通过。
 - **版本 / 文档**：`_bump.py 0.27.0`（main.py ×19、index.html ×4，main.py 内共 22 处 0.27.0）；研发日志/技术说明书（头部、§0 后端 6,270 / 前端 5,505、§3.8.1、§10.1 标题+行）/PDF/README/server README/本文件；后端重启健康 0.27.0；推送 `_push_v270.py`。
+
+## 最新 · 2026-12-19 · v0.28.0 左右手分配按手型跨度（8 度手、极限 9 度 = 14 半音）
+
+- **用户要求**：「优化一下分配逻辑，我是 8 度手极限 9 度」。
+- **核心**：`server/hands.py` 重写 `split_hands`（142 行）：旧的 `hand_of` 基准归属保留（≥62 右 / ≤54 左 / 55–61 跟上一个 / 同刻各自判），再按起音时刻分组，维护每只手在按音（`active[h] = (end, midi)`，`end > st`），枚举 `cut`（低音给左手、高音给右手）+ 基准候选，整数代价：同刻跨度 >14 硬罚 1e6/半音、新音+在按音合并 >14 罚 2000/半音、>12 罚 4/半音、左手 >58 / 右手 <58 罚 5/半音、改基准罚 10/音、分界缝隙减 1/半音；三连音整组同手照旧。普通单音和正常和弦基准即最优原样不动。
+- **前端镜像**：`web/app.js` `splitHands` 同一套整数代价（源码内 `MAX_SPAN = 14, COMF = 12`，不新增外部常量，保证 `_test_events` / `_test_playback` 的 grab 代码仍可独立运行）；`web/index.html` `handModeSel` 提示补 8 度 / 9 度说明。
+- **效果**：4 条曲谱库同刻跨度超限 145 → 0（c66f66 6→0、ba20ba 2→0、542ed2 6→0、531e44 131→0）；按住不放的冲突 c66f66 45→4、ba20ba 26→3、542ed2 47→4、531e44 23→27；改动音数 26 / 17 / 27 / 151；拆分例：A1+A2+A3 → 左 A1+A2 / 右 A3，G3+F#4+F#5+A5 → 左 G3+F#4 / 右 F#5+A5，C2 按住 + G3 → G3 改右。`split_hands` 耗时 4–35 ms。
+- **缓存**：`_rerender_lib_v280.py` 用 `/api/rebuild` 重出 4 条曲谱库的 `abc / abcMap / jianpuSvg / musicxml`（notes 等原样保留）。
+- **验证**：新增 `_test_hand_span.py` 全过、`_test_hand_span.js` 19/19（后端 vs 前端 4 曲谱 MD5 逐位一致）；`_test_events` 25/25、`_test_playback` 32/32、`_test_legato` 15/15、`_test_hand_ui` 19/19、`_v22_live` 35/35、`_v24_live_regress` 16/16、`_v24_export_test` 16/16、`_v26_edit_test` 40/40、`_v27_test` 23/23；Python `_test_hand_mode` / `_test_left_api` / `_test_scores` / `_test_edit_consistency` FAIL 0、`_test_hand_collide` 0、`_batch_collide` 失败 0、`_batch_hand_modes` 66/66、`_test_jp_overlap` / `_test_print_pages` / `_test_midi_vel_jianpu` / `_test_v27_api` 7/7 / `_audit` 全过。
+- **版本 / 文档**：`_bump.py 0.28.0`（main.py ×22、index.html ×4）；研发日志/技术说明书（头部 v0.28.0、后端 6,356 / 前端 5,570、hands.py 142 行、§左右手判据补 v0.28.0、§10.1 标题+行）/PDF/README/server README/本文件；后端已重启健康 `0.28.0 pianoWarm=ready`；推送 `_push_v280.py`。
 
 ---
 
