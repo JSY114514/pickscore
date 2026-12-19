@@ -562,21 +562,86 @@ function handOfMidi(midi, prev){
   return prev || (midi >= HAND_SPLIT ? 1 : 2);
 }
 
+/* v0.28.0：手型跨度 —— 普通人的「8 度手、极限 9 度」：一只手同时按住 / 同一时刻
+   弹下的音，最高到最低不能超过 14 个半音（9 度）；12 个半音（8 度）以内舒服。
+   基准判法（上面 handOfMidi）会把同一时刻的一整组音按各自音高乱塞，比如
+   G3+G5、A1+A2+A3、E2+A3 全进左手 —— 实际根本够不着。这里按音高枚举分界点
+   （低的一截给左手、高的一截给右手），同刻跨度 >14 重罚（必须拆），和这只手
+   还在按住的音合起来 >14 也罚（优先选腾得出来的手），再按音高缝隙 / 原归属
+   / 58 分界挑最优。普通单音与正常和弦的基准判法本来就是最优解，原样不动。
+   代价全是整数，和后端 server/hands.py 的 split_hands 逐位一致。 */
 function splitHands(notes){
-  var hs = new Array(notes.length), order = [];
-  for (var i = 0; i < notes.length; i++) order.push(i);
+  var MAX_SPAN = 14, COMF = 12;
+  var n = notes.length, hs = new Array(n), base = new Array(n);
+  var order = [];
+  for (var i = 0; i < n; i++) order.push(i);
   order.sort(function(a, b){ return notes[a].start - notes[b].start || notes[a].midi - notes[b].midi });
   var prev = null, prevSt = null;
   for (var k = 0; k < order.length; k++){
-    var ii = order[k], st = notes[ii].start;
-    var p = (st !== prevSt) ? prev : null;     // 同一时刻起音各自判，不跟上一个
+    var ii = order[k], st0 = notes[ii].start;
+    var p = (st0 !== prevSt) ? prev : null;     // 基准：同一时刻起音各自判，不跟上一个
     prev = handOfMidi(notes[ii].midi, p);
-    prevSt = st;
-    hs[ii] = prev;
+    prevSt = st0;
+    base[ii] = prev;
+  }
+  var groups = {}, onsets = [];
+  for (var oi = 0; oi < order.length; oi++){
+    var gidx = order[oi], gst = notes[gidx].start;
+    if (!groups[gst]){ groups[gst] = []; onsets.push(gst) }
+    groups[gst].push(gidx);
+  }
+  onsets.sort(function(a, b){ return a - b });
+  var active = { 1: [], 2: [] };               // 每只手还在按住的音：[结束时刻, midi]
+  function spanOf(a){ return a.length > 1 ? a[a.length - 1] - a[0] : 0 }
+  function unionSpan(a, act){
+    if (!a.length){
+      if (act.length < 2) return 0;
+      var lo0 = act[0][1], hi0 = act[0][1];
+      for (var q = 1; q < act.length; q++){ if (act[q][1] < lo0) lo0 = act[q][1]; if (act[q][1] > hi0) hi0 = act[q][1] }
+      return hi0 - lo0;
+    }
+    var lo = a[0], hi = a[a.length - 1];
+    for (var q2 = 0; q2 < act.length; q2++){ if (act[q2][1] < lo) lo = act[q2][1]; if (act[q2][1] > hi) hi = act[q2][1] }
+    return hi - lo;
+  }
+  for (var oi2 = 0; oi2 < onsets.length; oi2++){
+    var st = onsets[oi2];
+    [1, 2].forEach(function(h){ active[h] = active[h].filter(function(x){ return x[0] > st }) });
+    var idx = groups[st].slice().sort(function(a, b){ return notes[a].midi - notes[b].midi || a - b });
+    var m = idx.length;
+    function score(cand){
+      var new1 = [], new2 = [];
+      for (var q = 0; q < m; q++){ (cand[q] === 1 ? new1 : new2).push(notes[idx[q]].midi) }
+      var s1 = spanOf(new1), s2 = spanOf(new2);
+      var hard = Math.max(0, s1 - MAX_SPAN) + Math.max(0, s2 - MAX_SPAN);
+      var a1 = unionSpan(new1, active[1]), a2 = unionSpan(new2, active[2]);
+      var cost = hard * 1000000 + (Math.max(0, a1 - MAX_SPAN) + Math.max(0, a2 - MAX_SPAN)) * 2000 +
+                 (Math.max(0, s1 - COMF) + Math.max(0, s2 - COMF)) * 4;
+      for (var q2 = 0; q2 < m; q2++){
+        var j = idx[q2], mid = notes[j].midi, h = cand[q2];
+        cost += (h === 1 ? Math.max(0, 58 - mid) * 5 : Math.max(0, mid - 58) * 5) + (h === base[j] ? 0 : 10);
+      }
+      return cost;
+    }
+    var bc = [];
+    for (var q3 = 0; q3 < m; q3++) bc.push(base[idx[q3]]);
+    var best = score(bc), bestC = bc;
+    for (var cut = 0; cut <= m; cut++){
+      var cand = [];
+      for (var q4 = 0; q4 < m; q4++) cand.push(q4 < cut ? 2 : 1);
+      var c = score(cand);
+      if (cut > 0 && cut < m) c -= notes[idx[cut]].midi - notes[idx[cut - 1]].midi;
+      if (c < best){ best = c; bestC = cand }
+    }
+    for (var q5 = 0; q5 < m; q5++){
+      var j2 = idx[q5], h2 = bestC[q5];
+      hs[j2] = h2;
+      active[h2].push([notes[j2].start + (notes[j2].dur || 0), notes[j2].midi]);
+    }
   }
   var tg = {};
-  for (var j = 0; j < notes.length; j++){
-    if (notes[j].trip){ (tg[notes[j].trip] = tg[notes[j].trip] || []).push(j) }
+  for (var j3 = 0; j3 < notes.length; j3++){
+    if (notes[j3].trip){ (tg[notes[j3].trip] = tg[notes[j3].trip] || []).push(j3) }
   }
   Object.keys(tg).forEach(function(k2){
     var g = tg[k2], c1 = 0;
