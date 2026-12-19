@@ -2033,9 +2033,17 @@ function printJianpu(){
 function exportMidi(){
   if (!state.notes.length) return;
   var ppq = 960, upq = ppq / gsub();   // 一格的 tick（十六分或三十二分）
+  /* v0.24.1：导出前按手补全「实奏时长偏短」的音（与导入端 legatoFill 同一判据）。
+     以前直接写 state.notes 的原始 dur：音频转谱来的谱子断奏占比高，导出的 MIDI
+     再拖回本站 / 任何 DAW 就是满页三十二分音符 + 休止。拷一份再补，state.notes 不动。 */
+  var exp = state.notes.map(function(n){
+    var o = {}; for (var k in n) o[k] = n[k]; return o;
+  });
+  legatoFill(exp, gsub());
   var evts = [];
-  state.notes.forEach(function(n){
-    evts.push({ tick: n.start * upq, kind: 1, midi: n.midi, vel: 96 });
+  exp.forEach(function(n){
+    var vOn = Math.max(1, Math.min(127, Math.round(n.vel || 96)));
+    evts.push({ tick: n.start * upq, kind: 1, midi: n.midi, vel: vOn });
     evts.push({ tick: (n.start + n.dur) * upq, kind: 0, midi: n.midi, vel: 64 });
   });
   evts.sort(function(a,b){ return a.tick - b.tick || a.kind - b.kind });
@@ -2044,6 +2052,17 @@ function exportMidi(){
   var us = Math.round(60000000 / (state.bpm || 100));
   // 速度
   track = track.concat([0x00, 0xFF, 0x51, 0x03, (us >> 16) & 0xff, (us >> 8) & 0xff, us & 0xff]);
+  /* v0.24.1：以前只写速度，不写拍号 / 调号 —— 本站自己导出的 MIDI 再导入时
+     3/4、6/8 的谱会被当成 4/4，降号调也会掉回 C。补上两条标准 meta： */
+  // 拍号 FF 58 04 nn dd cc bb（dd = log2(分母)，cc = 每击 24 个时钟，bb = 每四分 8 个三十二分）
+  var ts = state.timeSig || { beats: 4, unit: 4 };
+  var tBeats = Math.max(1, Math.min(32, Math.round(ts.beats || 4)));
+  var tUnit = Math.max(1, Math.min(16, Math.round(ts.unit || 4)));
+  var tDd = Math.round(Math.log(tUnit) / Math.LN2);
+  track = track.concat([0x00, 0xFF, 0x58, 0x04, tBeats, tDd, 24, 8]);
+  // 调号 FF 59 02 sf mi（sf：升号为正、降号为负，-7..+7；mi = 0 大调）
+  var sf = Math.max(-7, Math.min(7, Math.round(state.keyFifths || 0)));
+  track = track.concat([0x00, 0xFF, 0x59, 0x02, sf & 0xff, 0x00]);
 
   var last = 0;
   evts.forEach(function(e){
@@ -3294,6 +3313,17 @@ function applyBackendResult(data, title){
   scoreGen++;
   state.notes = data.notes || [];
   state.gridSubdiv = (data.gridSubdiv === 12) ? 12 : (data.gridSubdiv >= 8 ? 8 : 4);
+  /* v0.24.1：音频转谱出来的也是「实奏时长」—— 断奏偏多时和断奏 MIDI 一样会被排成
+     一片三十二分音符 + 休止（本站导出的 MIDI 再导入炸谱的源头就是它）。
+     用与 MIDI 导入同一判据按手补全（不命中 35% 原样不动），补了就在下面请后端重排谱面。 */
+  var _legFilled = 0;
+  if (state.notes.length >= 12){
+    var _ln = state.notes.map(function(n){
+      var o = {}; for (var k in n) o[k] = n[k]; return o;
+    });
+    _legFilled = legatoFill(_ln, state.gridSubdiv);
+    if (_legFilled > 0) state.notes = _ln;
+  }
   state.abc = data.abc;
   state.title = title || data.title || '未命名';
   state.bpm = data.bpm || 100;
@@ -3351,7 +3381,7 @@ function applyBackendResult(data, title){
   // 和当前选择不一致就补一次重排：不然换了「右手分谱 / 左手分谱」每换一首歌就失效，
   // 打开曲谱库里以前存的双手谱也会跟下拉框对不上。
   var _dhand = (data.hand === 'right' || data.hand === 'left') ? data.hand : 'both';
-  if (_dhand !== state.handMode && BACKEND_OK && state.notes && state.notes.length){
+  if ((_dhand !== state.handMode || _legFilled > 0) && BACKEND_OK && state.notes && state.notes.length){
     var gHand = scoreGen;
     (function tryRebuild(n){
       if (gHand !== scoreGen) return;                 /* 又换谱了，这次别补了 */
