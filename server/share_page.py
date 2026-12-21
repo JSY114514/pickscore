@@ -1,13 +1,35 @@
 # -*- coding: utf-8 -*-
 """v0.35.0：曲谱分享页（只读）—— 不用登录、不用装 App，打开就能看简谱 / 五线谱、听试听。
 
-生成的是一份完整独立的 HTML（CSS / 播放器 JS 全部内联，简谱 SVG 直接嵌在页面里）：
+生成的是一份完整独立的 HTML（CSS / 播放器 JS / 五线谱引擎 abcjs 全部内联，简谱 SVG 直接嵌在页面里）：
   · 在线打开：GET /s/{token}
   · 下载成文件发给别人：GET /s/{token}?dl=1 → 单个 .html，微信 / QQ 传过去离线也能看简谱、能试听；
-    五线谱视图按需从 CDN 加载 abcjs，没网时提示看简谱即可（试听是纯 WebAudio 合成，不依赖网络）。
+    abcjs 内嵌在 server/vendor/abcjs-basic-min.js（完全离线可用），缺文件时退回 CDN。\n    在线打开：GET /s/{token}（本机）或 GitHub Pages 公网地址（v0.37.0，手机 / 电脑都能打开）。
 """
 import html as _html
 import json
+import pathlib
+
+_ABCJS_CACHE = {"s": None, "tried": False}
+
+
+def _abcjs_inline():
+    """内嵌 abcjs（MIT，6.4.4）：五线谱视图断网 / 国内 CDN 抽风时也能画出来。"""
+    if _ABCJS_CACHE["tried"]:
+        return _ABCJS_CACHE["s"]
+    _ABCJS_CACHE["tried"] = True
+    try:
+        f = pathlib.Path(__file__).resolve().parent / "vendor" / "abcjs-basic-min.js"
+        if f.exists():
+            js = f.read_text(encoding="utf-8")
+            if js.strip():
+                # 只在真的出现 </script 时打断（abcjs 6.4.4 本身没有）；不能全局替换 "</"，
+                # 那会把源码里的正则 /<\/g 改成 /<\\/g 直接语法错误
+                js = js.replace("</script", "<\\/script").replace("</SCRIPT", "<\\/SCRIPT")
+                _ABCJS_CACHE["s"] = "<script>\n" + js + "\n</script>\n"
+    except Exception:
+        _ABCJS_CACHE["s"] = None
+    return _ABCJS_CACHE["s"]
 
 
 def _esc(s):
@@ -73,6 +95,7 @@ def build_share_html(payload: dict) -> str:
     if dur_txt:
         meta_chips.append(f"<span>{_esc(dur_txt)}</span>")
 
+    abc_inline = _abcjs_inline() or ""
     player_html = ""
     if has_notes:
         player_html = """
@@ -213,7 +236,7 @@ def build_share_html(payload: dict) -> str:
     <footer>由 拾谱 PICKSCORE 生成 · 只读分享页 · 看谱试听都在这儿，改谱请回原站</footer>
   </main>
 {player_html}
-<script>
+{abc_inline}<script>
 (function(){{
   var S = {js_data};
   /* ---------- 视图切换 ---------- */
@@ -255,7 +278,7 @@ def build_share_html(payload: dict) -> str:
     if (!S.abc){{ msg.textContent = '这份谱没有五线谱数据，请看简谱，或直接点下方播放试听。'; msg.classList.remove('hide'); return; }}
     loadAbc(function(err){{
       if (err || !window.ABCJS){{
-        msg.textContent = '五线谱渲染库需要联网加载，现在没连上。离线时请查看简谱 —— 试听不受影响。';
+        msg.textContent = '五线谱渲染库没加载出来（这份是旧版分享页或离线文件缺少内嵌库）。先看简谱吧，试听不受影响。';
         msg.classList.remove('hide'); return;
       }}
       try {{
