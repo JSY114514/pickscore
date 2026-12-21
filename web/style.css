@@ -920,3 +920,50 @@ input[type=text]::placeholder{color:var(--faint)}
     input[type=text],input[type=search],input[type=date],input[type=number],select,textarea{font-size:16px !important}
   }
 }
+
+/* ===================== v0.39.0 歌词 · 反复 / 跳房子 / 跳转记号 面板 ===================== */
+.jppub-dlg{width:min(640px,100%)}
+.jppub-dlg .share-lab{margin-top:12px}
+.jppub-dlg .share-lab:first-child{margin-top:0}
+.jppub-dlg .share-lab b{color:var(--ink);font-weight:600}
+.jppub-ta{
+  width:100%;box-sizing:border-box;min-height:82px;resize:vertical;display:block;
+  background:rgba(0,0,0,.28);border:1px solid var(--line);border-radius:12px;
+  color:var(--ink);font-size:13.5px;line-height:1.7;padding:10px 12px;font-family:inherit;
+}
+.jppub-ta:focus{outline:none;border-color:rgba(111,227,196,.55)}
+.jppub-list{display:flex;flex-direction:column;gap:8px;margin-bottom:8px}
+.jppub-list:empty{display:none}
+.jppub-row{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.jppub-s{font-size:12px;color:var(--muted);flex:none}
+.jppub-n,.jppub-txt,.jppub-kind{
+  background:rgba(0,0,0,.28);border:1px solid var(--line);border-radius:10px;color:var(--ink);
+  font-size:13px;height:36px;padding:0 10px;font-family:inherit;box-sizing:border-box;
+}
+.jppub-n{width:66px}
+.jppub-txt{flex:1 1 110px;min-width:88px}
+.jppub-kind{flex:1 1 150px;min-width:120px}
+.jppub-n:focus,.jppub-txt:focus,.jppub-kind:focus{outline:none;border-color:rgba(111,227,196,.55)}
+.jppub-del{
+  width:34px;height:34px;flex:none;border-radius:10px;border:1px solid rgba(255,154,168,.32);
+  background:transparent;color:var(--rose);font-size:17px;line-height:1;cursor:pointer;font-family:inherit;
+}
+.jppub-del:hover{background:rgba(255,154,168,.1)}
+.jppub-add{align-self:flex-start;margin-bottom:4px;padding:7px 12px;font-size:12.5px;border-radius:10px}
+.jppub-foot{margin-top:12px}
+.jppub-foot .btn{padding:10px 16px;font-size:13px;border-radius:11px}
+.jppub-foot .btn:last-child{
+  background:linear-gradient(135deg,rgba(111,227,196,.88),rgba(140,180,255,.88));
+  color:#06111A;border:0;font-weight:500;
+}
+@media(max-width:560px){
+  .jppub-row{gap:5px}
+  .jppub-n{width:56px}
+  .jppub-kind,.jppub-txt{flex:1 1 100%;min-width:0}
+  .jppub-foot{flex-direction:row}
+  .jppub-foot .btn{flex:1;text-align:center}
+}
+@media(max-width:640px){
+  /* 手机工具栏第 2 组是两列网格：歌词·反复按钮横跨两列 */
+  .tools .tgroup:nth-child(2)>#btnJpPub{grid-column:1/-1;justify-content:center}
+}
