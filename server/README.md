@@ -19,6 +19,7 @@ v0.16 的主线是**拍号**：上一版 15 首压测里拍号只对 6/15，是�
 
 ## 版本记录
 
+- **v0.32.0**：瀑布流 2.0（纯前端）。画布 380 / 琴键条 64 / 速度 170 px/s；全离屏贴图渲染器（`wf.bg/wf.strip/wf.lit/wf.sprites/wf.glow/wf.topFade/wf.hitGrad`，`wfDrawSpr` 9 宫格贴图，`wfDraw` 每帧零渐变/零 shadowBlur/零 DOM 查询）；击键 0.16 s 闪光、落点柔光、顶部渐隐、琴轨/八度线对齐；`followWarmPages` 开播预热接下来 3 页（`paintPage` 分片）；`.vkbwrap.sticky` 关 `backdrop-filter`。验证：`_v32_wf2_test.js` 15/15、`_v31_wf_test.js` 29/29、旧回归全过；健康 `0.32.0`。
 - **v0.31.1**：试听踏板延音自然衰减（纯前端）。循环延音（合成 `|L` 循环变体 / 真实样本按缓冲内基频 45% 处整周期循环）、踩住期指数渐弱 `0.34×→0.13×peak`、抬脚按音高收尾 `pedalReleaseOf`（0.12–0.75 s）、`mergePedalSpans` 合并 + `pedalEndAt` 换踏板 0.22 s 容错、`hold≤18 s / stop≤20 s`；纯函数 `mergePedalSpans/pedalEndAt/pedalReleaseOf/voiceLoopPlan/voiceEnvPlan`。验证：`_test_pedal.js` 43/43、`_v32_pedal_test.js` 真页面 21/21、旧回归全过；健康 `0.31.1`。
 - **v0.31.0**：瀑布流试听（Synthesia 式下落音符，与试听键盘并存的两个独立功能）。纯前端：`#wfWrap/#wfCv/#wfChk`（试听键盘上方，开关 `ps_wfOn`）Canvas 2D 绘制，数据同源 `synth.keyEvs`，`wfTick` 每帧下落（150px/s，起音时刻底边落命中线）、在响音提亮 + 底部 88 键琴条点亮、独奏/推子 0 不画、暂停冻结、空闲用 `buildEvents` 画预览、`ResizeObserver` 适配尺寸。验证：`_test_wf.js` 28/28、`_v31_wf_test.js` 真页面 29/29、旧回归全过（`_v22_live` 首播进度改轮询后 35/35）；健康 `0.31.0`。
 - **v0.30.1**：试听键盘改固定 88 键（A0–C8，52 白 36 黑，`.vkb-in` 内层 + `.vkb{overflow-x:auto}` 窄屏横滑，换谱不重建）+ 重复音重击脉冲（`vkbPulse(midi)` + `@keyframes vkbHit` 0.19 s 下沉提亮；`pianoTick` 记 `started[midi]` 对本帧新起音且仍亮的键脉冲，按住不放不脉冲）。验证：`_test_vkb_range.js` 30/30、`_v30_vkb_test.js` 真页面 35/35、旧回归全过；健康 `0.30.1`。
