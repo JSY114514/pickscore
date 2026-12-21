@@ -50,7 +50,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   await waitFor("!!(window.synth && window.state && window.BACKEND_OK === true && typeof jpSelect === 'function' && typeof bindEditKeys === 'function')", 40000, 200);
 
   const verTxt = await ev("(document.getElementById('verTag')||{}).textContent||''");
-  chk('页面版本 v0.36.0+', /0\.(36|37)\.\d+/.test(verTxt), verTxt);
+  chk('页面版本 v0.36.0+', /0\.(3[6-9])\.\d+/.test(verTxt), verTxt);
 
   // 打开曲谱库第一条
   await ev("(function(){ var t=document.querySelector('.tab[data-tab=\"hist\"]'); t.click(); return 'ok' })()");
