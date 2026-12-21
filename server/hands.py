@@ -32,6 +32,10 @@
     跨度检查，逼着周围的自由音避开够不着的手。fixHand 缺省 / 0 = 自动。
   · 同一组三连音必须落在同一只手，否则分到两只手后谁都标不出「3」
     （整组多数服从；平票归右）。手动锁定的音不被整组规则改写。
+  · 双手不交叉（v0.40.0）：某一时刻左手正在响的最高音高过右手正在响的最低音
+    （含两只手还在按住的音）＝ 交叉，按交叉半音数重罚（20000 + 500×半音）。
+    权重低于物理约束（跨度 1e6 / 键数 1e5），实在腾不出手时才允许交叉，否则
+    重排分界 / 改归属把交叉消掉。前端 `splitHands` 同一套整数代价逐位一致。
 """
 
 HAND_SPLIT = 58
@@ -40,6 +44,8 @@ HAND_SPAN_COMFORT = 10  # 默认舒服的 7 度（10 半音）
 HAND_SPAN_MIN = 8
 HAND_SPAN_LIMIT = 12    # v0.34.1：上限收紧为一个八度，不允许再选更大的手型
 HAND_MAX_KEYS = 3       # v0.34.1：1·3·5 指法，一只手同时最多按住 3 个键
+HAND_HOLD_CAP = 3       # v0.40.0：物理按住时长上限（格）。踏板 / 延音造成的十几拍长音不算「手指还按着」，
+                        # 否则它会一直占着手位，把后面的音挤到另一只手去 → 双手交叉。
 
 
 def norm_span(hand_span=0):
@@ -110,6 +116,23 @@ def split_hands(notes, hand_span=HAND_SPAN_MAX):
             active[h] = [(e, m) for (e, m) in active[h] if e > st]
         idx = sorted(groups[st], key=lambda i: (notes[i]["midi"], i))
         m = len(idx)
+        # v0.40.0 前瞻：本组音符按着的时间窗（上限 HAND_HOLD_CAP）内，后面「比本组还低」的明确低音
+        # （≤54）/「比本组还高」的明确高音（≥62）。如果现在把音塞给某只手、待会这只手就接不住
+        # 这些音（跨度 / 键数超限），它们会被迫换到另一只手 → 双手交叉；提前罚分避开。
+        _glo = notes[idx[0]]["midi"]
+        _ghi = notes[idx[-1]]["midi"]
+        _win_end = st + min(HAND_HOLD_CAP, max(notes[i].get("dur", 0) for i in idx))
+        fut_low, fut_high = {}, {}
+        for jn in notes:
+            sj = jn["start"]
+            if st < sj < _win_end:
+                mj = jn["midi"]
+                if mj <= 54 and mj < _glo:
+                    fut_low.setdefault(sj, []).append(mj)
+                elif mj >= 62 and mj > _ghi:
+                    fut_high.setdefault(sj, []).append(mj)
+        fut_low = [(k, fut_low[k]) for k in sorted(fut_low)]
+        fut_high = [(k, fut_high[k]) for k in sorted(fut_high)]
 
         def _span(a):
             return (a[-1] - a[0]) if len(a) > 1 else 0
@@ -129,6 +152,17 @@ def split_hands(notes, hand_span=HAND_SPAN_MAX):
                     mx = mm
             return mx - mn
 
+        def _ext(a, act):
+            """这只手此刻（新音 + 还按住的音）的最低 / 最高音；没音返回 (None, None)。"""
+            lo = a[0] if a else None
+            hi = a[-1] if a else None
+            for _, mm in act:
+                if lo is None or mm < lo:
+                    lo = mm
+                if hi is None or mm > hi:
+                    hi = mm
+            return lo, hi
+
         def _score(cand):
             new1, new2 = [], []
             for i, h in zip(idx, cand):
@@ -143,6 +177,27 @@ def split_hands(notes, hand_span=HAND_SPAN_MAX):
                     + (max(0, a1 - span_max) + max(0, a2 - span_max)) * 1000000
                     + (max(0, k1 - HAND_MAX_KEYS) + max(0, k2 - HAND_MAX_KEYS)) * 100000
                     + (max(0, s1 - comfort) + max(0, s2 - comfort)) * 4)
+            # v0.40.0：双手不交叉 —— 此刻左手最高音高过右手最低音（含两只手还在按住的音）按交叉半音数
+            # 重罚；权重刻意小于物理约束（跨度 1e6 / 键数 1e5），只有实在腾不出手时才允许交叉。
+            _rl, _ = _ext(new1, active[1])
+            _, _lh = _ext(new2, active[2])
+            if _rl is not None and _lh is not None and _lh > _rl:
+                cost += 20000 + (_lh - _rl) * 500
+            # v0.40.0 前瞻罚：到未来那一刻还按着的音 + 未来那组明确低/高音放不进同一只手 → 提前避开
+            _new_ends = {}
+            for _k2, (_i2, _h2) in enumerate(zip(idx, cand)):
+                _new_ends[_k2] = notes[_i2]["start"] + min(notes[_i2].get("dur", 0), HAND_HOLD_CAP)
+            for _side, _acth, _want in ((fut_low, active[2], 2), (fut_high, active[1], 1)):
+                if not _side:
+                    continue
+                for _fsj, _grp in _side:
+                    _ms = [mm for (e, mm) in _acth if e > _fsj]
+                    for _k2, _h2 in enumerate(cand):
+                        if _h2 == _want and _new_ends[_k2] > _fsj:
+                            _ms.append(notes[idx[_k2]]["midi"])
+                    _m2 = _ms + list(_grp)
+                    if (max(_m2) - min(_m2) > span_max) or (len(_m2) > HAND_MAX_KEYS):
+                        cost += 60000
             for i, h in zip(idx, cand):
                 mid = notes[i]["midi"]
                 cost += (max(0, HAND_SPLIT - mid) * 5 if h == 1 else max(0, mid - HAND_SPLIT) * 5)
@@ -171,7 +226,7 @@ def split_hands(notes, hand_span=HAND_SPAN_MAX):
                 best, best_c = c, cand
         for i, h in zip(idx, best_c):
             hs[i] = h
-            active[h].append((notes[i]["start"] + notes[i].get("dur", 0), notes[i]["midi"]))
+            active[h].append((notes[i]["start"] + min(notes[i].get("dur", 0), HAND_HOLD_CAP), notes[i]["midi"]))
 
     # 3) 三连音整组同手（手动锁定的音不动）
     tg = {}
