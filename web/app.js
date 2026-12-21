@@ -4090,7 +4090,7 @@ function playNoteSequence(opt){
   synth.paused = false;
   synth.t0 = t0; synth.base = base;
   var vw = document.getElementById('vkbWrap');
-  if (vw && state.notes && state.notes.length) vw.classList.add('sticky');   /* 播放中键盘吸底，翻页也看得见 */
+  if (vw && vkb.on && state.notes && state.notes.length) vw.classList.add('sticky');   /* 播放中键盘吸底，翻页也看得见（v0.32.1：关掉后不吸底） */
   syncPlayBtn();
   followStart(ctx, t0, base);          /* 谱面跟着走 */
   if (typeof followWarmPages === 'function') followWarmPages(followBarAt(base));   /* v0.32.0：提前排好接下来几页，翻页不卡 */
@@ -4329,6 +4329,7 @@ function vkbSetOn(on, persist){
   vkb.on = !!on;
   var wrap = document.getElementById('vkbWrap'), chk = document.getElementById('vkbChk');
   if (wrap) wrap.classList.toggle('off', !vkb.on);
+  if (wrap && !vkb.on) wrap.classList.remove('sticky');   /* v0.32.1：关掉后标题栏留作重新打开的入口，不再吸底 */
   if (chk && chk.checked !== vkb.on) chk.checked = vkb.on;
   if (!vkb.on) vkbClear();
   if (persist){ try { localStorage.setItem('ps_vkbOn', vkb.on ? '1' : '0') } catch(e){} }
