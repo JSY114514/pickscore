@@ -1774,6 +1774,7 @@ function renderScore(abc){
   if (!('IntersectionObserver' in window)){
     pageMeta.forEach(function(_p, i){ paintPage(host.children[i]) });
     if (typeof vkbRender === 'function'){ try { vkbRender() } catch(e){} }   /* v0.30.0：试听键盘按新谱音频域重画 */
+    if (typeof wfRender === 'function'){ try { wfRender() } catch(e){} }    /* v0.31.0：瀑布流回到静态预览 */
     return;
   }
   scoreObserver = new IntersectionObserver(function(list){
@@ -1784,6 +1785,7 @@ function renderScore(abc){
   for (var i = 0; i < host.children.length; i++) scoreObserver.observe(host.children[i]);
   paintPage(host.children[0]);
   if (typeof vkbRender === 'function'){ try { vkbRender() } catch(e){} }
+  if (typeof wfRender === 'function'){ try { wfRender() } catch(e){} }
 }
 
 /* ---------- 5.1 识谱跟播：放的时候谱面自己往前走 ----------
@@ -2002,6 +2004,7 @@ function followStart(ctx, t0, base){
     setPlayPos(bar, t);
     proHighlight(t);
     if (typeof pianoTick === 'function') pianoTick(ctx.currentTime - t0);   /* v0.30.0：试听键盘亮键 */
+    if (typeof wfTick === 'function') wfTick(ctx.currentTime - t0);         /* v0.31.0：瀑布流下落音符 */
     follow.raf = raf(tick);
   }
   tick();
@@ -3307,6 +3310,7 @@ function stopAudio(){
   var vw = document.getElementById('vkbWrap');
   if (vw) vw.classList.remove('sticky');
   if (typeof vkbClear === 'function'){ try { vkbClear() } catch(e){} }
+  if (typeof wfClear === 'function'){ try { wfClear() } catch(e){} }
   try { followStop() } catch(e){}
   syncPlayBtn();
   if (!ctx || !m) return;
@@ -3975,6 +3979,7 @@ function playNoteSequence(opt){
     return { t: e.t, e: e.t + Math.max(0.14, e.dur), midi: e.midi, hand: evHand(e) };
   });
   if (typeof vkbArm === 'function') vkbArm();
+  if (typeof wfArm === 'function') wfArm();       /* v0.31.0：瀑布流排程归零（同一份 keyEvs） */
 
   synth.master = master;
   synth.playing = true;
@@ -4240,6 +4245,324 @@ function vkbInit(){
     vkbTapFlash(el);
     pianoTap(m);
   });
+}
+
+/* ---------- 7.7 瀑布流试听（v0.31.0 · Synthesia 式下落音符；和 7.6 试听键盘相互独立，两个都保留、可同时开） ----------
+   试听时音符从上往下落到 88 键琴键上：右手薄荷绿、左手天蓝；正在发声的音提亮 + 对应琴键点亮。
+   数据同样取 synth.keyEvs（和发声 / 键盘亮键同源），时间 rel = ctx.currentTime - t0，暂停随 AudioContext 冻结。
+   停止 / 没在播时画静态预览（当前谱面开头将要落的音）；没谱时给提示文字。 */
+var WF_SPEED = 150;              // 下落速度 px/s（CSS 像素）
+var wf = { on: true, W: 0, H: 0, dpr: 1, keyH: 44, speed: WF_SPEED, look: 1.6,
+           geom: null, strip: null, evs: [], previewEvs: [], idx: 0, act: [], lastRel: null, dirty: true };
+
+/* 88 键几何（纯函数，单测可抽）：W 为画布 CSS 宽 → { ww: 白键宽, keys: { midi: {x, w, white} } } */
+function wfKeyGeom(W){
+  var lo = VKB_LO, hi = VKB_HI, m, pc;
+  var whites = [], wIdx = {};
+  for (m = lo; m <= hi; m++){
+    pc = ((m % 12) + 12) % 12;
+    if (VKB_WHITE[pc]){ wIdx[m] = whites.length; whites.push(m) }
+  }
+  var ww = W / whites.length, keys = {};
+  for (var i = 0; i < whites.length; i++){
+    m = whites[i];
+    keys[m] = { x: i * ww, w: ww, white: 1 };
+  }
+  for (m = lo; m <= hi; m++){
+    pc = ((m % 12) + 12) % 12;
+    if (VKB_WHITE[pc]) continue;
+    var ix = wIdx[m - 1];
+    if (ix == null) continue;
+    keys[m] = { x: (ix + 1) * ww - ww * 0.31, w: ww * 0.62, white: 0 };
+  }
+  return { ww: ww, keys: keys };
+}
+
+/* 音符条矩形（纯函数）：rel 当前时间、hitY 命中线 y、speed px/s → { x, y, w, h, active } 或 null（不可见）。
+   y 是顶边（松键时刻的位置），底边 = 起音时刻的位置，所以音符底边到达 hitY 的那一刻正好是起音。 */
+function wfNoteRect(ev, rel, hitY, speed, geom){
+  var k = geom.keys[ev.midi];
+  if (!k) return null;
+  var yBot = hitY - (ev.t - rel) * speed;      // 起音时刻 → 底边
+  var yTop = hitY - (ev.e - rel) * speed;      // 结束时刻 → 顶边
+  if (yTop >= hitY || yBot <= 0) return null;  // 已沉到命中线以下 / 还在画布上方
+  var pad = k.white ? k.w * 0.04 : 0;
+  var h = yBot - yTop;
+  if (h < 6) h = 6;                            // 极短音也留 6px 可见高度（底边仍对齐起音）
+  return { x: k.x + pad, y: yBot - h, w: k.w - pad * 2, h: h, active: (ev.t <= rel && ev.e > rel) };
+}
+
+function wfRR(c, x, y, w, h, r){
+  if (r > w / 2) r = w / 2;
+  if (r > h / 2) r = h / 2;
+  if (r < 0) r = 0;
+  c.beginPath();
+  c.moveTo(x + r, y);
+  c.lineTo(x + w - r, y); c.quadraticCurveTo(x + w, y, x + w, y + r);
+  c.lineTo(x + w, y + h - r); c.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  c.lineTo(x + r, y + h); c.quadraticCurveTo(x, y + h, x, y + h - r);
+  c.lineTo(x, y + r); c.quadraticCurveTo(x, y, x + r, y);
+  c.closePath();
+}
+
+/* 底部 88 键琴键条：离屏缓存，只在尺寸变化时重画一次 */
+function wfBuildStrip(){
+  var W = wf.W, kh = wf.keyH, dpr = wf.dpr, g = wf.geom;
+  var oc = document.createElement('canvas');
+  oc.width = Math.round(W * dpr); oc.height = Math.round(kh * dpr);
+  var c = oc.getContext('2d');
+  if (!c) return null;
+  c.setTransform(dpr, 0, 0, dpr, 0, 0);
+  var m, k, gr;
+  for (m in g.keys){
+    k = g.keys[m];
+    if (!k.white) continue;
+    gr = c.createLinearGradient(0, 0, 0, kh);
+    gr.addColorStop(0, '#F3F6FA'); gr.addColorStop(1, '#DCE3EC');
+    c.fillStyle = gr; c.fillRect(k.x, 0, k.w, kh);
+    c.strokeStyle = '#8D9BAB'; c.lineWidth = 1;
+    c.strokeRect(k.x + 0.5, 0.5, k.w - 1, kh - 1);
+  }
+  var bh = kh * 0.62;
+  for (m in g.keys){
+    k = g.keys[m];
+    if (k.white) continue;
+    gr = c.createLinearGradient(0, 0, 0, bh);
+    gr.addColorStop(0, '#2C3848'); gr.addColorStop(1, '#121A25');
+    c.fillStyle = gr; c.fillRect(k.x, 0, k.w, bh);
+  }
+  c.fillStyle = '#6C7A8B'; c.font = '9px system-ui, -apple-system, sans-serif'; c.textAlign = 'center';
+  for (m = VKB_LO; m <= VKB_HI; m++){
+    if (m % 12 !== 0) continue;
+    k = g.keys[m];
+    if (k) c.fillText('C' + (Math.floor(m / 12) - 1), k.x + k.w / 2, kh - 4);
+  }
+  return oc;
+}
+
+/* 按画布当前尺寸重算几何 / 离屏琴键条；隐藏（量不到宽）时返回 false */
+function wfResize(){
+  var cv = document.getElementById('wfCv');
+  if (!cv) return false;
+  var W = cv.clientWidth || 0, H = cv.clientHeight || 0;
+  if (!W || !H) return false;
+  var dpr = Math.min(2, window.devicePixelRatio || 1);
+  if (wf.W !== W || wf.H !== H || wf.dpr !== dpr){
+    cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
+    wf.W = W; wf.H = H; wf.dpr = dpr;
+    wf.geom = wfKeyGeom(W);
+    wf.keyH = W < 640 ? 34 : 44;
+    wf.look = (H - wf.keyH) / wf.speed;
+    wf.strip = wfBuildStrip();
+  }
+  return true;
+}
+
+/* 画一帧：preview=true 时画静态预览（不点亮琴键、不发光）；否则按当前时间 rel 画下落音符 + 命中 */
+function wfDraw(rel, preview){
+  var cv = document.getElementById('wfCv');
+  if (!cv || !wf.geom) return;
+  var c = cv.getContext('2d');
+  if (!c) return;
+  var W = wf.W, H = wf.H, dpr = wf.dpr, g = wf.geom, kh = wf.keyH, hitY = H - kh, sp = wf.speed;
+  c.setTransform(dpr, 0, 0, dpr, 0, 0);
+  c.save();
+  c.setTransform(1, 0, 0, 1, 0, 0);
+  c.clearRect(0, 0, cv.width, cv.height);
+  c.restore();
+  var bg = c.createLinearGradient(0, 0, 0, H);
+  bg.addColorStop(0, '#0C1728'); bg.addColorStop(1, '#08101C');
+  c.fillStyle = bg; c.fillRect(0, 0, W, H);
+  /* 八度竖线：每个 C 左缘 */
+  c.fillStyle = 'rgba(255,255,255,.045)';
+  for (var m = VKB_LO; m <= VKB_HI; m++){
+    if (m % 12 !== 0) continue;
+    var kc = g.keys[m];
+    if (kc) c.fillRect(kc.x, 0, 1, hitY);
+  }
+  var evs = preview ? (wf.previewEvs || []) : (wf.act || []);
+  var hl = handLevels();
+  var i, ev, r, kk, gr, isR;
+  /* 先白键上的音、后黑键上的音（黑键条压在相邻白键之上） */
+  for (var pass = 0; pass < 2; pass++){
+    for (i = 0; i < evs.length; i++){
+      ev = evs[i];
+      if (ev.hand === 1 && hl.R <= 0.001) continue;
+      if (ev.hand === 2 && hl.L <= 0.001) continue;
+      kk = g.keys[ev.midi];
+      if (!kk || (kk.white ? 1 : 0) !== pass) continue;
+      r = wfNoteRect(ev, rel, hitY, sp, g);
+      if (!r) continue;
+      isR = (ev.hand !== 2);
+      c.globalAlpha = preview ? 0.42 : 1;
+      if (r.active && !preview){
+        c.shadowColor = isR ? 'rgba(62,211,174,.85)' : 'rgba(106,166,255,.85)';
+        c.shadowBlur = 14;
+      } else c.shadowBlur = 0;
+      gr = c.createLinearGradient(0, r.y, 0, r.y + r.h);
+      if (isR){
+        gr.addColorStop(0, r.active ? '#B4FFEC' : '#7BF0D2');
+        gr.addColorStop(1, r.active ? '#3ED3AE' : '#2BB795');
+      } else {
+        gr.addColorStop(0, r.active ? '#CBE0FF' : '#A9CCFF');
+        gr.addColorStop(1, r.active ? '#6AA6FF' : '#4B8BE8');
+      }
+      c.fillStyle = gr;
+      wfRR(c, r.x, r.y, r.w, r.h, Math.min(4, r.w * 0.3));
+      c.fill();
+      c.shadowBlur = 0;
+      /* 顶部高光边 */
+      c.fillStyle = 'rgba(255,255,255,' + (preview ? '.18' : '.34') + ')';
+      wfRR(c, r.x + 1, r.y + 1, Math.max(0, r.w - 2), Math.min(3, r.h - 2), 1.5);
+      c.fill();
+      c.globalAlpha = 1;
+    }
+  }
+  /* 琴键条盖在音符落点上方：音符沉到命中线以下就被琴键「吃掉」 */
+  if (wf.strip) c.drawImage(wf.strip, 0, hitY, W, kh);
+  /* 正在发声的音：琴键条上对应键点亮（右手薄荷绿 / 左手天蓝） */
+  if (!preview){
+    for (i = 0; i < evs.length; i++){
+      ev = evs[i];
+      if (ev.t > rel || ev.e <= rel) continue;
+      if (ev.hand === 1 && hl.R <= 0.001) continue;
+      if (ev.hand === 2 && hl.L <= 0.001) continue;
+      var ak = g.keys[ev.midi];
+      if (!ak) continue;
+      var ah = ak.white ? kh : kh * 0.62;
+      var ag = c.createLinearGradient(0, hitY, 0, hitY + ah);
+      if (ev.hand === 2){
+        ag.addColorStop(0, ak.white ? '#A9CCFF' : '#5E9BF5'); ag.addColorStop(1, ak.white ? '#5E9BFF' : '#3A74DC');
+      } else {
+        ag.addColorStop(0, ak.white ? '#7BF0D2' : '#3ED3AE'); ag.addColorStop(1, ak.white ? '#2FC7A5' : '#1C9C80');
+      }
+      c.fillStyle = ag;
+      if (ak.white) c.fillRect(ak.x + 1, hitY, ak.w - 2, ah - 1);
+      else c.fillRect(ak.x, hitY, ak.w, ah);
+    }
+  }
+  /* 命中线 */
+  c.fillStyle = 'rgba(111,227,196,.55)';
+  c.fillRect(0, hitY - 1, W, 1.5);
+  /* 无谱提示 */
+  if (preview && !evs.length){
+    c.fillStyle = '#5D6A84';
+    c.font = '13px system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif';
+    c.textAlign = 'center';
+    c.fillText('有了谱面后，点「▶ 试听」音符会从上往下落到琴键上', W / 2, hitY / 2 + 4);
+  }
+}
+
+/* 静态预览用事件：用和发声完全同一套 buildEvents / prepareEvents 换算（刻度→秒，含速度曲线 / 连音 / 分谱），
+   取开头将要落的音（相对 0 秒）。不自己换算 tick，免得预览和真正播放落点不一致。 */
+function wfPreviewEvs(){
+  var out = [], ns = state.notes || [];
+  if (!ns.length) return out;
+  try {
+    var tl = playbackTimeline();
+    var all = buildEvents(ns, tl.tm);
+    var hmode = state.handMode || 'both';
+    for (var i = 0; i < all.length; i++){
+      var e = all[i], h = (typeof evHand === 'function' ? evHand(e) : (e.hand || 1));
+      if (hmode === 'right' && h !== 1) continue;
+      if (hmode === 'left' && h !== 2) continue;
+      if (e.t > wf.look + 0.05) continue;
+      out.push({ t: e.t, e: e.t + Math.max(0.14, e.dur), midi: e.midi, hand: h });
+    }
+  } catch(err){ return out }
+  out.sort(function(a, b){ return a.t - b.t || a.midi - b.midi });
+  return out;
+}
+
+function wfDrawIdle(){
+  if (!wf.on) return;
+  if (!wfResize()){
+    /* 画布还没布局好（容器隐藏 / 刚开始加载）：稍后重试，直到量得到尺寸 */
+    if (!wf.retryT) wf.retryT = setTimeout(function(){ wf.retryT = 0; if (wf.on && !synth.playing) wfDrawIdle() }, 180);
+    return;
+  }
+  wf.retryT = 0;
+  wf.previewEvs = wfPreviewEvs();
+  wf.idleShot = true;
+  wfDraw(0, true);
+}
+
+/* 新一次试听排程开始：指针归零，事件按起音时间排好（和键盘共用 synth.keyEvs） */
+function wfArm(){
+  wf.idx = 0; wf.act = []; wf.lastRel = null; wf.dirty = true; wf.idleShot = false;
+  wf.evs = (synth.keyEvs || []).slice().sort(function(a, b){ return a.t - b.t || a.midi - b.midi });
+}
+
+/* 停止 / 换谱：清空并回静态预览 */
+function wfClear(){
+  wf.idx = 0; wf.act = []; wf.evs = []; wf.lastRel = null; wf.dirty = true;
+  wfDrawIdle();
+}
+
+/* 每帧（跟播 rAF）调用：rel = ctx.currentTime - t0（可为负，起播预备期音符还在上面落） */
+function wfTick(rel){
+  if (!wf.on) return;
+  if (!wf.W && !wfResize()) return;
+  if (wf.dirty){ wfResize(); wf.dirty = false; wf.lastRel = null }
+  if (!wf.evs.length){
+    if (!wf.idleShot){ wf.idleShot = true; wfDrawIdle() }
+    return;
+  }
+  wf.idleShot = false;
+  if (rel === wf.lastRel) return;          /* 暂停：音频时钟不走，画面也冻住 */
+  var evs = wf.evs, i;
+  while (wf.idx < evs.length && evs[wf.idx].t <= rel + wf.look + 0.05) wf.act.push(evs[wf.idx++]);
+  if (wf.act.length){
+    var keep = [];
+    for (i = 0; i < wf.act.length; i++) if (wf.act[i].e > rel) keep.push(wf.act[i]);
+    wf.act = keep;
+  }
+  wf.lastRel = rel;
+  wfDraw(rel, false);
+}
+
+function wfSetOn(on, persist){
+  wf.on = !!on;
+  var wrap = document.getElementById('wfWrap'), chk = document.getElementById('wfChk');
+  if (wrap) wrap.classList.toggle('off', !wf.on);
+  if (chk && chk.checked !== wf.on) chk.checked = wf.on;
+  wf.dirty = true;
+  if (wf.on && !synth.playing) wfDrawIdle();
+  if (persist){ try { localStorage.setItem('ps_wfOn', wf.on ? '1' : '0') } catch(e){} }
+}
+
+/* 谱面重排 / 换谱后：播放中留给下一帧 wfTick 重画；空闲时直接回到新谱的静态预览 */
+function wfRender(){
+  wf.dirty = true;
+  if (synth.playing) return;
+  wfDrawIdle();
+}
+
+function wfInit(){
+  var on0 = true;
+  try { on0 = localStorage.getItem('ps_wfOn') !== '0' } catch(e){}
+  wfSetOn(on0, false);
+  var chk = document.getElementById('wfChk');
+  if (chk) chk.addEventListener('change', function(){ wfSetOn(chk.checked, true) });
+  var rt = 0;
+  window.addEventListener('resize', function(){
+    if (rt) clearTimeout(rt);
+    rt = setTimeout(function(){
+      wf.dirty = true;
+      if (wf.on && !synth.playing) wfDrawIdle();
+    }, 120);
+  });
+  /* 画布布局尺寸变化（容器从隐藏变可见 / 首次布局）→ 重量尺寸并重画空闲预览 */
+  if (window.ResizeObserver){
+    try {
+      var ro = new ResizeObserver(function(){
+        wf.dirty = true;
+        if (wf.on && !synth.playing) wfDrawIdle();
+      });
+      ro.observe(document.getElementById('wfCv'));
+    } catch(e){}
+  }
+  wf.dirty = true;
 }
 
 /* ---------- 8. 波形绘制 ---------- */
@@ -5310,6 +5633,7 @@ function initUI(){
   });
   document.getElementById('btnDemo').addEventListener('click', loadDemo);
   if (typeof vkbInit === 'function') vkbInit();      /* v0.30.0：试听键盘开关 + 点键试音 */
+  if (typeof wfInit === 'function') wfInit();        /* v0.31.0：瀑布流试听开关 */
 }
 
 var DEMO_ABC = [
