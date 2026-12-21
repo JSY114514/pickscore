@@ -59,7 +59,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   const rowsOk = await waitFor("document.querySelectorAll('#histList .hist-row').length >= 1 && _histCache.length >= 1 && _histLoading === false", 8000);
   await sleep(120);
   const r0 = await ev("(function(){ var r=document.querySelectorAll('#histList .hist-row')[0]; var bs=[].map.call(r.querySelectorAll('.hr-act .hb'), function(b){ return b.textContent }); return { title: r.querySelector('.hr-title').textContent, btns: bs } })()");
-  chk('曲谱库每行有「改名」按钮（打开 / 改名 / 删除）', rowsOk && r0.btns.indexOf('改名') >= 0 && r0.btns.length === 3, r0);
+  chk('曲谱库每行有「改名」按钮（打开 / 改名 / 分享 / 删除）', rowsOk && r0.btns.indexOf('改名') >= 0 && r0.btns.indexOf('分享') >= 0 && r0.btns.length === 4, r0);
   chk('第 0 条标题与后端一致', r0.title.indexOf(orig) === 0, { ui: r0.title, api: orig });
 
   // ============ 1. 点改名 → 行内输入框 ============
