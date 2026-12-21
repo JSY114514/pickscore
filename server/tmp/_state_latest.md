@@ -1,9 +1,16 @@
-# 拾谱 PICKSCORE · 上下文检查点（v0.32.0 当前）
+# 拾谱 PICKSCORE · 上下文检查点（v0.32.1 当前）
 
 > 用途：上下文被压缩 / 换会话时，先读这一份就能接着干。
 > 更新时间：2026-12-21（v0.32.0 瀑布流 2.0：预渲染贴图渲染器 + 跟播提前排页，纯前端；文档 / PDF / 推送已同步）
 
-## 最新 · 2026-12-21 · v0.32.0 瀑布流 2.0（预渲染贴图渲染器 + 跟播提前排页）
+## 最新 · 2026-12-21 · v0.32.1 修「关了瀑布流 / 试听键盘后找不到打开的按键」
+
+- **根因**：`.vkbwrap.off{display:none}` 把标题栏里的 `#wfChk / #vkbChk` 一起藏了，且 `ps_wfOn / ps_vkbOn` 持久化记 0 → 刷新也回不来；关掉的键盘播放中仍被加 `.sticky`（空标题栏吸底）。
+- **修法**：`style.css` `.vkbwrap.off` 改为只隐藏 `.wfcv/.vkb/.vkb-tip/.vkb-legend/.vkb-range`（`.off .vkbhead{margin-bottom:0}`、整块 `padding-bottom:11px`），标题栏与勾选框常驻；`app.js` `vkbSetOn` 关掉时 `classList.remove('sticky')`，`playNoteSequence` 加 `&& vkb.on` 才吸底。
+- **验证**：`_v32_wf2_test.js` 新增 5 条 → 20/20（隐藏后勾选框标签宽 >60px 且勾选框 ≥10×10px 可见；`click()` 即恢复；键盘恢复后 88 键仍在；关掉去 sticky）；回归 `_v31_wf_test` 29/29、`_v30_vkb_test` 35/35、`_v22_live` 35/35、`_v32_pedal_test` 21/21。
+- **版本 / 文档**：`_bump.py 0.32.1`（main.py ×27、index.html ×6）；前端 7,036 行（app.js 5,988 / index.html 375 / style.css 673）；`_doc_v321.py` 同步研发日志 / 技术说明书 / PDF / README / server README / 本文件；`_push_v321.py` 推送 12 文件。
+
+## 上一版 · 2026-12-21 · v0.32.0 瀑布流 2.0（预渲染贴图渲染器 + 跟播提前排页）
 
 - **用户反馈**：「瀑布流没有试听键盘好，太劣质了，而且还会莫名卡一下」。纯前端，后端只改版本号。
 - **卡顿根因 / 修法**：① 旧 `wfDraw` 每帧 `shadowBlur=14`（在响音）+ 每音 `createLinearGradient` + 整幅背景渐变重建 + 每帧 `getElementById/getContext` → 全改离屏贴图：`wf.bg`（渐变底 + 黑键暗轨道 + 白键分隔 + C 八度线 + 命中区辉光 + 琴条上沿暗影）、`wf.strip`（立体 88 键条）、`wf.lit`（点亮键 ×4）、`wf.sprites`（`wfBuildSprites` 9 宫格音符 ×8，`wfDrawSpr` 纵向 3 段贴图）、`wf.glow`（径向柔光 ×2）、`wf.topFade`（30px）、`wf.hitGrad`；`wfDraw` 每帧只 `drawImage/fillRect` + 击键闪光 1 次 `wfRR`；`wf.cv/wf.ctx` 缓存；`wfTick` 原地压缩 `wf.act`。② 跟播翻页现场 ABCJS 同步重排 → 新增 `followWarmPages(fromBar)`（`playNoteSequence` 里 `followStart` 后调用；把起播小节往后 3 页每 60ms 分片 `paintPage`）。③ `.vkbwrap.sticky` 96% 不透明仍带 `backdrop-filter:blur(14px)` 压在每帧重绘的画布上 → 吸底态关掉。
