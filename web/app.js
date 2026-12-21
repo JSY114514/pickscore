@@ -34,8 +34,43 @@ var state = {
   handMode: 'both',
   barsPerLine: 0,    // v0.27.0 简谱每行固定小节数（0 = 自动按版心平衡）
   handSpan: 12,      // v0.34.1 手型跨度：极限半音数（12 = 一个八度，1·3·5 指法）
+  finger: true,      // v0.35.0 指法标注：简谱数字上方标 1–5 指（右手 1 拇指→5 小指，左手反过来）
+  shareToken: '',    // v0.35.0 当前曲谱的分享 token（已分享时非空）
   view: 'staff'
 };
+
+// v0.35.0：指法标注开关上次的选择（默认开；关掉就是纯谱面，布局和旧版一致）
+try {
+  var _fg0 = localStorage.getItem('ps_finger');
+  if (_fg0 === '0') state.finger = false;
+  else if (_fg0 === '1') state.finger = true;
+} catch (e) {}
+
+function setFinger(v, persist){
+  state.finger = !!v;
+  var chk = document.getElementById('fingerChk');
+  if (chk && chk.checked !== state.finger) chk.checked = state.finger;
+  if (persist !== false){
+    try { localStorage.setItem('ps_finger', state.finger ? '1' : '0') } catch (e) {}
+  }
+}
+
+function switchFinger(on){
+  on = !!on;
+  if (on === state.finger) return;
+  if (BACKEND_OK === false){
+    setFinger(state.finger, false);              // 静态模式没有排版后端，还原勾选框
+    toastEdit && toastEdit('指法标注要本地后端在跑（server\\启动.bat）');
+    return;
+  }
+  setFinger(on, true);
+  if (!state.notes || !state.notes.length) return;   // 还没谱：记住选择，等谱出来再生效
+  var wasPlaying = synth.playing || synth.pending, b0 = follow.bar;
+  if (wasPlaying) stopAudio();
+  rebuildScore(on ? '正在标注指法（1–5 指）…' : '已关闭指法标注，重排简谱…', false, false, function(){
+    if (wasPlaying) playNoteSequence({ fromBar: b0 });
+  });
+}
 
 // 简谱分行上次的选择（v0.27.0）：2–12 才生效，其余按自动。
 try {
@@ -2801,7 +2836,8 @@ function rebuildScore(msg, silent, autoSave, done){
       autoSave: !!autoSave,
       hand: state.handMode || 'both',
       barsPerLine: state.barsPerLine || 0,
-      handSpan: state.handSpan || 12
+      handSpan: state.handSpan || 12,
+      finger: !!state.finger
     })
   }).then(function(r){
     if (!r.ok) throw new Error('HTTP ' + r.status);
@@ -2818,6 +2854,7 @@ function rebuildScore(msg, silent, autoSave, done){
     if (j.scoreId) state.scoreId = j.scoreId;   // 第一次重排时后端会建档，记住 id
     if (j.hand) setHandMode(j.hand, false);     // 以服务端返回的为准（同步下拉框）
     if (j.handSpan) setHandSpan(j.handSpan, false);   // v0.29.0 手型跨度同步
+    if (typeof j.finger === 'boolean') setFinger(j.finger, false);   // v0.35.0 指法标注回执
     renderScore(state.abc);
     renderJianpuView();
     if (state.view === 'pro') renderPro();
@@ -2934,7 +2971,8 @@ function printJianpu(){
       tempoMarks: state.tempoMarks || {},
       hand: state.handMode || 'both',
       barsPerLine: state.barsPerLine || 0,
-      handSpan: state.handSpan || 12
+      handSpan: state.handSpan || 12,
+      finger: !!state.finger
     })
   }).then(function(r){
     if (!r.ok) throw new Error('HTTP ' + r.status);
@@ -5267,6 +5305,7 @@ function finish(notes, opt){
   document.getElementById('mCost').textContent = '—';
   state.jianpuSvg = null;                       // 本地结果用简易简谱渲染
   state.scoreId = '';                           // 本地识别不进曲谱库，清掉上一首的 id
+  state.shareToken = '';                         // v0.35.0：换成本地谱，上一首的分享 token 作废
   // 本地/MIDI 结果没有 MusicXML。不清的话，先转录一段音频再拖 MIDI，
   // 切到「专业谱面」看到的是上一首的谱（和 tempoMarks / jianpuSvg 同一类串谱漏项）。
   state.musicxml = null;
@@ -5345,6 +5384,7 @@ function applyBackendResult(data, title){
   state.timeSig = data.timeSig || { beats: 4, unit: 4 };
   state.jianpuSvg = data.jianpuSvg || null;      // 后端排好的专业简谱
   state.scoreId = data.scoreId || '';            // 曲谱库 id：改谱时让后端同步库里那份
+  state.shareToken = data.shareToken || '';      // v0.35.0：当前曲谱的分享 token（没分享 = 空）
   /* v0.26.0：换谱后改谱面板与撤销 / 重做栈一起作废（否则撤销会退回上一首的音符） */
   editSel = null; editCur = -1; editHist.length = 0; editRedo.length = 0;
   (function(){ var _d = document.getElementById('noteEdit'); if (_d) _d.style.display = 'none'; })();
@@ -5389,8 +5429,10 @@ function applyBackendResult(data, title){
   var _dbars = parseInt(data.barsPerLine || 0, 10) || 0;
   var _rawSpan = parseInt(data.handSpan || 0, 10) || 0;
   var _dspan = normHandSpan(data.handSpan || 12);
+  var _dfinger = !!data.finger;
   if ((_dhand !== state.handMode || _dbars !== (state.barsPerLine || 0) ||
-       _dspan !== (state.handSpan || 12) || _rawSpan > 12 || _legFilled > 0)
+       _dspan !== (state.handSpan || 12) || _rawSpan > 12 || _legFilled > 0 ||
+       _dfinger !== !!state.finger)
       && BACKEND_OK && state.notes && state.notes.length){
     var gHand = scoreGen;
     (function tryRebuild(n){
@@ -5712,6 +5754,12 @@ function drawHist(){
       cur.textContent = '当前';
       ti.appendChild(cur);
     }
+    if (it.shared){                       // v0.35.0：已开启分享的谱标一下
+      var shr = document.createElement('span');
+      shr.className = 'hr-shared';
+      shr.textContent = '已分享';
+      ti.appendChild(shr);
+    }
     var me = document.createElement('div');
     me.className = 'hr-meta';
     me.innerHTML = [
@@ -5737,12 +5785,18 @@ function drawHist(){
     bRen.className = 'hb';
     bRen.textContent = '改名';
     bRen.addEventListener('click', function(){ startRenameHist(it, ti) });
+    var bSha = document.createElement('button');
+    bSha.className = 'hb share';
+    bSha.textContent = '分享';
+    bSha.title = '生成只读分享链接（别人打开就能看谱、试听）';
+    bSha.addEventListener('click', function(e){ e.stopPropagation(); shareScoreById(it); });
     var bDel = document.createElement('button');
     bDel.className = 'hb del';
     bDel.textContent = '删除';
     bDel.addEventListener('click', function(){ delHistScore(it) });
     act.appendChild(bOpen);
     act.appendChild(bRen);
+    act.appendChild(bSha);
     act.appendChild(bDel);
 
     row.appendChild(main);
@@ -5766,6 +5820,7 @@ function openHistScore(id){
       if (box) box.style.opacity = '';
       var res = blob.result || {};
       res.scoreId = blob.id;
+      res.shareToken = (blob.share && blob.share.token) || '';
       applyBackendResult(res, blob.title);
       drawHist();                                   // 把「当前」标记挪到这一条
       var sec = document.getElementById('result');
@@ -5836,6 +5891,177 @@ function delHistScore(it){
 }
 
 /* ---------- 10. 界面绑定 ---------- */
+/* ---------- v0.35.0 曲谱分享 ----------
+   分享 = 后端给这份谱发一个 12 位只读 token，页面在 /s/{token}；
+   打开就能看简谱 / 五线谱 + 点播放试听（只读，不能改谱）。
+   因为是本机地址（127.0.0.1），发给别人最稳的是「下载离线分享页」：
+   单个 HTML 文件，微信 / QQ 传过去点开就能看简谱、试听。 */
+var _shareSid = '';
+
+function _shareOrigin(){
+  try { if (location.origin && location.origin !== 'null') return location.origin; } catch (e) {}
+  return 'http://127.0.0.1:8000';
+}
+
+function openShareModal(sid, token, title){
+  _shareSid = sid || '';
+  state.shareToken = (sid && sid === state.scoreId) ? token : state.shareToken;
+  var mask = document.getElementById('shareMask');
+  if (!mask) return;
+  var nameEl = document.getElementById('shareName');
+  if (nameEl) nameEl.textContent = title || '未命名';
+  var urlEl = document.getElementById('shareUrl');
+  var url = _shareOrigin() + '/s/' + token;
+  if (urlEl) urlEl.value = url;
+  var dl = document.getElementById('shareDl');
+  if (dl) dl.href = API_BASE + '/s/' + encodeURIComponent(token) + '?dl=1';
+  var op = document.getElementById('shareOpen');
+  if (op) op.onclick = function(){ window.open(url, '_blank', 'noopener'); };
+  var st = document.getElementById('shareState');
+  if (st) st.textContent = '已开启只读分享 · 同一首谱再点分享还是这个链接';
+  var un = document.getElementById('shareUnshare');
+  if (un) un.hidden = false;
+  var cp = document.getElementById('shareCopy');
+  if (cp) cp.textContent = '复制链接';
+  mask.hidden = false;
+}
+
+function closeShareModal(){
+  var mask = document.getElementById('shareMask');
+  if (mask) mask.hidden = true;
+}
+
+function _shareUrlFromInput(){
+  var el = document.getElementById('shareUrl');
+  return el ? String(el.value || '') : '';
+}
+
+function copyShareUrl(){
+  var url = _shareUrlFromInput();
+  if (!url) return;
+  function ok(){
+    var cp = document.getElementById('shareCopy');
+    if (cp){ cp.textContent = '已复制 ✓'; setTimeout(function(){ if (cp) cp.textContent = '复制链接' }, 1800); }
+    toastEdit && toastEdit('分享链接已复制，发给朋友就能打开');
+  }
+  function fallback(){
+    var el = document.getElementById('shareUrl');
+    if (!el) return;
+    el.focus(); el.select();
+    var done = false;
+    try { done = document.execCommand('copy'); } catch (e) { done = false; }
+    if (done){ ok(); return; }
+    alert('浏览器不让自动复制，请长按 / Ctrl+C 复制输入框里的链接：\n' + url);
+  }
+  if (navigator.clipboard && navigator.clipboard.writeText){
+    navigator.clipboard.writeText(url).then(ok, fallback);
+  } else fallback();
+}
+
+// 为指定曲谱生成（或取回）分享 token 并弹窗
+function requestShare(sid, title, quiet){
+  if (!sid){ if (!quiet) toastEdit && toastEdit('这份谱还没存进曲谱库，暂时没法分享'); return; }
+  if (BACKEND_OK === false){
+    toastEdit && toastEdit('分享要本地后端在跑（server\\启动.bat）');
+    return;
+  }
+  fetch(API_BASE + '/api/scores/' + encodeURIComponent(sid) + '/share', { method: 'POST' })
+    .then(function(r){
+      if (!r.ok) return r.text().then(function(t){ throw new Error('HTTP ' + r.status + (t ? '：' + t.slice(0, 80) : '')); });
+      return r.json();
+    })
+    .then(function(j){
+      if (!j || !j.ok || !j.token) throw new Error('后端没有返回分享链接');
+      /* 本地缓存同步「已分享」标记，不用整库重读 */
+      for (var i = 0; i < _histCache.length; i++){
+        if (_histCache[i].id === sid) _histCache[i].shared = true;
+      }
+      try { drawHist() } catch (e) {}
+      openShareModal(sid, j.token, title || state.title || '未命名');
+    })
+    .catch(function(e){
+      var msg = '生成分享链接失败：' + (e.message || e);
+      if (quiet) console.warn(msg);
+      if (toastEdit) toastEdit(msg); else alert(msg);
+    });
+}
+
+// 曲谱库行内的「分享」按钮：直接按条目 id 分享（不用先打开）
+function shareScoreById(it){
+  if (!it || !it.id) return;
+  requestShare(it.id, it.title || '未命名');
+}
+
+// 结果区工具条的「分享」：当前打开的谱；还没建档就静默保存一次再分享
+function shareCurrentScore(){
+  if (!state.notes || !state.notes.length){
+    toastEdit && toastEdit('还没有曲谱可以分享，先传一段音频或 MIDI');
+    return;
+  }
+  if (state.scoreId){ requestShare(state.scoreId, state.title || '未命名'); return; }
+  if (BACKEND_OK === false){
+    toastEdit && toastEdit('分享要本地后端在跑（server\\启动.bat）');
+    return;
+  }
+  if (editBusy){
+    toastEdit && toastEdit('谱面正在重排，稍等一秒再点分享');
+    return;
+  }
+  rebuildScore(null, true, true, function(){
+    if (state.scoreId) requestShare(state.scoreId, state.title || '未命名');
+    else if (editBusy){
+      /* done 回调发生在 editBusy 复位之前，这里晚一点再读一次 scoreId */
+      setTimeout(function(){
+        if (state.scoreId) requestShare(state.scoreId, state.title || '未命名');
+        else toastEdit && toastEdit('保存失败，暂时没法分享');
+      }, 60);
+    } else {
+      toastEdit && toastEdit('保存失败，暂时没法分享');
+    }
+  });
+}
+
+function unshareCurrent(){
+  var sid = _shareSid || state.scoreId;
+  if (!sid) return;
+  fetch(API_BASE + '/api/scores/' + encodeURIComponent(sid) + '/share', { method: 'DELETE' })
+    .then(function(r){
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.json();
+    })
+    .then(function(){
+      for (var i = 0; i < _histCache.length; i++){
+        if (_histCache[i].id === sid) _histCache[i].shared = false;
+      }
+      if (sid === state.scoreId) state.shareToken = '';
+      try { drawHist() } catch (e) {}
+      closeShareModal();
+      toastEdit && toastEdit('已取消分享，原链接立刻失效');
+    })
+    .catch(function(e){
+      toastEdit && toastEdit('取消分享失败：' + (e.message || e));
+    });
+}
+
+function initShareUI(){
+  var mask = document.getElementById('shareMask');
+  if (!mask) return;
+  var x = document.getElementById('shareClose');
+  if (x) x.addEventListener('click', closeShareModal);
+  mask.addEventListener('click', function(e){ if (e.target === mask) closeShareModal(); });
+  document.addEventListener('keydown', function(e){
+    if (e.key === 'Escape' && !mask.hidden) closeShareModal();
+  });
+  var cp = document.getElementById('shareCopy');
+  if (cp) cp.addEventListener('click', copyShareUrl);
+  var un = document.getElementById('shareUnshare');
+  if (un) un.addEventListener('click', unshareCurrent);
+  var urlEl = document.getElementById('shareUrl');
+  if (urlEl) urlEl.addEventListener('focus', function(){ try { urlEl.select() } catch (e) {} });
+  var bs = document.getElementById('btnShare');
+  if (bs) bs.addEventListener('click', shareCurrentScore);
+}
+
 function initUI(){
   // tabs
   var tabs = document.querySelectorAll('.tab');
@@ -5919,6 +6145,12 @@ function initUI(){
   if (hsSel){
     hsSel.value = String(state.handSpan || 12);
     hsSel.addEventListener('change', function(){ switchHandSpan(hsSel.value) });
+  }
+  // v0.35.0：指法标注开关
+  var fgChk = document.getElementById('fingerChk');
+  if (fgChk){
+    fgChk.checked = !!state.finger;
+    fgChk.addEventListener('change', function(){ switchFinger(fgChk.checked) });
   }
   var trD = document.getElementById('trDown'), trU = document.getElementById('trUp');
   if (trD) trD.addEventListener('click', function(){ transposeScore(-1) });
@@ -6204,6 +6436,7 @@ function initUI(){
   document.getElementById('btnDemo').addEventListener('click', loadDemo);
   if (typeof vkbInit === 'function') vkbInit();      /* v0.30.0：试听键盘开关 + 点键试音 */
   if (typeof wfInit === 'function') wfInit();        /* v0.31.0：瀑布流试听开关 */
+  initShareUI();                                     /* v0.35.0：曲谱分享弹窗 */
 }
 
 var DEMO_ABC = [
