@@ -1,9 +1,16 @@
-# 拾谱 PICKSCORE · 上下文检查点（v0.40.1 当前）
+# 拾谱 PICKSCORE · 上下文检查点（v0.41.0 当前）
 
 > 用途：上下文被压缩 / 换会话时，先读这一份就能接着干。
 > 更新时间：2026-12-21（v0.32.0 瀑布流 2.0：预渲染贴图渲染器 + 跟播提前排页，纯前端；文档 / PDF / 推送已同步）
 
-## 最新 · 2026-12-21 · v0.40.1 取消转谱即时生效
+## 最新 · 2026-12-21 · v0.41.0 排谱大优化（连贯双手）+ 转谱任务队列
+
+- **后端 `server/hands.py`**：`split_hands` 改为 beam search（`HAND_BEAM=12`），状态 `(cost, serial, pos1, pos2, act1, act2, nodeId)` 整段回溯；`HAND_COMFORT_CAP=8` / `HAND_COMFORT_W=90`（同刻 / 按住并集超舒服区平方罚），`HAND_KEYS_W=900`（>3 键软罚）/ `HAND_KEYS_HARD=5`，`HAND_MOVE_FREE=5` / `HAND_MOVE_W=8` / `HAND_LEAP_SAFE=12` / `HAND_LEAP_W=300`，`HAND_REG_W=30`，物理硬上限 `HAND_SPAN_MAX=12`、交叉 20000+500×、前瞻 60000；三连音整组同手，组内锁定音优先、手动锁永不被改写。
+- **前端 `web/app.js`**：`splitHands` 同一套整数代价与束宽（7 首曲库 MD5 前后端一致）；新增转谱队列 `JOB.queue` / `JOB.running`、`enqueueAudioFile` / `pumpQueue` / `runAudioItem` / `renderQueue` / `cancelQueuedItem` / `initJobQueueUI`、指针拖拽排序（仅 queued 行 `.qhandle`）、`handleFiles` 多文件异步入队、`handleFile` 音频早路由入队。`index.html` 新增 `#jobQueue`、`fileInput multiple`；`style.css` 追加队列样式与 ≤640px 适配。
+- **实测**：`_v41_queue_test.js` 12/12；`_v24_cancel_test.js`（第 4 步更新为队列新行为）29/29；`_test_hand_span.py` / `.js` 25/25；`_test_v29_hands.py`、`_test_v29_hand_parity.js` 35/35、`_test_hand_mode.py`、`_test_hand_collide.py` 全过。
+- **版本**：`_bump.py 0.41.0`；`_doc_v41.py` + `_md2html.py` + PDF；`_push_v41.py`。
+
+## 上一版 · 2026-12-21 · v0.40.1 取消转谱即时生效
 
 - **后端 `server/main.py`**：`_CANCEL_PENDING` 待登记取消（未进 `PROG` 先记，`pg_set` 登记时落到 `rec["cancel"]`）；`_JOB_OWNER`/`_JOB_LOCK`/`release_job_slot` 取消时立即归还 `_JOB_SEM`；`guard_job(job=...)` finally 仅释放自己的；`pg_cancel` 返回 `(hit,released,stopped)`，排队 409 被取消时连带停占槽任务；`api_cancel` 返回 `{ok,job,hit,slot,stopped}`；`to_wav`/`download_audio` Popen 轮询取消即 kill；新建 `server/sep_worker.py`（Demucs/UVR 子进程），`_run_sep_worker` 轮询取消并解析 `__RESULT__`；`transcribe_piano` 用 `threading.local()` 线程安全取消钩子；`transcribe` 各阶段与保存前检查取消，被取消不落盘。
 - **后端 `server/beats.py`**：`_MODEL_LOCK`（RLock）包住 beat_this 推理。
