@@ -1,9 +1,17 @@
-# 拾谱 PICKSCORE · 上下文检查点（v0.32.1 当前）
+# 拾谱 PICKSCORE · 上下文检查点（v0.33.0 当前）
 
 > 用途：上下文被压缩 / 换会话时，先读这一份就能接着干。
 > 更新时间：2026-12-21（v0.32.0 瀑布流 2.0：预渲染贴图渲染器 + 跟播提前排页，纯前端；文档 / PDF / 推送已同步）
 
-## 最新 · 2026-12-21 · v0.32.1 修「关了瀑布流 / 试听键盘后找不到打开的按键」
+## 最新 · 2026-12-21 · v0.33.0 踏板延音重做（撤循环拼接 → 更长自然衰减采样 + 真实样本末尾阻尼收尾）
+
+- **用户反馈**：「延音变成嗡嗡嗡了、更突兀，音量根本没逐级减弱，一直一样大嗡嗡嗡」。
+- **根因**：v0.31.1 的循环：合成钢琴 `|L` 冻结循环（非谐泛音循环缝相位对不上、RMS 恒定）；真实样本 45% 处 0.2 s 循环（5 Hz 锯齿）；弦乐循环点未对齐。
+- **修法**：`buildSample(ctx,T,midi,secs)` 钢琴等自然衰减音色不循环，按需生成更长采样（0.5 s 粒度、≤6.5 s、32 kHz；键 `|<midi>|D<n>`）；`getSample(ctx,T,midi,secs)` 去 forceLoop；`voiceEnvPlan(peak,hold,rel,real,durPlay)` 4 事件（真实样本撑过采样：z=min(hold+rel,0.97×durPlay)、r=min(rel,0.6×z)、保持到 z−r）；`voiceLoopPlan(durPlay,noteLen,hold,hasLoop,real)` 只「非真实+hasLoop」循环；弦乐循环段谐波频率量化 `m_k·sr/N` 无缝；`voice()` 用 `buf.sampleRate` 算 loopStart/End、`src.stop` 取包络终点 + 0.06。
+- **验证**：`_test_pedal.js` 42/42；`_v32_pedal_test.js` 17/17（不循环 / `|D40` 4.0 s 32 kHz / 波形 RMS 1 s 0.12–0.32×、2.5 s <0.05×、3.5 s <0.01× / 缝里起音 3.02 s / 真实样本 z=1.94、2.055 s，收尾 0.444、0.426 s / 弦乐缝 |d[le]−d[ls]|<0.01 峰值）；Node 10 + 真页面 10 全过。
+- **版本 / 文档**：`_bump.py 0.33.0`（main.py ×27、index.html ×6）；前端 7,043 行（app.js 5,995 / index.html 375 / style.css 673）；`_doc_v330.py` 同步研发日志 / 技术说明书 / PDF / README / server README / 本文件；`_push_v330.py` 推送。
+
+## 上一版 · 2026-12-21 · v0.32.1 修「关了瀑布流 / 试听键盘后找不到打开的按键」
 
 - **根因**：`.vkbwrap.off{display:none}` 把标题栏里的 `#wfChk / #vkbChk` 一起藏了，且 `ps_wfOn / ps_vkbOn` 持久化记 0 → 刷新也回不来；关掉的键盘播放中仍被加 `.sticky`（空标题栏吸底）。
 - **修法**：`style.css` `.vkbwrap.off` 改为只隐藏 `.wfcv/.vkb/.vkb-tip/.vkb-legend/.vkb-range`（`.off .vkbhead{margin-bottom:0}`、整块 `padding-bottom:11px`），标题栏与勾选框常驻；`app.js` `vkbSetOn` 关掉时 `classList.remove('sticky')`，`playNoteSequence` 加 `&& vkb.on` 才吸底。
