@@ -1,9 +1,16 @@
-# 拾谱 PICKSCORE · 上下文检查点（v0.34.1 当前）
+# 拾谱 PICKSCORE · 上下文检查点（v0.34.2 当前）
 
 > 用途：上下文被压缩 / 换会话时，先读这一份就能接着干。
 > 更新时间：2026-12-21（v0.32.0 瀑布流 2.0：预渲染贴图渲染器 + 跟播提前排页，纯前端；文档 / PDF / 推送已同步）
 
-## 最新 · 2026-12-21 · v0.34.1 排谱手型收紧为一个八度（12 半音）+ 1·3·5 指法最多 3 键/手
+## 最新 · 2026-12-21 · v0.34.2 曲谱库搜索曲名 + 日期筛选
+
+- **用户反馈**：「谱库一多就很乱，加一个搜索让它能通过搜索曲谱名字就能直接找到，然后让它也能通过日期筛选」。
+- **前端（index.html / style.css / app.js）**：`#panel-hist` 里 `.hist-tools`：`#histSearch`（type=search）+ `#histSearchClear` × 按钮、`#histFrom` / `#histTo` 日期、`.hist-chip[data-range]`（today / 7 / 30）+ `#histFilterClear`、`#histCount`。JS：`_histFilter={q,from,to}`、`_histDayKey(ts)`（本地时区 YYYY-MM-DD）、`_histTodayKey`、`_histShiftKey(days)`、`histFiltered()`（曲名忽略大小写、空格多词 AND；日期按 `updatedAt||createdAt` 闭区间）、`syncHistFilterUI()`（计数 / × 显隐 / 快捷按钮高亮）、`applyHistFilter`、`clearHistFilter`、`setHistRange`；`drawHist` 改为渲染过滤结果，无结果给空提示，无记录给原空提示；initUI 绑定 input / change / click / Esc。
+- **验证**：`_v34_search_test.js` 14/14（全部通过：控件 / 按名过滤 / 多词 AND / 无结果 / × 清空 / 今天 / 未来日期 / 近 7 天 / 清空筛选 / 搜索+日期 / Esc / 忽略大小写 / 无异常）；截图 `_v34_search_ui.png`。
+- **版本 / 文档**：`_bump.py 0.34.2`（main.py ×29、index.html ×6）；前端 7,394 行（app.js 6,286 / index.html 392 / style.css 716）；`_doc_v342.py` 同步 5 份文档 + PDF；`_push_v342.py` 推送。
+
+## 上一版 · 2026-12-21 · v0.34.1 排谱手型收紧为一个八度（12 半音）+ 1·3·5 指法最多 3 键/手
 
 - **用户要求**：「优化排谱逻辑，最多就跨一个八度，不要出现大于八度的情况，我习惯用 1 3 5 这几根手指弹琴」。
 - **后端（hands.py）**：`HAND_SPAN_MAX = 12`、`HAND_SPAN_COMFORT = 10`、`HAND_SPAN_LIMIT = 12`、新增 `HAND_MAX_KEYS = 3`；`norm_span` 空/非法/≤0→12，夹 8..12（14/16/18 一律夹回 12）。`_score`：同刻跨度超 12 每半音 1,000,000；与按住音合并跨度超 12 每半音 1,000,000（由 2000 软罚改为硬罚）；同刻 + 按住键数 >3 每键 100,000。
