@@ -31,9 +31,9 @@ function ck(name, cond, extra){
 function syn(pairs){
   return api.splitHands(pairs.map(function(p){ return { start: p[0], dur: p[1], midi: p[2] }; }));
 }
-ck('8 度三和弦整只右手', JSON.stringify(syn([[0,4,62],[0,4,67],[0,4,74]])) === '[1,1,1]');
+ck('8 度三和弦拆手（低归左高归右）', JSON.stringify(syn([[0,4,62],[0,4,67],[0,4,74]])) === '[2,1,1]');
 ck('9 度（14 半音）拆手', JSON.stringify(syn([[0,4,62],[0,4,76]])) === '[2,1]');
-ck('10 度三和弦拆手', JSON.stringify(syn([[0,4,62],[0,4,67],[0,4,78]])) === '[2,1,1]');
+ck('10 度三和弦拆手（左 2 右 1）', JSON.stringify(syn([[0,4,62],[0,4,67],[0,4,78]])) === '[2,2,1]');
 ck('G3+G5 左/右', JSON.stringify(syn([[0,4,55],[0,4,79]])) === '[2,1]');
 ck('A1+A2+A3 → L/L/R', JSON.stringify(syn([[0,4,33],[0,4,45],[0,4,57]])) === '[2,2,1]');
 ck('E2+A3 拆手', JSON.stringify(syn([[0,4,40],[0,4,57]])) === '[2,1]');
