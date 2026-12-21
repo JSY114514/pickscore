@@ -1,9 +1,17 @@
-# 拾谱 PICKSCORE · 上下文检查点（v0.34.2 当前）
+# 拾谱 PICKSCORE · 上下文检查点（v0.34.3 当前）
 
 > 用途：上下文被压缩 / 换会话时，先读这一份就能接着干。
 > 更新时间：2026-12-21（v0.32.0 瀑布流 2.0：预渲染贴图渲染器 + 跟播提前排页，纯前端；文档 / PDF / 推送已同步）
 
-## 最新 · 2026-12-21 · v0.34.2 曲谱库搜索曲名 + 日期筛选
+## 最新 · 2026-12-21 · v0.34.3 大检查（全量回归 + 新功能边角修复）
+
+- **用户要求**：「大检查几遍，有问题立马修」。
+- **回归**：前端单测 11 套全过（events 25 / playback 32 / legato 15 / hand_span 21 / hand_ui 19 / tuplets2 11 / v29_hand_parity 31 / vkb_range 30 / wf 28 / pedal 42 + `_test_v29_hands.py`）；真页面 15 项全过（_v22_live 35 / _v24_live_regress 16 / _v24_export 16 / _v24_cancel 33 / _v26_edit 40 / _v27 23 / _v29_features 45 / _v30_vkb 35 / _v31_wf 29 / _v32_pedal 17 / _v32_wf2 20 / _v33_scroll 7 / _v34_rename 12 / _v34_search 14）。
+- **修掉**：① `switchHandSpan` 提示 `v/2` 算出「5 度内」→ 改为 6 度内 / 7 度内 / 一个八度；② 起止日期颠倒明确提示「起始日期晚于结束日期，请调整日期范围」；③ `drawHist` 以 DOM 输入框值为准同步 `_histFilter`；④ `loadHist` 失败清 `#histCount`；⑤ 技术说明书 §3.7 当前架构仍写 14 / 8..24 / 7·8·9·10 度手 / 软罚 2000 → 同步为 v0.34.1 口径。
+- **验证**：`_v34_search_test.js` 15/15（新增起止颠倒断言）；手机 400px 截图 `_v34_search_mobile.png` 布局正常。
+- **版本 / 文档**：`_bump.py 0.34.3`（main.py ×29、index.html ×6）；前端 7,404 行（app.js 6,296 / index.html 392 / style.css 716）；`_doc_v343.py` 同步文档 + PDF；`_push_v343.py` 推送。
+
+## 上一版 · 2026-12-21 · v0.34.2 曲谱库搜索曲名 + 日期筛选
 
 - **用户反馈**：「谱库一多就很乱，加一个搜索让它能通过搜索曲谱名字就能直接找到，然后让它也能通过日期筛选」。
 - **前端（index.html / style.css / app.js）**：`#panel-hist` 里 `.hist-tools`：`#histSearch`（type=search）+ `#histSearchClear` × 按钮、`#histFrom` / `#histTo` 日期、`.hist-chip[data-range]`（today / 7 / 30）+ `#histFilterClear`、`#histCount`。JS：`_histFilter={q,from,to}`、`_histDayKey(ts)`（本地时区 YYYY-MM-DD）、`_histTodayKey`、`_histShiftKey(days)`、`histFiltered()`（曲名忽略大小写、空格多词 AND；日期按 `updatedAt||createdAt` 闭区间）、`syncHistFilterUI()`（计数 / × 显隐 / 快捷按钮高亮）、`applyHistFilter`、`clearHistFilter`、`setHistRange`；`drawHist` 改为渲染过滤结果，无结果给空提示，无记录给原空提示；initUI 绑定 input / change / click / Esc。
