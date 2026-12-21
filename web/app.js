@@ -6059,13 +6059,57 @@ function delHistScore(it){
    因为是本机地址（127.0.0.1），发给别人最稳的是「下载离线分享页」：
    单个 HTML 文件，微信 / QQ 传过去点开就能看简谱、试听。 */
 var _shareSid = '';
+var _sharePollTimer = null;      // v0.39.1：后台公网发布状态轮询定时器
+
+function _shareStopPoll(){
+  if (_sharePollTimer){ clearTimeout(_sharePollTimer); _sharePollTimer = null; }
+}
+
+// v0.39.1：轮询 /api/scores/{sid}/share/status —— 公网同步完把提示改成「已生效」，失败则回退本机链接
+function _sharePollState(sid, token, title){
+  _shareStopPoll();
+  var n = 0;
+  function tick(){
+    var mask = document.getElementById('shareMask');
+    if (!mask || mask.hidden || _shareSid !== sid) return;
+    fetch(API_BASE + '/api/scores/' + encodeURIComponent(sid) + '/share/status')
+      .then(function(r){ return r.ok ? r.json() : null; })
+      .then(function(j){
+        if (!j || !j.ok){ retry(); return; }
+        var mask2 = document.getElementById('shareMask');
+        if (!mask2 || mask2.hidden || _shareSid !== sid) return;
+        if (j.state === 'ok' || j.state === 'unknown'){
+          var st = document.getElementById('shareState');
+          if (st) st.textContent = '已开启只读分享 · 公网已生效 · 同一首谱再点分享还是这个链接';
+          var tip = document.getElementById('shareTip');
+          if (tip) tip.textContent = '公开链接：发给谁都能打开 —— 手机、电脑、微信里点开就能看简谱 / 五线谱、点播放试听，不能改谱。';
+          return;
+        }
+        if (j.state === 'err'){
+          openShareModal(sid, token, title, '', j.error || '公网发布失败', false);
+          return;
+        }
+        retry();
+      })
+      .catch(retry);
+  }
+  function retry(){
+    if (++n >= 25){
+      var st = document.getElementById('shareState');
+      if (st) st.textContent = '已开启只读分享 · 公网还在同步，稍等几秒再发给别人（也能先用离线分享页）';
+      return;
+    }
+    _sharePollTimer = setTimeout(tick, 1000);
+  }
+  _sharePollTimer = setTimeout(tick, 900);
+}
 
 function _shareOrigin(){
   try { if (location.origin && location.origin !== 'null') return location.origin; } catch (e) {}
   return 'http://127.0.0.1:8000';
 }
 
-function openShareModal(sid, token, title, pubUrl, pubErr){
+function openShareModal(sid, token, title, pubUrl, pubErr, pending){
   _shareSid = sid || '';
   state.shareToken = (sid && sid === state.scoreId) ? token : state.shareToken;
   var mask = document.getElementById('shareMask');
@@ -6073,15 +6117,15 @@ function openShareModal(sid, token, title, pubUrl, pubErr){
   var nameEl = document.getElementById('shareName');
   if (nameEl) nameEl.textContent = title || '未命名';
   var urlEl = document.getElementById('shareUrl');
-  /* v0.37.0：后端发布了公网页面（GitHub Pages）就优先显示公网链接 —— 手机 / 电脑都能直接打开；
-     没配令牌 / 发布失败时退回本机链接，提示里说明并引导用离线分享页。 */
   var isPub = /^https?:\/\//.test(pubUrl || '');
   var url = isPub ? pubUrl : (_shareOrigin() + '/s/' + token);
   if (urlEl) urlEl.value = url;
   var tipEl = document.getElementById('shareTip');
   if (tipEl){
     tipEl.textContent = isPub
-      ? '公开链接：发给谁都能打开 —— 手机、电脑、微信里点开就能看简谱 / 五线谱、点播放试听，不能改谱。'
+      ? (pending
+          ? '公开链接：正在后台同步到公网（一般 5–20 秒生效，好了这里会自动提示）；等不及也可以先用「下载离线分享页」发给别人。'
+          : '公开链接：发给谁都能打开 —— 手机、电脑、微信里点开就能看简谱 / 五线谱、点播放试听，不能改谱。')
       : ('当前只是本机链接（只有这台电脑能开）。' + (pubErr ? ('公网发布没成功：' + pubErr + '。') : '') +
          '发给别人请用下面的「下载离线分享页」，或配置 server/.gh_token 后重新点分享生成公网链接。');
   }
@@ -6091,16 +6135,19 @@ function openShareModal(sid, token, title, pubUrl, pubErr){
   if (op) op.onclick = function(){ window.open(url, '_blank', 'noopener'); };
   var st = document.getElementById('shareState');
   if (st) st.textContent = isPub
-    ? '已开启只读分享 · 公网可看（首次开启约 10–30 秒生效）· 同一首谱再点分享还是这个链接'
+    ? (pending
+        ? '已开启只读分享 · 正在同步到公网，几秒后生效…'
+        : '已开启只读分享 · 公网已生效 · 同一首谱再点分享还是这个链接')
     : '已开启只读分享 · 仅本机可打开 · 同一首谱再点分享还是这个链接';
   var un = document.getElementById('shareUnshare');
-  if (un) un.hidden = false;
+  if (un){ un.hidden = false; un.disabled = false; un.textContent = '取消分享'; }
   var cp = document.getElementById('shareCopy');
   if (cp) cp.textContent = '复制链接';
   mask.hidden = false;
 }
 
 function closeShareModal(){
+  _shareStopPoll();
   var mask = document.getElementById('shareMask');
   if (mask) mask.hidden = true;
 }
@@ -6151,7 +6198,10 @@ function requestShare(sid, title, quiet){
         if (_histCache[i].id === sid) _histCache[i].shared = true;
       }
       try { drawHist() } catch (e) {}
-      openShareModal(sid, j.token, title || state.title || '未命名', j.publicUrl || j.url || '', j.publishError || '');
+      var _ttl = title || state.title || '未命名';
+      var _pending = !!j.pending && !!(j.publicUrl || /^https?:\/\//.test(j.url || ''));
+      openShareModal(sid, j.token, _ttl, j.publicUrl || j.url || '', j.publishError || '', _pending);
+      if (_pending) _sharePollState(sid, j.token, _ttl);
     })
     .catch(function(e){
       var msg = '生成分享链接失败：' + (e.message || e);
@@ -6198,6 +6248,9 @@ function shareCurrentScore(){
 function unshareCurrent(){
   var sid = _shareSid || state.scoreId;
   if (!sid) return;
+  _shareStopPoll();
+  var un = document.getElementById('shareUnshare');
+  if (un){ un.disabled = true; un.textContent = '取消中…'; }
   fetch(API_BASE + '/api/scores/' + encodeURIComponent(sid) + '/share', { method: 'DELETE' })
     .then(function(r){
       if (!r.ok) throw new Error('HTTP ' + r.status);
@@ -6213,6 +6266,7 @@ function unshareCurrent(){
       toastEdit && toastEdit('已取消分享，原链接立刻失效');
     })
     .catch(function(e){
+      if (un){ un.disabled = false; un.textContent = '取消分享'; }
       toastEdit && toastEdit('取消分享失败：' + (e.message || e));
     });
 }
