@@ -96,10 +96,16 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   const s6 = await ev("(function(){ return { rows:document.querySelectorAll('#histList .hist-row').length, f:document.getElementById('histFrom').value, t:document.getElementById('histTo').value, on:document.querySelector('.hist-chip[data-range=\"today\"]').classList.contains('on'), cnt:document.getElementById('histCount').textContent } })()");
   chk('快捷按钮「今天」：日期框填今天、只留今天 ' + expectToday + ' 条、按钮高亮', s6.rows === expectToday && s6.f === dayNow && s6.t === dayNow && s6.on && s6.cnt === ('匹配 ' + expectToday + ' / 共 ' + total + ' 首'), s6);
 
-  await ev("(function(){ var f=document.getElementById('histFrom'); f.value='2099-01-01'; f.dispatchEvent(new Event('change',{bubbles:true})); return 'ok' })()");
+  await ev("(function(){ var f=document.getElementById('histFrom'); f.value='2099-01-01'; f.dispatchEvent(new Event('change',{bubbles:true})); var t=document.getElementById('histTo'); t.value='2099-12-31'; t.dispatchEvent(new Event('change',{bubbles:true})); return 'ok' })()");
   await sleep(80);
   const s7 = await ev("(function(){ return { rows:document.querySelectorAll('#histList .hist-row').length, empty:(document.querySelector('#histList .hist-empty')||{}).textContent||'', on:document.querySelector('.hist-chip[data-range=\"today\"]').classList.contains('on') } })()");
   chk('未来日期筛选：无结果、空提示、快捷按钮取消高亮', s7.rows === 0 && s7.empty.indexOf('没有匹配') >= 0 && !s7.on, s7);
+
+  // 起止日期颠倒：给明确提示而不是笼统的「没有匹配」
+  await ev("(function(){ var f=document.getElementById('histFrom'); f.value='2099-01-02'; f.dispatchEvent(new Event('change',{bubbles:true})); var t=document.getElementById('histTo'); t.value='2099-01-01'; t.dispatchEvent(new Event('change',{bubbles:true})); return 'ok' })()");
+  await sleep(80);
+  const s7b = await ev("(function(){ return { rows:document.querySelectorAll('#histList .hist-row').length, empty:(document.querySelector('#histList .hist-empty')||{}).textContent||'' } })()");
+  chk('起止日期颠倒：提示「起始日期晚于结束日期」', s7b.rows === 0 && s7b.empty.indexOf('起始日期晚于结束日期') >= 0, s7b);
 
   // 指定区间（近7天）
   const expect7 = await ev("(function(){ var f=_histShiftKey(6), t=_histTodayKey(); return _histCache.filter(function(it){ var k=_histDayKey(it.updatedAt||it.createdAt); return k>=f && k<=t }).length })()");
