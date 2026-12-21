@@ -1,9 +1,17 @@
-# 拾谱 PICKSCORE · 上下文检查点（v0.33.3 当前）
+# 拾谱 PICKSCORE · 上下文检查点（v0.34.0 当前）
 
 > 用途：上下文被压缩 / 换会话时，先读这一份就能接着干。
 > 更新时间：2026-12-21（v0.32.0 瀑布流 2.0：预渲染贴图渲染器 + 跟播提前排页，纯前端；文档 / PDF / 推送已同步）
 
-## 最新 · 2026-12-21 · v0.33.3 跟播自动翻页滚动不再和用户抢滚动条
+## 最新 · 2026-12-21 · v0.34.0 曲谱库改名（行内输入框 + 后端 PATCH，同步谱面里的曲名）
+
+- **用户反馈**：「现在的转出来的谱曲是改不了名字的，让它能改名」。
+- **后端（main.py）**：`ScoreRenameIn(title)`；`_score_rename(sid, raw_title)`：空白压一格、strip、截 60 字；空名 400「曲名不能为空」、不存在 404；不改 updatedAt；更新 blob.title / result.title、result.abc 第一条 `T:` 行（re.sub `^T:.*$` MULTILINE count=1）、`jianpu.render_jianpu` 重出 result.jianpuSvg、若 result.musicxml 存在则 `build_musicxml` 重出（tmp 目录用完 rmtree）；后两步 try/except 不阻断。路由 `@app.patch("/api/scores/{sid}")` + `@app.post("/api/scores/{sid}/rename")`。实测 PATCH 58 ms，abc T 行 / 简谱 SVG / work-title 均为新名。
+- **前端（app.js / style.css）**：drawHist 行按钮「打开 / 改名 / 删除」；`startRenameHist(it, ti)`：ti 换 `input.hr-rename`（预填原名、自动 focus/select、maxLength 60），Enter/blur 保存、Esc 取消、空名或未改不保存；`done` 闸门防重复提交；成功后更新 `it.title`、若 `state.scoreId===it.id` 同步 `state.title` 与 `#resTitle`，再 drawHist。CSS `.hist-row .hr-rename` 深色输入框 + 薄荷绿描边。
+- **验证**：`_v34_rename_test.js` 12/12（按钮存在 / 输入框预填聚焦 / Esc 不改 / 回车保存行+后端同步 / updatedAt 不变 / ABC T 行+简谱+MusicXML 新名 / 空名不保存 / 打开后五线谱谱头新名 / 打开状态下改 resTitle 同步 / 改回原名）；后端 PowerShell 直测 PATCH/POST/空名 400/404 通过。
+- **版本 / 文档**：`_bump.py 0.34.0`（main.py ×28、index.html ×6）；前端 7,234 行（app.js 6,178 / index.html 375 / style.css 681）；`_doc_v340.py` 同步 5 份文档 + PDF；`_push_v340.py` 推送（含 `_v34_rename_test.js`）。
+
+## 上一版 · 2026-12-21 · v0.33.3 跟播自动翻页滚动不再和用户抢滚动条
 
 - **用户反馈**：「现在我要看瀑布流的话，要翻到底下，然后他会直接往上滑强行看乐曲」。
 - **根因**：`followPaint` 翻页时只要页不在视口就 `scrollIntoView({block:'center'})`，不管用户是否自己滚到下面看瀑布流 / 试听键盘；`proHighlight` 高亮滚屏同理。
