@@ -17,12 +17,14 @@ import numpy as np
 import logging
 import os
 import pathlib
+import threading
 
 LOG = logging.getLogger("pickscore")
 _TRIPDBG = bool(os.environ.get("PS_TRIPDBG"))
 
 _MODEL = None
 _MODEL_ERR = None
+_MODEL_LOCK = threading.RLock()   # v0.40.1：取消后旧任务还在跑节拍时新任务可能并行进来
 
 
 def checkpoint_path() -> pathlib.Path:
@@ -357,7 +359,8 @@ def track(wav_path, dur=None) -> dict | None:
     m = _model()
     if m is not None:
         try:
-            beats, downbeats = m(str(wav_path))
+            with _MODEL_LOCK:
+                beats, downbeats = m(str(wav_path))
             beats = [float(b) for b in beats]
             downbeats = [float(d) for d in downbeats]
             if len(beats) >= 8:
