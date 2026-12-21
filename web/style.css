@@ -562,3 +562,87 @@ input[type=text]::placeholder{color:var(--faint)}
   .hist-row{ flex-wrap:wrap }
   .hist-row .hr-act{ width:100%; justify-content:flex-end }
 }
+
+/* ---------- v0.30.0 试听键盘（虫虫钢琴式按键可视化） ---------- */
+.vkbwrap{
+  margin:14px 4px 0; padding:11px 14px 14px; border-radius:16px;
+  border:1px solid var(--line); background:rgba(255,255,255,.028);
+}
+.vkbwrap.off{ display:none }
+.vkbhead{ display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:9px }
+.vkb-range{ font-size:11.5px; color:var(--muted); font-variant-numeric:tabular-nums; letter-spacing:.02em }
+.vkb-legend{ display:inline-flex; align-items:center; gap:5px; font-size:11.5px; color:var(--muted) }
+.vkb-legend i{ display:inline-block; width:9px; height:9px; border-radius:50% }
+.vkb-legend i.r{ background:#3ED3AE; margin-left:4px; box-shadow:0 0 7px rgba(62,211,174,.55) }
+.vkb-legend i.l{ background:#6AA6FF; box-shadow:0 0 7px rgba(106,166,255,.55) }
+.vkb-tip{ font-style:normal; font-size:11.5px; color:var(--faint); margin-left:auto }
+.vkb-chk{
+  display:inline-flex; align-items:center; gap:6px; font-size:12px; color:var(--muted);
+  cursor:pointer; user-select:none; padding:3px 9px; border-radius:999px;
+  border:1px solid var(--line); background:rgba(255,255,255,.04);
+}
+.vkb-chk input{
+  appearance:none; -webkit-appearance:none; width:13px; height:13px; margin:0; border-radius:4px;
+  border:1px solid rgba(255,255,255,.28); background:transparent; cursor:pointer; position:relative;
+}
+.vkb-chk input:checked{ background:var(--mint); border-color:var(--mint) }
+.vkb-chk input:checked::after{
+  content:"✓"; position:absolute; left:1px; top:-2.5px; font-size:10.5px; color:#06111A; font-weight:700;
+}
+.vkb{
+  position:relative; height:108px; border-radius:10px; overflow:hidden;
+  background:#0B1422; box-shadow:inset 0 0 0 1px rgba(255,255,255,.07), 0 12px 26px -18px rgba(0,0,0,.9);
+  user-select:none; -webkit-user-select:none;
+}
+.vkb .pk{ position:absolute; top:0; box-sizing:border-box; cursor:pointer }
+.vkb .wk{
+  height:100%; z-index:1; border:1px solid #93A1B1; border-top:none;
+  border-radius:0 0 5px 5px; background:linear-gradient(#F5F8FC 0%,#E2E8F0 100%);
+  transition:background .05s linear, box-shadow .05s linear;
+}
+.vkb .bk{
+  height:62%; z-index:2; border:1px solid #05090F; border-top:none;
+  border-radius:0 0 4px 4px; background:linear-gradient(#2A3646 0%,#141B26 100%);
+  transition:background .05s linear, box-shadow .05s linear;
+}
+.vkb .pk .pk-lab{
+  position:absolute; left:0; right:0; bottom:4px; text-align:center;
+  font-size:9px; line-height:1; color:#6C7A8B; pointer-events:none; letter-spacing:.02em;
+}
+.vkb .wk:hover{ background:linear-gradient(#FFFFFF 0%,#EDF2F8 100%) }
+.vkb .bk:hover{ background:linear-gradient(#36455A 0%,#1B2534 100%) }
+/* 播放中按下的键：右手薄荷绿 / 左手天蓝 */
+.vkb .wk.on.hr{
+  background:linear-gradient(#7BF0D2 0%,#3ED3AE 100%); border-color:#2CB594;
+  box-shadow:0 0 16px rgba(62,211,174,.55), inset 0 -3px 0 rgba(6,60,48,.18);
+}
+.vkb .wk.on.hl{
+  background:linear-gradient(#A9CCFF 0%,#6AA6FF 100%); border-color:#4E8CE8;
+  box-shadow:0 0 16px rgba(106,166,255,.55), inset 0 -3px 0 rgba(10,40,90,.18);
+}
+.vkb .wk.on.hr.hl{ background:linear-gradient(#B6E9FF 0%,#7FBFEF 100%); border-color:#5C9BD8 }
+.vkb .bk.on.hr{
+  background:linear-gradient(#45E0BC 0%,#1F9E83 100%); border-color:#7BF0D2;
+  box-shadow:0 0 14px rgba(62,211,174,.6);
+}
+.vkb .bk.on.hl{
+  background:linear-gradient(#7FB6FF 0%,#3F7EE6 100%); border-color:#A9CCFF;
+  box-shadow:0 0 14px rgba(106,166,255,.6);
+}
+.vkb .wk.on .pk-lab{ color:#083026; font-weight:700 }
+.vkb .pk.press{ filter:brightness(1.12) }
+.vkb .wk.press{ background:linear-gradient(#FFF6D8 0%,#F5D98E 100%); border-color:#D8AF4E }
+.vkb .bk.press{ background:linear-gradient(#7A6A3A 0%,#4A3F22 100%); border-color:#D8AF4E }
+.vkb-empty{ padding:30px 10px; text-align:center; font-size:12.5px; color:#5D6A84 }
+@media(max-width:640px){
+  .vkb{ height:84px }
+  .vkb-tip{ display:none }
+  .vkb .pk .pk-lab{ font-size:8px; bottom:3px }
+}
+
+/* 播放中键盘吸底（v0.30.0）：跟播翻页时琴键一直看得见 */
+.vkbwrap.sticky{
+  position:sticky; bottom:10px; z-index:45;
+  background:#0B1322; border-color:rgba(111,227,196,.32);
+  box-shadow:0 18px 44px -14px rgba(0,0,0,.88), inset 0 1px 0 rgba(255,255,255,.07);
+}
