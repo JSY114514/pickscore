@@ -186,3 +186,118 @@ def split_hands(notes, hand_span=HAND_SPAN_MAX):
                 if not fix_of(notes[i]):
                     hs[i] = win
     return hs
+
+
+# ---------------------------------------------------------------------------
+# v0.35.0：自动指法标注（1–5 指）
+# ---------------------------------------------------------------------------
+def _clamp_finger(f):
+    return max(1, min(5, int(f)))
+
+
+def _chord_positions(midis):
+    """一组同时按下的音 → 每音在手型里的位置 0..4（0 = 该手最低侧，4 = 最高侧）。
+
+    位置再换算成手指：右手 pos+1（低=拇指 1 → 高=小指 5），左手 5-pos（低=小指 5 → 高=拇指 1）。
+    单音不在这里处理（走旋律步进）。双音／三和弦按跨度比例分：
+      · 三和弦（根-三度-五度，跨度 7 半音）→ 0, round(3/7*4)=2, 4 → 右手 1·3·5，左手 5·3·1；
+      · 双音三度 (4 半音) → 0,2 → 1·3；五度／八度 → 0,4 → 1·5。
+    """
+    m = len(midis)
+    if m <= 0:
+        return []
+    if m == 1:
+        return [2]
+    if m == 2:
+        d = midis[1] - midis[0]
+        step = int(d / 2.2 + 0.5)
+        step = max(1, min(4, step))
+        return [0, step]
+    lo, hi = midis[0], midis[-1]
+    span = max(1, hi - lo)
+    pos = [int((mm - lo) * 4.0 / span + 0.5) for mm in midis]
+    # 保证严格递增、且都在 0..4（最多 5 个位置；一只手最多 3 键，normally 不会超）
+    out = []
+    for k, p in enumerate(pos):
+        p = max(p, out[-1] + 1 if out else 0)
+        remain = (m - 1 - k)
+        p = min(p, 4 - remain)
+        out.append(max(0, p))
+    return out
+
+
+def assign_fingers(notes, hand_span=HAND_SPAN_MAX):
+    """整首 notes → 等长列表，每个音的手指编号 1..5（与 notes 原下标一一对应）。
+
+    设计口径（贴合用户的 1·3·5 指法与一个八度手型）：
+      · 左右手分工完全复用 split_hands（全站唯一判据，不另起一套）；
+      · 单音旋律：以上一个音为锚点按音程步进（约 2 个半音挪一指，级进 1 指、
+        三度 2 指…），超出 1..5 就折返（上行用尽小指 → 下一音换拇指 = 穿指；
+        下行用尽拇指 → 下一音换小指 = 跨指），同音反复保持同一指；
+      · 同一时刻的和弦：按上面 _chord_positions 的比例映射，三和弦自然得到 1·3·5；
+      · 和弦之后的单音：取和弦里离它最近的那个音当锚点继续步进，旋律在
+        高音 / 低音都能接得上；
+      · 左手镜像：该手最低音侧是小指 5、最高侧是拇指 1（与钢琴记谱一致）。
+    """
+    n = len(notes)
+    fingers = [0] * n
+    if n == 0:
+        return fingers
+    hs = split_hands(notes, hand_span=hand_span)
+    order = sorted(range(n), key=lambda i: (notes[i]["start"], notes[i]["midi"]))
+
+    for h in (1, 2):
+        idxs = [i for i in order if hs[i] == h]
+        if not idxs:
+            continue
+        # 按起音时刻分组
+        events = []
+        cur_st = None
+        for i in idxs:
+            st = notes[i]["start"]
+            if st != cur_st:
+                events.append([])
+                cur_st = st
+            events[-1].append(i)
+        anchor = None          # [(midi, finger)] 上一个事件的音
+        for ev in events:
+            ev_sorted = sorted(ev, key=lambda i: (notes[i]["midi"], i))
+            midis = [int(notes[i]["midi"]) for i in ev_sorted]
+            m = len(ev_sorted)
+            if m == 1:
+                mid = midis[0]
+                if anchor is None:
+                    # 首音：放在手型的自然起点（右手从拇指起、左手从小指起？）
+                    # 用中间指 3 当「手位中心」，低音区仍从 1（左：5）起更符合从低到高的音阶习惯。
+                    if h == 1:
+                        f0 = 1 if mid <= 64 else (3 if mid <= 76 else 5)
+                    else:
+                        f0 = 5 if mid <= 55 else (3 if mid <= 67 else 1)
+                    f0 = _clamp_finger(f0)
+                    fingers[ev_sorted[0]] = f0
+                    anchor = [(mid, f0)]
+                    continue
+                # 找最近的和弦/单音锚点
+                am, af = min(anchor, key=lambda z: abs(z[0] - mid))
+                delta = mid - am
+                if delta == 0:
+                    f = af
+                else:
+                    steps = max(1, int(abs(delta) / 2.0 + 0.5))
+                    if delta > 0:
+                        f = af + steps
+                    else:
+                        f = af - steps
+                    # 折返：0 → 5, 6 → 1（穿指 / 跨指，始终留在 1..5）
+                    f = ((f - 1) % 5) + 1
+                fingers[ev_sorted[0]] = f
+                anchor = [(mid, f)]
+            else:
+                pos = _chord_positions(midis)
+                cur = []
+                for k, i in enumerate(ev_sorted):
+                    f = (pos[k] + 1) if h == 1 else (5 - pos[k])
+                    fingers[i] = _clamp_finger(f)
+                    cur.append((midis[k], fingers[i]))
+                anchor = cur
+    return fingers
