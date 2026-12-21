@@ -5,14 +5,14 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>拾谱 · 把声音变成谱子</title>
 <link rel="stylesheet" href="https://miaoda.feishu.cn/fonts/css2?family=Noto+Serif+SC:wght@500;700;900&family=Noto+Sans+SC:wght@300;400;500;700&display=swap">
-<link rel="stylesheet" href="./style.css?v=0.34.0">
+<link rel="stylesheet" href="./style.css?v=0.34.1">
 </head>
 
 <body>
 <header class="nav">
   <div class="wrap nav-in">
     <div class="brand"><span class="dot"></span>拾谱 <em>PICKSCORE</em></div>
-    <div class="nav-links"><span>把声音变成谱子</span><span id="verTag">v0.34.0</span></div>
+    <div class="nav-links"><span>把声音变成谱子</span><span id="verTag">v0.34.1</span></div>
   </div>
 </header>
 
@@ -231,7 +231,7 @@
           <div class="propaper" id="proPaper"></div>
         </div>
       </div>
-      <!-- 瀑布流试听（v0.34.0）：音符自上而下落到 88 键上；和「试听键盘」是两个独立功能，两个都保留、可同时开 -->
+      <!-- 瀑布流试听（v0.34.1）：音符自上而下落到 88 键上；和「试听键盘」是两个独立功能，两个都保留、可同时开 -->
       <div class="vkbwrap" id="wfWrap">
         <div class="vkbhead">
           <span class="tlab">瀑布流试听</span>
@@ -242,7 +242,7 @@
         </div>
         <canvas class="wfcv" id="wfCv"></canvas>
       </div>
-      <!-- 试听键盘（v0.34.0）：和虫虫钢琴一样，试听播到哪个音就亮哪个键 -->
+      <!-- 试听键盘（v0.34.1）：和虫虫钢琴一样，试听播到哪个音就亮哪个键 -->
       <div class="vkbwrap" id="vkbWrap">
         <div class="vkbhead">
           <span class="tlab">试听键盘</span>
@@ -295,11 +295,10 @@
             <option value="right">右手分谱</option>
             <option value="left">左手分谱</option>
           </select></label>
-          <label class="volbox handsel" title="手型跨度（一只手最大能按几度）：8 度手、极限 9 度 = 14 半音（默认）；9 度手 = 16 半音；10 度手 = 18 半音。自动分左右手时，同一时刻或按住不放的音超过跨度会自动拆给另一只手；改完立刻按新跨度重排"><span>手型</span><select id="handSpanSel">
-            <option value="12">7 度手（极限 8 度）</option>
-            <option value="14" selected>8 度手（极限 9 度）</option>
-            <option value="16">9 度手（极限 10 度）</option>
-            <option value="18">10 度手（极限 11 度）</option>
+          <label class="volbox handsel" title="手型跨度（一只手最多跨多少）：默认一个八度 = 12 半音（1·3·5 指法，同时最多按住 3 个键，不会出现超过八度的手型）；也可选更小的 10 / 8 半音。自动分左右手时，同一时刻或按住不放的音超过跨度或超过 3 个键会自动拆给另一只手；改完立刻按新跨度重排"><span>手型</span><select id="handSpanSel">
+            <option value="8">6 度内（8 半音）</option>
+            <option value="10">7 度内（10 半音）</option>
+            <option value="12" selected>1·3·5 指法 · 一个八度</option>
           </select></label>
           <label class="volbox handsel" title="简谱每行排几小节：自动 = 按版心动态平衡；固定小节数 = 每行等量小节，像出版简谱那样一行一行对齐（小节太密装不下时自动少排几小节，不会冲出右边界）"><span>简谱行</span><select id="jpBarsSel">
             <option value="0">自动分行</option>
@@ -365,11 +364,11 @@
   </section>
 
   <div class="wrap foot">
-    <span>拾谱 PICKSCORE · v0.34.0</span>
+    <span>拾谱 PICKSCORE · v0.34.1</span>
     <span>Transkun 转录（音符 F1 0.988）· 自研简谱渲染 · 双手大谱表与踏板</span>
   </div>
 </main>
 
-<script src="./app.js?v=0.34.0"></script>
+<script src="./app.js?v=0.34.1"></script>
 </body>
 </html>
