@@ -714,3 +714,74 @@ input[type=text]::placeholder{color:var(--faint)}
 @media(max-width:640px){
   .wfcv{ height:240px }
 }
+
+/* ---------- v0.35.0 曲谱分享弹窗 ---------- */
+.share-mask{
+  position:fixed; inset:0; z-index:220; padding:18px;
+  display:flex; align-items:center; justify-content:center;
+  background:rgba(2,5,12,.68); -webkit-backdrop-filter:blur(6px); backdrop-filter:blur(6px);
+}
+.share-mask[hidden]{display:none}
+.share-dlg{
+  width:min(580px,100%); max-height:90vh; overflow:auto; color:var(--ink);
+  background:linear-gradient(180deg,#121C30,#0B1322);
+  border:1px solid rgba(255,255,255,.12); border-radius:18px;
+  box-shadow:0 34px 90px -22px rgba(0,0,0,.9), inset 0 1px 0 rgba(255,255,255,.08);
+  animation:shareIn .18s ease-out;
+}
+@keyframes shareIn{from{opacity:0;transform:translateY(10px) scale(.985)}to{opacity:1;transform:none}}
+.share-hd{
+  display:flex; align-items:center; justify-content:space-between;
+  padding:16px 20px 12px; border-bottom:1px solid var(--line);
+}
+.share-hd b{font-size:16px; font-weight:500; letter-spacing:.5px}
+.share-x{
+  width:32px; height:32px; border-radius:10px; border:1px solid var(--line);
+  background:transparent; color:var(--muted); font-size:19px; line-height:1; cursor:pointer;
+}
+.share-x:hover{color:var(--ink); background:var(--glass-hi)}
+.share-body{padding:16px 20px 18px}
+.share-name{
+  font-size:15px; font-weight:500; margin-bottom:14px; word-break:break-all;
+  padding-left:10px; border-left:3px solid var(--mint);
+}
+.share-lab{font-size:12px; color:var(--muted); margin-bottom:6px}
+.share-linkrow{display:flex; gap:8px; align-items:stretch}
+.share-url{
+  flex:1; min-width:0; background:rgba(0,0,0,.28); border:1px solid var(--line);
+  border-radius:11px; color:var(--ink); font-size:12.5px; padding:0 12px; height:42px;
+  font-family:ui-monospace,SFMono-Regular,Consolas,monospace;
+}
+.share-linkrow .btn{padding:0 16px; height:42px; font-size:13px; border-radius:11px}
+.share-tip{font-size:12px; color:var(--muted); line-height:1.75; margin:10px 0 14px}
+.share-acts{display:flex; flex-wrap:wrap; gap:8px}
+.share-acts .btn{padding:10px 15px; font-size:13px; border-radius:11px; text-decoration:none; display:inline-flex; align-items:center}
+.share-acts a.btn{background:linear-gradient(135deg,rgba(111,227,196,.88),rgba(140,180,255,.88)); color:#06111A; border:0; font-weight:500}
+.share-foot{
+  display:flex; align-items:center; justify-content:space-between; gap:10px;
+  margin-top:14px; padding-top:12px; border-top:1px solid var(--line); font-size:12px; color:var(--faint);
+}
+.share-unshare{
+  background:transparent; border:1px solid rgba(255,154,168,.32); color:var(--rose);
+  font-size:12px; padding:5px 11px; border-radius:9px; cursor:pointer; font-family:inherit;
+}
+.share-unshare:hover{background:rgba(255,154,168,.1)}
+.share-unshare[hidden]{display:none}
+.hb.share{color:var(--mint)}
+.hr-shared{
+  display:inline-block; margin-left:6px; padding:1px 7px; border-radius:99px;
+  font-size:10.5px; font-weight:500; color:var(--mint);
+  background:rgba(111,227,196,.12); border:1px solid rgba(111,227,196,.32); vertical-align:2px;
+}
+@media(max-width:560px){
+  .share-mask{padding:10px; align-items:flex-end}
+  .share-dlg{border-radius:18px 18px 14px 14px; width:100%}
+  .share-hd{padding:14px 16px 10px}
+  .share-body{padding:14px 16px 16px}
+  .share-linkrow{flex-direction:column}
+  .share-linkrow .btn{height:40px}
+  .share-url{height:40px}
+}
+
+.share-unshare{white-space:nowrap; flex:none}
+
