@@ -5402,6 +5402,23 @@ function showCancelBtn(on){
   if (b) b.classList.toggle('on', !!on);
 }
 
+/* v0.40.1：取消补发 —— 点取消的那一刻任务可能还在上传 / 请求体还没进到后端，
+   第一次 /api/cancel 可能 hit=false（后端记成「待登记取消」）。补发几次直到命中，
+   保证用户点过取消之后后台一定停，而不是悄悄继续跑完整首。 */
+function postCancel(job, tries){
+  tries = tries || 0;
+  try {
+    fetch('api/cancel?job=' + encodeURIComponent(job), { method: 'POST', keepalive: true })
+      .then(function(r){ return r.json() })
+      .then(function(d){
+        if (d && d.hit) return;
+        if (tries < 8) setTimeout(function(){ postCancel(job, tries + 1) }, 300);
+      }).catch(function(){
+        if (tries < 3) setTimeout(function(){ postCancel(job, tries + 1) }, 400);
+      });
+  } catch (e) {}
+}
+
 function cancelActiveJob(msg){
   JOB.seq++;
   var c = JOB.cur;
@@ -5410,7 +5427,7 @@ function cancelActiveJob(msg){
     c.ctl.cancelled = true;
     if (c.ctl.xhr){ try{ c.ctl.xhr.abort() }catch(e){} c.ctl.xhr = null; }
     if (c.abort){ try{ c.abort() }catch(e){} }
-    try { fetch('api/cancel?job=' + encodeURIComponent(c.job), { method: 'POST' }).catch(function(){}) } catch (e) {}
+    postCancel(c.job);
   }
   stopPipe();
   showCancelBtn(false);
