@@ -1317,12 +1317,125 @@ function renderJianpu(notes, keyName, barLen){
   return out;
 }
 
+/* ---------- 5.6 简谱直接改谱（v0.36.0）
+   以前只有五线谱（abcjs）能点音符改，简谱是一整张后端排好的 SVG，点了没反应 ——
+   等于「看简谱的人改不了谱」。现在 render_jianpu 给每个数字写了 data-n（它在 notes
+   里的下标），点简谱上的数字就能选中那个音、原地弹出改谱面板：
+   ↑ / ↓ 半音、Shift+↑ / Shift+↓ 八度、1–6 改时值、Delete 删音、Esc 收起。 */
+
+/* notes 的 start 单位是 1/sub 拍，换成它是第几小节 */
+function jpBarOf(unit){
+  return Math.floor((unit || 0) / Math.max(1, barLenUnits()));
+}
+
+/* 简谱上选中音的蓝色高亮：数字的 fill 是 SVG 属性，CSS 类能盖住它 */
+function paintJpSel(){
+  var box = document.getElementById('jpView');
+  if (!box) return;
+  Array.prototype.forEach.call(box.querySelectorAll('.jp-sel'), function(el){
+    el.classList.remove('jp-sel');
+  });
+  if (!editSel || !state.notes) return;
+  selIdxs().forEach(function(i){
+    Array.prototype.forEach.call(box.querySelectorAll('[data-n="' + i + '"]'), function(el){
+      el.classList.add('jp-sel');
+    });
+  });
+}
+
+/* 点简谱上的第 idx 个音：同一起音时刻（和弦 / 同刻双手）整列一起选，Shift 加到多选 */
+function jpSelect(idx, ev){
+  var n = state.notes[idx];
+  if (!n) return;
+  var st = n.start, group = [];
+  state.notes.forEach(function(m, ix){ if (m.start === st) group.push(ix) });
+  var shift = !!(ev && ev.shiftKey);
+  if (shift && editSel && editSel.idxs && editSel.idxs.length){
+    var cur = editSel.idxs.slice();
+    var allIn = group.every(function(ix){ return cur.indexOf(ix) >= 0 });
+    if (allIn) cur = cur.filter(function(ix){ return group.indexOf(ix) < 0 });
+    else group.forEach(function(ix){ if (cur.indexOf(ix) < 0) cur.push(ix) });
+    if (!cur.length){
+      editSel = null; editCur = -1;
+      var de = document.getElementById('noteEdit');
+      if (de) de.style.display = 'none';
+      paintJpSel();
+      return;
+    }
+    editSel = { idxs: cur, v: 1, bar: jpBarOf(st) };
+    editCur = idx;
+  } else {
+    editSel = { idxs: group, v: 1, bar: jpBarOf(st) };
+    editCur = idx;
+  }
+  showNoteEditor(ev ? ev.clientX : 0, ev ? ev.clientY : 0);
+  paintJpSel();
+}
+
+function bindJpEdit(){
+  var box = document.getElementById('jpView');
+  if (!box || box._editBound) return;
+  box._editBound = true;
+  box.addEventListener('click', function(ev){
+    var el = ev.target && ev.target.closest ? ev.target.closest('[data-n]') : null;
+    if (!el) return;
+    var i = parseInt(el.getAttribute('data-n'), 10);
+    if (!(i >= 0) || !state.notes || i >= state.notes.length) return;
+    /* 正在放的时候点简谱＝把播放头挪到这一小节继续放（和五线谱一致） */
+    if (synth.playing && follow.starts && follow.starts.length){
+      seekPlaybackBar(jpBarOf(state.notes[i].start));
+      return;
+    }
+    jpSelect(i, ev);
+  });
+}
+
+/* 改谱面板开着时的键盘：手不离谱就能改 */
+function bindEditKeys(){
+  if (window._editKeysBound) return;
+  window._editKeysBound = true;
+  document.addEventListener('keydown', function(ev){
+    var d = document.getElementById('noteEdit');
+    if (!d || d.style.display !== 'block' || !editSel) return;
+    var t = ev.target || {};
+    var tag = String(t.tagName || '').toLowerCase();
+    if (tag === 'input' || tag === 'textarea' || tag === 'select' || t.isContentEditable) return;
+    var k = ev.key;
+    if (k === 'Escape'){
+      ev.preventDefault();
+      editSel = null; editCur = -1;
+      d.style.display = 'none';
+      paintJpSel();
+      return;
+    }
+    if (k === 'ArrowUp' || k === 'ArrowDown'){
+      ev.preventDefault();
+      var step = ev.shiftKey ? 12 : 1;
+      batchShiftPitch(k === 'ArrowUp' ? step : -step);
+      return;
+    }
+    if (k === 'Delete' || k === 'Backspace'){
+      ev.preventDefault();
+      deleteSelNote();
+      return;
+    }
+    if (/^[1-6]$/.test(k)){
+      ev.preventDefault();
+      var f = DUR_FACTORS[parseInt(k, 10) - 1][1];
+      setDurTo(gsub() * f);
+      return;
+    }
+  });
+}
+
 function renderJianpuView(){
   var box = document.getElementById('jpView');
   if (!box) return;
   // 后端给了排好的专业简谱（SVG）就优先用它：调号拍号、八度点、减时线、延音弧都在
   if (state.jianpuSvg){
     box.innerHTML = state.jianpuSvg;
+    bindJpEdit();          /* v0.36.0：简谱上的数字可点，直接改音 */
+    paintJpSel();
     return;
   }
   if (!state.notes || !state.notes.length){
@@ -2296,9 +2409,10 @@ function refreshEditor(){
   var d = document.getElementById('noteEdit');
   if (!d) return;
   var xs = selIdxs();
-  if (!xs.length){ d.style.display = 'none'; return }
+  if (!xs.length){ d.style.display = 'none'; if (typeof paintJpSel === 'function') paintJpSel(); return }
   var i = selIdx(), n = state.notes[i];
   if (!n) return;
+  if (typeof paintJpSel === 'function') paintJpSel();   /* v0.36.0：简谱选中高亮跟着面板刷新 */
   var multi = isMultiSel();
   var hsNow = splitHands(state.notes, state.handSpan || 12);
   var handNow = hsNow[i] || 1;
@@ -2394,6 +2508,7 @@ function showNoteEditor(x, y){
   refreshEditor();
   d.style.display = 'block';
   placeEditor(d, x, y);
+  if (typeof paintJpSel === 'function') paintJpSel();
 }
 
 function snapshot(){
@@ -2709,7 +2824,7 @@ function deleteSelNote(){
 function doEdit(op){
   var d = document.getElementById('noteEdit');
   if (!d) return;
-  if (op === 'close'){ d.style.display = 'none'; return }
+  if (op === 'close'){ d.style.display = 'none'; editSel = null; editCur = -1; if (typeof paintJpSel === 'function') paintJpSel(); return }
   if (!BACKEND_OK){ toastEdit('改谱要本地后端在跑（server\\启动.bat）'); return }
   if (op === 'kbd-'){ kbdLo = Math.max(24, kbdLo - 12); drawKbd(); return }
   if (op === 'kbd+'){ kbdLo = Math.min(84, kbdLo + 12); drawKbd(); return }
@@ -2745,6 +2860,7 @@ function doEdit(op){
     restoreSnap(editHist.pop());
     editSel = null;
     d.style.display = 'none';
+    if (typeof paintJpSel === 'function') paintJpSel();
     rebuildSoon('已撤销');
     return;
   }
@@ -2754,6 +2870,7 @@ function doEdit(op){
     restoreSnap(editRedo.pop());
     editSel = null;
     d.style.display = 'none';
+    if (typeof paintJpSel === 'function') paintJpSel();
     rebuildSoon('已重做');
     return;
   }
@@ -5430,9 +5547,11 @@ function applyBackendResult(data, title){
   var _rawSpan = parseInt(data.handSpan || 0, 10) || 0;
   var _dspan = normHandSpan(data.handSpan || 12);
   var _dfinger = !!data.finger;
+  // v0.36.0：老版本存的简谱 SVG 没有 data-n（点简谱改音要用），没有就补一次重排升级
+  var _dnoNid = (state.jianpuSvg || '').indexOf('data-n=') < 0;
   if ((_dhand !== state.handMode || _dbars !== (state.barsPerLine || 0) ||
        _dspan !== (state.handSpan || 12) || _rawSpan > 12 || _legFilled > 0 ||
-       _dfinger !== !!state.finger)
+       _dnoNid || _dfinger !== !!state.finger)
       && BACKEND_OK && state.notes && state.notes.length){
     var gHand = scoreGen;
     (function tryRebuild(n){
@@ -6437,6 +6556,8 @@ function initUI(){
   if (typeof vkbInit === 'function') vkbInit();      /* v0.30.0：试听键盘开关 + 点键试音 */
   if (typeof wfInit === 'function') wfInit();        /* v0.31.0：瀑布流试听开关 */
   initShareUI();                                     /* v0.35.0：曲谱分享弹窗 */
+  bindJpEdit();                                      /* v0.36.0：点简谱改谱 */
+  bindEditKeys();                                    /* v0.36.0：改谱键盘快捷键 */
 }
 
 var DEMO_ABC = [
