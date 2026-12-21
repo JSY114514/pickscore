@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-拾谱后端 v0.40.0
+拾谱后端 v0.40.1
 两条引擎，自动选路：
   piano  —— Transkun v2（半 CRF 事件级钢琴转录，MAESTRO v3 onset+offset F1 0.983）
   basic  —— basic-pitch（通用单声部 / 轻复音，兜底）
@@ -21,7 +21,7 @@ from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel
 
 import hands as HM                    # 左右手判据：全站唯一一份（ABC / MusicXML / 简谱 / 分谱）
-import gh_pages as GHP                # v0.40.0：分享页发布到 GitHub Pages（公网可看）
+import gh_pages as GHP                # v0.40.1：分享页发布到 GitHub Pages（公网可看）
 
 BASE_DIR = pathlib.Path(__file__).resolve().parent
 PROJECT_DIR = BASE_DIR.parent
@@ -29,7 +29,7 @@ TMP = BASE_DIR / "tmp"
 TMP.mkdir(exist_ok=True)
 CACHE_DIR = BASE_DIR / "cache"          # 同一份音频 + 同一套参数，第二次直接秒出
 CACHE_DIR.mkdir(exist_ok=True)
-CACHE_VERSION = "0.40.0"           # 0.11.0：MusicXML 改为按格自建，旧缓存里的谱面时间轴是错的，必须重算
+CACHE_VERSION = "0.40.1"           # 0.11.0：MusicXML 改为按格自建，旧缓存里的谱面时间轴是错的，必须重算
 
 
 def _code_stamp() -> str:
@@ -134,7 +134,7 @@ def score_save(result: dict, title: str = "", audio_sha1: str = "", sid: str = "
         "result": result,
     }
     if old.get("share"):
-        blob["share"] = old["share"]          # v0.40.0：重排 / 重新保存不能把已有的分享 token 冲掉
+        blob["share"] = old["share"]          # v0.40.1：重排 / 重新保存不能把已有的分享 token 冲掉
     tmp_p = p.with_suffix(".tmp")
     tmp_p.write_text(json.dumps(blob, ensure_ascii=False), encoding="utf-8")
     tmp_p.replace(p)
@@ -164,7 +164,7 @@ def _score_meta(p: pathlib.Path):
             "engine": d.get("engine") or "",
             "sizeKB": round(p.stat().st_size / 1024),
             "audioSha1": d.get("audioSha1") or "",
-            "shared": bool(d.get("share")),   # v0.40.0：曲谱库列表显示「已分享」标记
+            "shared": bool(d.get("share")),   # v0.40.1：曲谱库列表显示「已分享」标记
         }
     except Exception:
         return None
@@ -188,7 +188,7 @@ SEG_HOP = CFG["seg_hop"]                # 每段前进步长，8→12 可省 1/3
 SEP_MODEL = CFG["sep_model"]            # 人声/伴奏分离，2-stem，CPU 可跑
 DEMUCS_MODEL = CFG["demucs_model"]      # 6-stem，能单独把钢琴轨拿出来的就是它
 
-app = FastAPI(title="拾谱 API", version="0.40.0")
+app = FastAPI(title="拾谱 API", version="0.40.1")
 
 # 网页版（豆包托管 / 本地 html）要能跨域调本机后端；后端只监听 127.0.0.1，不对外
 app.add_middleware(
@@ -201,6 +201,8 @@ app.add_middleware(
 
 _JOB_SEM = threading.Semaphore(1)          # 本机 8 GB 内存，两个重任务并行就换页了
 _JOB_START = [0.0]                         # 当前任务开始时间，用来识别卡死的僵尸任务
+_JOB_OWNER = [None]                        # v0.40.1：当前占槽的 job id（取消时立即归还槽位，不等线程退出）
+_JOB_LOCK = threading.Lock()
 _JOB_STALE = 900                           # 超过 15 分钟仍不释放，判定为僵尸并接管
 # 以前是 2400 秒（40 分钟）。实测卡死一次要等 40 分钟才自愈，期间所有请求全是 409，
 # 用户看到的就是「一直报错」。最长一首歌转谱约 5~6 分钟，15 分钟足够兜住。
@@ -215,6 +217,20 @@ _LOG = CFGMOD.setup_logging().getChild("api")
 PROG = {}
 PROG_LOCK = threading.Lock()
 PROG_MAX = 40
+# v0.40.1：取消早于任务登记（上传/解析请求体期间 PROG 里还没有这个 job）也要记住，
+# 否则那一下「取消」会直接丢掉，后面任务照常跑完整首 —— 用户看到的就是「点了取消没反应」。
+_CANCEL_PENDING = {}          # job -> ts
+_CANCEL_KEEP = 600            # 10 分钟后清掉没兑现的取消标记
+
+
+def _prune_cancel_pending_locked():
+    cut = time.time() - _CANCEL_KEEP
+    if len(_CANCEL_PENDING) > 200 or any(t < cut for t in _CANCEL_PENDING.values()):
+        for k in [k for k, t in _CANCEL_PENDING.items() if t < cut]:
+            _CANCEL_PENDING.pop(k, None)
+        if len(_CANCEL_PENDING) > 500:
+            for k in list(_CANCEL_PENDING)[:200]:
+                _CANCEL_PENDING.pop(k, None)
 
 
 def pg_set(job, stage, label, extra=None):
@@ -222,6 +238,9 @@ def pg_set(job, stage, label, extra=None):
         return
     with PROG_LOCK:
         rec = PROG.get(job) or {"t0": time.time()}
+        if job in _CANCEL_PENDING:
+            rec["cancel"] = True
+            _CANCEL_PENDING.pop(job, None)      # 已落到任务记录上，后续看 rec["cancel"]
         rec["stage"] = stage
         rec["label"] = label
         rec["t"] = time.time()
@@ -243,12 +262,12 @@ def api_progress(job: str = ""):
             return {"ok": True, "stage": "", "label": "", "elapsed": 0, "extra": {}}
         return {"ok": True, "stage": r.get("stage", ""), "label": r.get("label", ""),
                 "elapsed": round(time.time() - r.get("t0", time.time()), 1),
-                "cancelled": bool(r.get("cancel")),   # v0.40.0：用户已点取消
+                "cancelled": bool(r.get("cancel")),   # v0.40.1：用户已点取消
                 "extra": r.get("extra") or {}}
 
 
 # ------------------------------------------------------------
-# 取消正在跑的任务（v0.40.0）：误选了文件 / 想换一首，不用等上一份跑完。
+# 取消正在跑的任务（v0.40.1）：误选了文件 / 想换一首，不用等上一份跑完。
 # 标记挂在 PROG 的同一个 job 记录上；流水线在各个阶段之间、以及 Transkun
 # 每段推理之前看一眼就停。停掉后 guard_job 的 finally 立刻释放信号量。
 # ------------------------------------------------------------
@@ -258,15 +277,52 @@ class JobCancelled(BaseException):
     继承 Exception 会被沿途吞掉，变成「取消了又换引擎从头再跑」。"""
 
 
-def pg_cancel(job):
+def _mark_cancel(job):
+    """在任务记录（或待登记表）上打取消标记；返回是否命中已有任务记录。"""
     if not job:
         return False
+    now = time.time()
     with PROG_LOCK:
+        _prune_cancel_pending_locked()
         rec = PROG.get(job)
-        if not rec:
+        if rec:
+            rec["cancel"] = True
+            return True
+        _CANCEL_PENDING[job] = now
+        return False
+
+
+def release_job_slot(job):
+    """v0.40.1：取消时立刻归还「单任务」槽位，不等旧线程跑到下一个检查点，
+    这样误选文件后马上重拖正确文件不会撞 409 / 干等上一份跑完。"""
+    if not job:
+        return False
+    with _JOB_LOCK:
+        if _JOB_OWNER[0] != job:
             return False
-        rec["cancel"] = True
+        _JOB_OWNER[0] = None
+        _JOB_START[0] = 0.0
+        try:
+            _JOB_SEM.release()
+        except ValueError:
+            pass
         return True
+
+
+def pg_cancel(job):
+    hit = _mark_cancel(job)
+    released = release_job_slot(job)
+    stopped = None
+    if job and not hit and not released:
+        # 排队中被取消（新任务拿 409 时还没有 PROG 记录）：把正占着槽位的那一份也停掉，
+        # 否则用户点了取消，上一份其实还在后台跑，下一份又要等它跑完。
+        with _JOB_LOCK:
+            owner = _JOB_OWNER[0]
+        if owner and owner != job and isinstance(owner, str) and not owner.startswith("anon:"):
+            _mark_cancel(owner)
+            if release_job_slot(owner):
+                stopped = owner
+    return hit, released, stopped
 
 
 def pg_cancelled(job):
@@ -274,42 +330,54 @@ def pg_cancelled(job):
         return False
     with PROG_LOCK:
         r = PROG.get(job)
-        return bool(r and r.get("cancel"))
+        if r and r.get("cancel"):
+            return True
+        return job in _CANCEL_PENDING
 
 
 @app.post("/api/cancel")
 def api_cancel(job: str = ""):
-    hit = pg_cancel(job)
-    LOG.info("取消任务 job=%s hit=%s", job, hit)
-    return {"ok": True, "job": job, "hit": hit}
+    hit, released, stopped = pg_cancel(job)
+    LOG.info("取消任务 job=%s hit=%s slot=%s stopped=%s", job, hit, released, stopped)
+    return {"ok": True, "job": job, "hit": bool(hit or released or stopped),
+            "slot": released, "stopped": stopped}
 
 
 @contextlib.contextmanager
-def guard_job(name="任务"):
-    """同一时刻只跑一个重任务；已在跑就直接告诉用户，而不是把内存打满。"""
+def guard_job(name="任务", job=None):
+    """同一时刻只跑一个重任务；已在跑就直接告诉用户，而不是把内存打满。
+
+    v0.40.1：槽位记录占用的 job id（`_JOB_OWNER`）；取消时 `release_job_slot` 可
+    立刻归还，旧线程 finally 发现 owner 已不是自己就不再重复 release。"""
     if CFG.get("single_job", True):
-        if not _JOB_SEM.acquire(blocking=False):
-            age = time.time() - (_JOB_START[0] or time.time())
-            if age > _JOB_STALE:                       # 客户端中途断开会让任务挂住，别让整站瘫掉
-                LOG.warning("上一个任务已挂 %.0f 分钟，判定僵尸，接管", age / 60.0)
-                try:
-                    _JOB_SEM.release()
-                except Exception:
-                    pass
-                if _JOB_SEM.acquire(blocking=False):
-                    _JOB_START[0] = time.time()
-                else:
-                    raise HTTPException(status_code=409, detail="后端忙，稍后再试")
-            else:
-                raise HTTPException(status_code=409,
-                                    detail="后端正在处理上一个任务（已跑 %.0f 秒），等它结束再来（本机内存有限，不支持并行）" % age)
-        else:
+        owner = job or ("anon:%s:%s" % (name, threading.get_ident()))
+        with _JOB_LOCK:
+            got = _JOB_SEM.acquire(blocking=False)
+            if not got:
+                age = time.time() - (_JOB_START[0] or time.time())
+                if age > _JOB_STALE:                       # 客户端中途断开会让任务挂住，别让整站瘫掉
+                    LOG.warning("上一个任务已挂 %.0f 分钟，判定僵尸，接管", age / 60.0)
+                    try:
+                        _JOB_SEM.release()
+                    except ValueError:
+                        pass
+                    got = _JOB_SEM.acquire(blocking=False)
+                if not got:
+                    raise HTTPException(status_code=409,
+                                        detail="后端正在处理上一个任务（已跑 %.0f 秒），等它结束再来（本机内存有限，不支持并行）" % age)
+            _JOB_OWNER[0] = owner
             _JOB_START[0] = time.time()
         try:
             yield
         finally:
-            _JOB_START[0] = 0.0
-            _JOB_SEM.release()
+            with _JOB_LOCK:
+                if _JOB_OWNER[0] == owner:
+                    _JOB_OWNER[0] = None
+                    _JOB_START[0] = 0.0
+                    try:
+                        _JOB_SEM.release()
+                    except ValueError:
+                        pass
     else:
         yield
 
@@ -368,7 +436,7 @@ def _cleanup_old_tmp(days=None):
 
 @app.on_event("startup")
 def _on_start():
-    _LOG.info("拾谱后端 0.40.0 启动，tmp=%s", TMP)
+    _LOG.info("拾谱后端 0.40.1 启动，tmp=%s", TMP)
     _cleanup_old_tmp()
     # 冷启动预热：piano 模型是懒加载的，第一次点「开始」要干等 15~20 s。
     # 这里起个后台线程先把权重读进内存，用户上传的时候已经就绪。
@@ -426,12 +494,29 @@ def _put_ffmpeg_on_path():
 _put_ffmpeg_on_path()
 
 
-def to_wav(src: pathlib.Path, dst: pathlib.Path) -> pathlib.Path:
+def to_wav(src: pathlib.Path, dst: pathlib.Path, cancel=None) -> pathlib.Path:
     cmd = [ffmpeg_exe(), "-y", "-i", str(src), "-vn", "-ac", "1", "-ar", str(CFG["sample_rate"])]
     if MAX_SECONDS and MAX_SECONDS > 0:            # 0 = 整首，不加 -t
         cmd += ["-t", str(MAX_SECONDS)]
     cmd += ["-f", "wav", str(dst)]
-    subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if cancel is None:
+        subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return dst
+    proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    while proc.poll() is None:
+        if cancel():
+            try:
+                proc.kill()
+            except Exception:
+                pass
+            try:
+                proc.wait(timeout=5)
+            except Exception:
+                pass
+            raise JobCancelled()
+        time.sleep(0.1)
+    if proc.returncode != 0:
+        raise subprocess.CalledProcessError(proc.returncode, cmd)
     return dst
 
 
@@ -516,38 +601,61 @@ def _gate_noise(raw: list) -> list:
     return keep
 
 
+_TF_PATCH_LOCK = threading.Lock()
+_TF_CANCEL_TLS = threading.local()   # 每个线程自己的取消回调（v0.40.1：取消后新旧任务可能短暂并行）
+
+
+def _install_tf_cancel(model):
+    """给 Transkun 实例的 transcribeFrames 装一次线程安全的取消钩子：
+    每段推理开始前看「当前线程」的取消回调。以前是直接改实例方法、finally 里还原，
+    取消后立刻开新任务时会互相覆盖（把新任务的取消钩子还原掉 / 让旧任务的取消误伤新任务）。"""
+    with _TF_PATCH_LOCK:
+        if getattr(model, "_pick_tf_cancel_wrapped", False):
+            return
+        _orig_tf = model.transcribeFrames
+
+        def _tf_cancel_aware(*a, **kw):
+            cb = getattr(_TF_CANCEL_TLS, "cb", None)
+            if cb is not None and cb():
+                raise JobCancelled()
+            return _orig_tf(*a, **kw)
+
+        model.transcribeFrames = _tf_cancel_aware
+        model._pick_tf_cancel_wrapped = True
+
+
 def transcribe_piano(wav_path: pathlib.Path, seg: int = None, hop: int = None, cancel=None):
     """返回 (raw_events, audio_seconds)。raw_events: [{s,e,midi,vel}]，单位秒。
 
     seg/hop 默认用配置里的 16/12；精修模式会再跑一遍 16/8（官方默认重叠更大），
     两次结果互补后并集去重，实测音符 F1 能再抬一点点（见 精度审计.md）。
 
-    cancel（v0.40.0）：`cancel()` 为真时在「下一段推理之前」抛 JobCancelled。
+    cancel（v0.24.2/v0.40.1）：`cancel()` 为真时在「下一段推理之前」抛 JobCancelled。
     transkun 的 model.transcribe 内部是按段循环（每段 16 s 窗口一次前向），
-    没法从外面喊停 —— 这里在实例上给 transcribeFrames 套一层：每段开始前看标记，
-    粒度 = 一段推理（几秒），模型与权重不动。只影响本次调用，finally 里恢复。"""
+    没法从外面喊停 —— 取消钩子装在 transcribeFrames 上：每段开始前看标记，
+    粒度 = 一段推理（几秒），模型与权重不动；钩子只装一次，按线程读回调。"""
     import numpy as np, soundfile as sf, torch
 
     seg = SEG_SIZE if seg is None else seg
     hop = SEG_HOP if hop is None else hop
     model = get_piano_model()
+    if cancel is not None and cancel():
+        raise JobCancelled()
     audio, sr = sf.read(str(wav_path), dtype="float32")
+    if cancel is not None and cancel():
+        raise JobCancelled()
     if audio.ndim == 1:
         audio = audio.reshape(-1, 1)
     if sr != 44100:
         import soxr
         audio = soxr.resample(audio, sr, 44100)
+    if cancel is not None and cancel():
+        raise JobCancelled()
     dur = audio.shape[0] / 44100.0
 
-    _orig_tf = None
     if cancel is not None:
-        _orig_tf = model.transcribeFrames
-        def _tf_cancel_aware(*a, **kw):
-            if cancel():
-                raise JobCancelled()
-            return _orig_tf(*a, **kw)
-        model.transcribeFrames = _tf_cancel_aware
-
+        _install_tf_cancel(model)
+        _TF_CANCEL_TLS.cb = cancel
     t0 = time.time()
     try:
         with torch.inference_mode():
@@ -555,8 +663,10 @@ def transcribe_piano(wav_path: pathlib.Path, seg: int = None, hop: int = None, c
                                       stepInSecond=hop,
                                       segmentSizeInSecond=seg)
     finally:
-        if _orig_tf is not None:
-            model.transcribeFrames = _orig_tf
+        if cancel is not None:
+            _TF_CANCEL_TLS.cb = None
+    if cancel is not None and cancel():
+        raise JobCancelled()
     cost = time.time() - t0
 
     raw = []
@@ -811,7 +921,7 @@ def build_abc(notes, title='未命名', key_name='C', key_sig=None, bpm=100,
     现在按音高分两只手（边界区跟着上一个音走，避免同一只手来回跳），
     各自单声部化、各自补齐休止，两轨小节数与小节内格数完全一致。
 
-    hand（v0.40.0）：both = 大谱表；right / left = 分谱，只出一条声部
+    hand（v0.40.1）：both = 大谱表；right / left = 分谱，只出一条声部
     （右手高音谱号 / 左手低音谱号），力度、踏板、和弦、速度记号照常标。
     左右手判据用 hands.split_hands，和 MusicXML、简谱同一份。
 
@@ -1382,7 +1492,7 @@ def build_musicxml(notes, bpm, path_stem: pathlib.Path, pedals=None, two_staff=T
     旧链路（legacy=True）留着做对照：它会把同一声部里同时发声的音写成串行，
     小节时值虚长、整曲时间轴比真实演奏长 36%，跟播定位跟着系统性偏快。
 
-    hand（v0.40.0）：both / right / left —— 分谱只出单手单谱表（右手高音谱号 /
+    hand（v0.40.1）：both / right / left —— 分谱只出单手单谱表（右手高音谱号 /
     左手低音谱号），Verovio 专业谱面与 MusicXML 导出跟着一起变。
     """
     if not legacy:
@@ -1430,7 +1540,7 @@ def build_musicxml(notes, bpm, path_stem: pathlib.Path, pedals=None, two_staff=T
 
 
 def hand_of(midi, prev=None):
-    """分左右手（v0.40.0 起实现在 hands.py，全站唯一一份）。"""
+    """分左右手（v0.40.1 起实现在 hands.py，全站唯一一份）。"""
     return HM.hand_of(midi, prev)
 
 
@@ -1918,68 +2028,68 @@ def _ensure_uvr_manifest(models: pathlib.Path) -> None:
                        f"{manifest}")
 
 
-def separate_instrumental(wav_path: pathlib.Path, outdir: pathlib.Path) -> pathlib.Path:
-    """把人声分出去，只留伴奏给钢琴模型。唱得再准的音高对抄谱都是噪声。
+def _run_sep_worker(mode, wav_path: pathlib.Path, outdir: pathlib.Path, cancel=None):
+    """v0.40.1：分离放到子进程（sep_worker.py），取消时直接 kill —— Demucs / UVR 的
+    一次性长调用在线程里断不了，以前取消要等分离整首跑完（几分钟）。"""
+    worker = BASE_DIR / "sep_worker.py"
+    if not worker.exists():
+        raise RuntimeError("缺少 sep_worker.py，声部分离不可用")
+    outdir = pathlib.Path(outdir)
+    err_path = outdir / ("sep_%s.err" % mode)
+    t0 = time.time()
+    with open(err_path, "wb") as ef:
+        proc = subprocess.Popen(
+            [sys.executable, str(worker), mode, str(wav_path), str(outdir)],
+            stdout=subprocess.PIPE, stderr=ef, cwd=str(BASE_DIR))
+        try:
+            while proc.poll() is None:
+                if cancel is not None and cancel():
+                    LOG.info("声部分离被用户取消，终止子进程 pid=%s", proc.pid)
+                    try:
+                        proc.kill()
+                    except Exception:
+                        pass
+                    try:
+                        proc.wait(timeout=5)
+                    except Exception:
+                        pass
+                    raise JobCancelled()
+                time.sleep(0.15)
+            out_s, _ = proc.communicate(timeout=15)
+        except JobCancelled:
+            raise
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+            raise
+    if proc.returncode != 0:
+        tail = ""
+        try:
+            tail = err_path.read_text(encoding="utf-8", errors="ignore")[-500:].strip()
+        except Exception:
+            pass
+        raise RuntimeError("声部分离失败（%s）：%s" % (
+            mode, tail or ("子进程退出码 %s" % proc.returncode)))
+    out_path = None
+    for ln in (out_s or "").splitlines():
+        if ln.startswith("__RESULT__ "):
+            out_path = ln[len("__RESULT__ "):].strip()
+    if not out_path or not pathlib.Path(out_path).exists():
+        raise RuntimeError("声部分离完成但找不到输出文件")
+    LOG.info("声部分离完成（%s）：%s，耗时 %.1fs", mode, out_path, time.time() - t0)
+    return pathlib.Path(out_path)
 
-    用 audio-separator 的 UVR-MDX-NET Inst HQ 3（ONNX，CPU 可跑，63.7 MB）。
-    模型与清单都落在 server\\models\\uvr（持久目录），首次之后不再联网。
-    """
-    from audio_separator.separator import Separator
 
-    # 模型目录必须是持久的。原来写的是 outdir/"models"，而 outdir 是每任务一个
-    # 临时目录（tmp\<job>），任务结束连同模型一起被清掉，导致每次分离都要从
-    # GitHub 重新下 63.7 MB（实测 80 KB/s，约 14 分钟），用户看到的就是「卡住」。
-    models = BASE_DIR / "models" / "uvr"
-    models.mkdir(parents=True, exist_ok=True)
-    _ensure_uvr_manifest(models)
-    sep = Separator(model_file_dir=str(models), output_dir=str(outdir),
-                    output_single_stem="Instrumental", sample_rate=44100)
-    sep.load_model(model_filename=SEP_MODEL)
-    out_files = sep.separate(str(wav_path))
-    for f in out_files:
-        p = pathlib.Path(f)
-        if not p.is_absolute():
-            p = outdir / p.name          # 库只返回文件名，落在 output_dir 里
-        if "Instrumental" in p.name:
-            return p
-    if not out_files:
-        raise RuntimeError("人声分离没有输出")
-    p = pathlib.Path(out_files[0])
-    return p if p.is_absolute() else outdir / p.name
+def separate_instrumental(wav_path: pathlib.Path, outdir: pathlib.Path, cancel=None) -> pathlib.Path:
+    """把人声分出去（UVR-MDX-NET Inst HQ 3，2-stem）；子进程执行，可即时取消。"""
+    return _run_sep_worker("vocals", wav_path, outdir, cancel=cancel)
 
 
-def separate_piano(wav_path: pathlib.Path, outdir: pathlib.Path) -> pathlib.Path:
-    """把钢琴轨单独抠出来（htdemucs_6s：drums/bass/other/vocals/guitar/piano）。
-
-    比"去人声"狠一层：鼓、贝斯、人声、吉他全部拿走，只留 piano stem 喂给转录。
-    代价是慢（CPU 上大约 1~2 倍音频时长），所以默认只在用户点名要钢琴时才走。
-    """
-    import torch
-    import numpy as np
-    from demucs.apply import apply_model
-    from demucs.pretrained import get_model
-    import soundfile as sf
-    import soxr
-
-    model = get_model(DEMUCS_MODEL)
-    model.eval()
-    audio, sr = sf.read(str(wav_path), dtype="float32", always_2d=True)
-    if audio.shape[1] == 1:
-        audio = np.repeat(audio, 2, axis=1)          # demucs 要双声道
-    if sr != model.samplerate:
-        audio = soxr.resample(audio, sr, model.samplerate)
-    wav = torch.from_numpy(audio.T)                   # (2, N)
-    ref = wav.mean(0)
-    wav = (wav - ref.mean()) / (ref.std() + 1e-8)
-    with torch.no_grad():
-        stems = apply_model(model, wav[None], shifts=CFG["demucs_shifts"], split=True,
-                            progress=False)[0]
-    stems = stems * ref.std() + ref.mean()
-    idx = model.sources.index("piano")
-    piano = stems[idx].numpy().T
-    out = outdir / "piano_stem.wav"
-    sf.write(str(out), piano, model.samplerate)
-    return out
+def separate_piano(wav_path: pathlib.Path, outdir: pathlib.Path, cancel=None) -> pathlib.Path:
+    """把钢琴轨单独抠出来（htdemucs_6s，6-stem）；子进程执行，可即时取消。"""
+    return _run_sep_worker("piano", wav_path, outdir, cancel=cancel)
 
 
 def detect_meter(raw, bpm):
@@ -2031,11 +2141,15 @@ def transcribe(wav_path: pathlib.Path, title='未命名', engine='auto', separat
     """返回 dict：abc / notes / bpm / keyName / keySig / totalUnits / musicxml / engine
 
     mode='refine' 时跑两遍 Transkun（16/12 与 16/8）再合并，时间翻倍，精度略高。
-    cancel（v0.40.0）：可选回调，为真就抛 JobCancelled（阶段之间 + Transkun 每段推理前）。
+    cancel（v0.40.1）：可选回调，为真就抛 JobCancelled（阶段之间 + Transkun 每段推理前）。
     """
     t_all = time.time()
     if cancel is not None and cancel():
         raise JobCancelled()
+
+    def _ck():
+        if cancel is not None and cancel():
+            raise JobCancelled()
 
     _tm = [time.time()]
 
@@ -2081,12 +2195,14 @@ def transcribe(wav_path: pathlib.Path, title='未命名', engine='auto', separat
         _pg("separate", "分离钢琴声部（Demucs 6-stem，CPU 上比较慢）…")
         try:
             if sep_mode in ("piano", "auto"):
-                inst = separate_piano(wav_path, wav_path.parent)
+                inst = separate_piano(wav_path, wav_path.parent, cancel=cancel)
                 LOG.info("钢琴分离完成：%s", inst)
             else:
-                inst = separate_instrumental(wav_path, wav_path.parent)
+                inst = separate_instrumental(wav_path, wav_path.parent, cancel=cancel)
             src = to_wav(inst, wav_path.parent / "inst_mono.wav")   # 统一成单声道 44.1k
             _pg("separate", "声部分离完成")
+        except JobCancelled:
+            raise                                   # 用户取消：别被下面「分离失败退回原始音频」吞掉
         except Exception:
             traceback.print_exc()
             LOG.warning("分离失败，退回原始音频")
@@ -2141,8 +2257,11 @@ def transcribe(wav_path: pathlib.Path, title='未命名', engine='auto', separat
     _pg("onset", "把起音吸附到真实发音点…")
     try:
         raw = refine_onsets(raw, src)
+    except JobCancelled:
+        raise
     except Exception:
         traceback.print_exc()
+    _ck()
 
     raw = clean_raw(raw)
     if not raw:
@@ -2160,9 +2279,11 @@ def transcribe(wav_path: pathlib.Path, title='未命名', engine='auto', separat
         try:
             import beats as BEAT
             info = BEAT.track(src, dur=dur)
+            _ck()
             if info:
                 _pg("quantize", "按拍网格对齐 %d 个音…" % len(info["beats"]))
                 _q = BEAT.quantize(raw, info)
+                _ck()
                 notes, bpm, time_sig, tempos = _q[0], _q[1], _q[2], _q[3]
                 grid = list(_q[4]) if len(_q) > 4 else []
                 grid_sub = int(_q[6]) if len(_q) > 6 else 4
@@ -2171,6 +2292,8 @@ def transcribe(wav_path: pathlib.Path, title='未命名', engine='auto', separat
                     % (len(info["beats"]), bpm, 4 * grid_sub), bpm=round(bpm))
                 LOG.info("节拍网格量化：%d 拍 / %d 强拍 / %.1f BPM",
                          len(info["beats"]), len(info["downbeats"]), bpm)
+        except JobCancelled:
+            raise
         except Exception:
             traceback.print_exc()
             notes = []
@@ -2207,6 +2330,7 @@ def transcribe(wav_path: pathlib.Path, title='未命名', engine='auto', separat
     root, is_minor = detect_key(notes)
     if len(notes) >= 120:
         kk = key_from_music21(notes, bpm)
+        _ck()
         if kk:
             root, is_minor = kk
     key_name, fifths = key_of(root, is_minor)       # 24 个调，含 6 个降号调
@@ -2235,8 +2359,11 @@ def transcribe(wav_path: pathlib.Path, title='未命名', engine='auto', separat
             chords, chord_info = CH.estimate(src, grid, units_per_beat=grid_sub,
                                              minim=2, flat=key_flat)
             chords = [c for c in chords if c.get("conf", 0) > 0.05]
+        except JobCancelled:
+            raise
         except Exception:
             traceback.print_exc()
+        _ck()
         LOG.info("和弦：%d 段，调音 %s，平均置信 %s", len(chords),
                  (chord_info or {}).get("tuning"), (chord_info or {}).get("meanConf"))
         _t("chords")
@@ -2326,12 +2453,12 @@ def transcribe(wav_path: pathlib.Path, title='未命名', engine='auto', separat
         "audioSec": round(dur, 1),
         "engineSec": round(cost, 1),
         "elapsed": round(time.time() - t_all, 1),
-        "lyrics": "",              # v0.40.0：新识别的曲谱默认无歌词 / 无曲式记号
+        "lyrics": "",              # v0.40.1：新识别的曲谱默认无歌词 / 无曲式记号
         "marks": {},
     }
 
 
-def download_audio(url: str, outdir: pathlib.Path) -> pathlib.Path:
+def download_audio(url: str, outdir: pathlib.Path, cancel=None) -> pathlib.Path:
     u = (url or "").strip()
     p = urlparse(u)
     if p.scheme not in ("http", "https"):
@@ -2345,9 +2472,40 @@ def download_audio(url: str, outdir: pathlib.Path) -> pathlib.Path:
            "--socket-timeout", "20", "--retries", "2",
            "--max-filesize", str(cap),
            "-f", "bestaudio/best", "-o", tmpl, u]
-    p2 = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
-    if p2.returncode != 0:
-        raise RuntimeError("下载失败：" + (p2.stderr or "")[-600:])
+    if cancel is None:
+        p2 = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+        if p2.returncode != 0:
+            raise RuntimeError("下载失败：" + (p2.stderr or "")[-600:])
+    else:
+        log_path = outdir / "dl.log"
+        with open(log_path, "wb") as lf:
+            proc = subprocess.Popen(cmd, stdout=lf, stderr=lf)
+            t0 = time.time()
+            while proc.poll() is None:
+                if cancel():
+                    try:
+                        proc.kill()
+                    except Exception:
+                        pass
+                    try:
+                        proc.wait(timeout=5)
+                    except Exception:
+                        pass
+                    raise JobCancelled()
+                if time.time() - t0 > 300:
+                    try:
+                        proc.kill()
+                    except Exception:
+                        pass
+                    raise RuntimeError("下载超时（超过 5 分钟）")
+                time.sleep(0.2)
+        if proc.returncode != 0:
+            tail = ""
+            try:
+                tail = log_path.read_text(encoding="utf-8", errors="ignore")[-600:]
+            except Exception:
+                pass
+            raise RuntimeError("下载失败：" + tail)
     files = [f for f in outdir.glob("src.*") if f.suffix.lower() not in (".part", ".ytdl")]
     if not files:
         raise RuntimeError("下载完成但找不到文件")
@@ -2363,7 +2521,7 @@ def download_audio(url: str, outdir: pathlib.Path) -> pathlib.Path:
 def health():
     import importlib.util as _iu
     return {
-        "ok": True, "name": "pickscore", "version": "0.40.0",
+        "ok": True, "name": "pickscore", "version": "0.40.1",
         "engines": ["auto", "piano", "basic"],
         "modes": ["fast", "refine"],
         "separators": {
@@ -2424,7 +2582,7 @@ def api_score_del(sid: str):
     p = _score_path(sid)
     try:
         p.unlink()
-        _share_drop_sid(sid)          # v0.40.0：删谱后它的分享链接同步失效
+        _share_drop_sid(sid)          # v0.40.1：删谱后它的分享链接同步失效
     except OSError:
         traceback.print_exc()
         raise HTTPException(status_code=500, detail="删除失败")
@@ -2432,7 +2590,7 @@ def api_score_del(sid: str):
 
 
 # ============================================================
-# v0.40.0：曲谱分享（只读分享页 /s/{token}）
+# v0.40.1：曲谱分享（只读分享页 /s/{token}）
 #   · 分享 token 存在曲谱 blob 的 share 字段里（重排、改名都保留）；
 #   · shares/index.json 只做 token → 谱 id 的索引，找谱不用遍历整库；
 #   · 取消分享 / 删除曲谱 / 旧谱被挤出 40 首上限 → 链接立刻失效。
@@ -2441,7 +2599,7 @@ SHARE_DIR = BASE_DIR / "shares"
 SHARE_DIR.mkdir(exist_ok=True)
 SHARE_INDEX = SHARE_DIR / "index.json"
 _SHARE_LOCK = threading.Lock()
-_SHARE_PUB = {}                       # v0.40.0：token → {state: pending/ok/err, err, ver, ts}
+_SHARE_PUB = {}                       # v0.40.1：token → {state: pending/ok/err, err, ver, ts}
 _SHARE_PUB_LOCK = threading.Lock()
 
 
@@ -2463,7 +2621,7 @@ def _share_index_save(d):
 
 
 def _share_gh_unpublish(tok):
-    """v0.40.0：把 gh-pages 上那份公网页面删掉（后台线程 best-effort：本地立刻失效，不等 GitHub 网络）。"""
+    """v0.40.1：把 gh-pages 上那份公网页面删掉（后台线程 best-effort：本地立刻失效，不等 GitHub 网络）。"""
     if not tok:
         return
     def _work():
@@ -2543,7 +2701,7 @@ def _share_payload(blob: dict) -> dict:
 
 
 def _share_publish_blob(blob: dict, tok: str):
-    """v0.40.0：曲谱 blob → 分享页 HTML → 推到 GitHub Pages（公网，手机 / 电脑都能打开）。
+    """v0.40.1：曲谱 blob → 分享页 HTML → 推到 GitHub Pages（公网，手机 / 电脑都能打开）。
     best-effort：没配令牌 / 断网 / GitHub 抽风时返回 (False, 原因)，本机分享页与离线 HTML 照常可用。"""
     try:
         if not GHP.configured():
@@ -2579,7 +2737,7 @@ def _share_blob_by_tok(tok: str):
 
 
 def _share_publish_bg(blob: dict, tok: str, force: bool = True):
-    """v0.40.0：后台线程同步公网分享页并记录同步状态（pending / ok / err）。
+    """v0.40.1：后台线程同步公网分享页并记录同步状态（pending / ok / err）。
     点分享秒回弹窗；改名 / 重排 / 换新版本时若上一趟还在发，只把版本号抬高，发完自动补发最新版。"""
     if not tok:
         return
@@ -2683,7 +2841,7 @@ async def api_score_share(sid: str):
                 idx[tok] = {"sid": sid, "createdAt": now}
                 _share_index_save(idx)
             _pub_blob = d
-        # v0.40.0：本机秒回 token + 公网链接（确定性地址），GitHub Pages 在后台线程发，前端轮询同步状态
+        # v0.40.1：本机秒回 token + 公网链接（确定性地址），GitHub Pages 在后台线程发，前端轮询同步状态
         pub_url = GHP.public_url(tok) if GHP.configured() else ""
         pub_err = ""
         pending = False
@@ -2707,7 +2865,7 @@ async def api_score_share(sid: str):
 
 @app.get("/api/scores/{sid}/share/status")
 def api_score_share_status(sid: str):
-    """v0.40.0：后台公网发布进度（pending / ok / err / unknown）。"""
+    """v0.40.1：后台公网发布进度（pending / ok / err / unknown）。"""
     p = _score_path(sid)
     try:
         d = json.loads(p.read_text(encoding="utf-8"))
@@ -2788,7 +2946,7 @@ class ScoreRenameIn(BaseModel):
 
 
 def _score_rename(sid: str, raw_title: str):
-    """v0.40.0：曲谱库改名——只改 title（顶层 + result.title），不动 updatedAt，列表顺序不变。"""
+    """v0.40.1：曲谱库改名——只改 title（顶层 + result.title），不动 updatedAt，列表顺序不变。"""
     p = _score_path(sid)
     title = re.sub(r"\s+", " ", str(raw_title or "")).strip()[:60]
     if not title:
@@ -2862,7 +3020,7 @@ def _score_rename(sid: str, raw_title: str):
         _stok = str((d.get("share") or {}).get("token") or "")
         if re.fullmatch(r"[0-9a-f]{12}", _stok):
             try:
-                _share_publish_bg(d, _stok)         # v0.40.0：改名的已分享曲谱后台同步公网页（不阻塞改名）
+                _share_publish_bg(d, _stok)         # v0.40.1：改名的已分享曲谱后台同步公网页（不阻塞改名）
             except Exception:
                 traceback.print_exc()
     except HTTPException:
@@ -2886,7 +3044,7 @@ def api_score_rename_post(sid: str, body: ScoreRenameIn):
 def _hand_mode(hand, left_hand=True) -> str:
     """左右手分谱开关归一化：both（合谱）/ right（右手分谱）/ left（左手分谱）。
 
-    v0.40.0 起前端传 hand；v0.40.0 的老前端只传 leftHand（布尔），按它换算：
+    v0.40.1 起前端传 hand；v0.40.1 的老前端只传 leftHand（布尔），按它换算：
     leftHand=False → right。两者都没给 → both。
     """
     h = str(hand or "").strip().lower()
@@ -2896,7 +3054,7 @@ def _hand_mode(hand, left_hand=True) -> str:
 
 
 def _hand_span(v) -> int:
-    """手型跨度归一化（v0.40.0；v0.40.0 起上限为一个八度）：空 / 非法 / <=0 → 12（一个八度，1·3·5 指法）。"""
+    """手型跨度归一化（v0.40.1；v0.40.1 起上限为一个八度）：空 / 非法 / <=0 → 12（一个八度，1·3·5 指法）。"""
     try:
         return HM.norm_span(v)
     except Exception:
@@ -2913,13 +3071,13 @@ class PrintIn(BaseModel):
     gridSubdiv: int = 4
     chords: list = []          # 和弦符号（{start,label}），打印版也要带着
     tempoMarks: dict = {}      # 速度记号 {bar: "rit"|"accel"}，打印版也要带着
-    leftHand: bool = True      # 旧字段（v0.40.0）：False = 只出右手，等价 hand="right"
-    hand: str = ""             # both / right / left（v0.40.0 左右手分谱）
-    barsPerLine: int = 0       # v0.40.0 每行固定小节数（0=自动）
-    handSpan: int = 0          # v0.40.0 手型跨度（极限半音数，默认 / 上限 12 = 一个八度，1·3·5 指法）
-    finger: bool = False       # v0.40.0 指法标注（1–5 指小数字）
-    lyrics: str = ""           # v0.40.0 歌词（出版级简谱：按音对齐）
-    marks: dict = {}           # v0.40.0 曲式记号：repeat / volta / jumps
+    leftHand: bool = True      # 旧字段（v0.40.1）：False = 只出右手，等价 hand="right"
+    hand: str = ""             # both / right / left（v0.40.1 左右手分谱）
+    barsPerLine: int = 0       # v0.40.1 每行固定小节数（0=自动）
+    handSpan: int = 0          # v0.40.1 手型跨度（极限半音数，默认 / 上限 12 = 一个八度，1·3·5 指法）
+    finger: bool = False       # v0.40.1 指法标注（1–5 指小数字）
+    lyrics: str = ""           # v0.40.1 歌词（出版级简谱：按音对齐）
+    marks: dict = {}           # v0.40.1 曲式记号：repeat / volta / jumps
 
 
 @app.post("/api/jianpu-print")
@@ -2993,13 +3151,13 @@ class RebuildIn(BaseModel):
     scoreId: str = ""          # 来自曲谱库的话带上 id，改完顺手把库里那份也更新
     autoSave: bool = False     # 只有「用户刚传了一份 MIDI」才允许自动建档；
                                # 改谱重排、批处理、打印预览都不许往库里塞东西
-    leftHand: bool = True      # 旧字段（v0.40.0）：False = 只出右手，等价 hand="right"
-    hand: str = ""             # both / right / left（v0.40.0 左右手分谱；空 = 看 leftHand）
-    barsPerLine: int = 0       # v0.40.0 每行固定小节数（0=自动）
-    handSpan: int = 0          # v0.40.0 手型跨度（极限半音数，默认 / 上限 12 = 一个八度，1·3·5 指法）
-    finger: bool = False       # v0.40.0 指法标注（简谱数字上方标 1–5 指）
-    lyrics: str = ""           # v0.40.0 歌词（按音对齐到旋律声部）
-    marks: dict = {}           # v0.40.0 曲式记号：repeat / volta / jumps
+    leftHand: bool = True      # 旧字段（v0.40.1）：False = 只出右手，等价 hand="right"
+    hand: str = ""             # both / right / left（v0.40.1 左右手分谱；空 = 看 leftHand）
+    barsPerLine: int = 0       # v0.40.1 每行固定小节数（0=自动）
+    handSpan: int = 0          # v0.40.1 手型跨度（极限半音数，默认 / 上限 12 = 一个八度，1·3·5 指法）
+    finger: bool = False       # v0.40.1 指法标注（简谱数字上方标 1–5 指）
+    lyrics: str = ""           # v0.40.1 歌词（按音对齐到旋律声部）
+    marks: dict = {}           # v0.40.1 曲式记号：repeat / volta / jumps
 
 
 @app.post("/api/rebuild")
@@ -3073,7 +3231,7 @@ async def api_rebuild(body: RebuildIn):
                     item["gr"] = [int(x) for x in n["gr"]][:4]
                 except Exception:
                     pass
-            # v0.40.0：手动改左右手（1 右 / 2 左）必须原样带回去，
+            # v0.40.1：手动改左右手（1 右 / 2 左）必须原样带回去，
             # 不然改个音高就把用户手动锁定的手别冲掉，谱面/试听又跳回自动。
             try:
                 _fh = int(n.get("fixHand") or 0)
@@ -3091,8 +3249,8 @@ async def api_rebuild(body: RebuildIn):
         key_sig = dict((l, 1) for l in sig_letters(fifths))
         title = (body.title or "未命名")[:60]
         hm = _hand_mode(body.hand, body.leftHand)      # both / right / left
-        _bpl = max(0, min(32, int(body.barsPerLine or 0)))   # v0.40.0 每行固定小节数
-        hspan = _hand_span(body.handSpan)                    # v0.40.0 手型跨度
+        _bpl = max(0, min(32, int(body.barsPerLine or 0)))   # v0.40.1 每行固定小节数
+        hspan = _hand_span(body.handSpan)                    # v0.40.1 手型跨度
 
         abc, abc_map = await run_in_threadpool(
             lambda: build_abc(notes, title=title, key_name=body.keyName or "C",
@@ -3161,9 +3319,9 @@ async def api_rebuild(body: RebuildIn):
                     "hand": hm,
                     "handSpan": hspan,
                     "barsPerLine": _bpl,
-                    "finger": bool(body.finger),   # v0.40.0 指法标注
-                    "lyrics": str(body.lyrics or "")[:4000],       # v0.40.0 歌词
-                    "marks": dict(body.marks or {}),               # v0.40.0 反复 / 跳房子 / 跳转
+                    "finger": bool(body.finger),   # v0.40.1 指法标注
+                    "lyrics": str(body.lyrics or "")[:4000],       # v0.40.1 歌词
+                    "marks": dict(body.marks or {}),               # v0.40.1 反复 / 跳房子 / 跳转
                 })
                 if xml is not None:
                     _res["musicxml"] = xml
@@ -3172,10 +3330,10 @@ async def api_rebuild(body: RebuildIn):
                 _blob["bpm"] = round(bpm)
                 _blob["updatedAt"] = time.time()
                 _sp.write_text(json.dumps(_blob, ensure_ascii=False), encoding="utf-8")
-                # v0.40.0：改过 / 重排的已分享曲谱，公网分享页跟着刷新
+                # v0.40.1：改过 / 重排的已分享曲谱，公网分享页跟着刷新
                 _stok = str((_blob.get("share") or {}).get("token") or "")
                 if re.fullmatch(r"[0-9a-f]{12}", _stok):
-                    _share_publish_bg(_blob, _stok)     # v0.40.0：后台刷新公网分享页，不等 GitHub 网络
+                    _share_publish_bg(_blob, _stok)     # v0.40.1：后台刷新公网分享页，不等 GitHub 网络
             elif body.autoSave and not _sid and notes:
                 _sid = score_save({
                     "notes": notes,
@@ -3231,7 +3389,7 @@ async def api_transcribe(file: UploadFile = File(...), engine: str = "auto",
         pg_set(job, stage, label, extra)
 
     try:
-        with guard_job("transcribe"):
+        with guard_job("transcribe", job=job):
             _p("upload", "接收文件…")
             src = work / ("orig" + _safe_suffix(file.filename))
             cap = int(CFG.get("max_upload_mb", 300)) * 1024 * 1024
@@ -3257,6 +3415,8 @@ async def api_transcribe(file: UploadFile = File(...), engine: str = "auto",
             title = (title or "").strip()[:80] or \
                 pathlib.Path(file.filename or "未命名").stem[:80]
             _sha1 = h.hexdigest()
+            if pg_cancelled(job):
+                raise JobCancelled()
             key = _cache_key(_sha1, engine, separate, mode, title)
             hit = cache_get(key)
             if hit is not None:
@@ -3272,10 +3432,15 @@ async def api_transcribe(file: UploadFile = File(...), engine: str = "auto",
                 return JSONResponse(hit)
 
             _p("decode", "转成 44.1k 单声道 wav…")
-            wav = await run_in_threadpool(to_wav, src, work / "in.wav")
+            wav = await run_in_threadpool(
+                lambda: to_wav(src, work / "in.wav", cancel=lambda: pg_cancelled(job)))
+            if pg_cancelled(job):
+                raise JobCancelled()
             result = await run_in_threadpool(
                 lambda: transcribe(wav, title=title, engine=engine, separate=separate,
                                    mode=mode, progress=_p, cancel=lambda: pg_cancelled(job)))
+            if pg_cancelled(job):
+                raise JobCancelled()                # 收尾前再确认一次：已取消就别保存曲谱 / 缓存
             result["ok"] = True
             try:
                 result["scoreId"] = score_save(result, title=title, audio_sha1=_sha1)
@@ -3314,18 +3479,23 @@ async def api_from_url(body: UrlIn, job: str = ""):
         pg_set(job, stage, label, extra)
 
     try:
-        _p("upload", "从链接下载音频…")
-        with guard_job("from-url"):
+        with guard_job("from-url", job=job):
+            _p("upload", "从链接下载音频…")
             if len(body.url or "") > 2000:
                 raise HTTPException(status_code=400, detail="链接太长")
-            media = await run_in_threadpool(download_audio, body.url.strip(), work)
-            wav = await run_in_threadpool(to_wav, media, work / "in.wav")
+            media = await run_in_threadpool(
+                lambda: download_audio(body.url.strip(), work, cancel=lambda: pg_cancelled(job)))
+            _p("decode", "转成 44.1k 单声道 wav…")
+            wav = await run_in_threadpool(
+                lambda: to_wav(media, work / "in.wav", cancel=lambda: pg_cancelled(job)))
 
             h = hashlib.sha1()
             with open(wav, "rb") as f:
                 for chunk in iter(lambda: f.read(1 << 20), b""):
                     h.update(chunk)
             _sha1 = h.hexdigest()
+            if pg_cancelled(job):
+                raise JobCancelled()
             key = _cache_key(_sha1, body.engine or "auto", body.separate, body.mode)
             hit = cache_get(key)
             if hit is not None:
@@ -3344,6 +3514,8 @@ async def api_from_url(body: UrlIn, job: str = ""):
                 lambda: transcribe(wav, title="来自链接", engine=body.engine or "auto",
                                    separate=body.separate, mode=body.mode, progress=_p,
                                    cancel=lambda: pg_cancelled(job)))
+            if pg_cancelled(job):
+                raise JobCancelled()                # 收尾前再确认：已取消就别保存曲谱 / 缓存
             result["ok"] = True
             try:
                 result["scoreId"] = score_save(result, title="来自链接", audio_sha1=_sha1)
@@ -3366,7 +3538,7 @@ async def api_from_url(body: UrlIn, job: str = ""):
 
 
 # ============================================================
-# 本地音色样本（v0.40.0）：试听的「真实音色」不再依赖外网
+# 本地音色样本（v0.40.1）：试听的「真实音色」不再依赖外网
 #   外网音源站（tonejs.github.io / cdn.jsdelivr.net/gh / raw.githubusercontent）
 #   在部分网络不可达（实测用户本机：DNS 失败或超时）。以前前端取 29 个锚点样本
 #   要卡「正在取真实音色 4/29」两分钟以上才退回合成音。
