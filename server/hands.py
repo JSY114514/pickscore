@@ -32,24 +32,38 @@
     跨度检查，逼着周围的自由音避开够不着的手。fixHand 缺省 / 0 = 自动。
   · 同一组三连音必须落在同一只手，否则分到两只手后谁都标不出「3」
     （整组多数服从；平票归右）。手动锁定的音不被整组规则改写。
-  · 双手不交叉（v0.40.0）：某一时刻左手正在响的最高音高过右手正在响的最低音
-    （含两只手还在按住的音）＝ 交叉，按交叉半音数重罚（20000 + 500×半音）。
-    权重低于物理约束（跨度 1e6 / 键数 1e5），实在腾不出手时才允许交叉，否则
-    重排分界 / 改归属把交叉消掉。前端 `splitHands` 同一套整数代价逐位一致。
+  · 双手连贯排谱（v0.41.0）：
+    - 物理极限仍是一个八度（12 半音），但「舒服跨度」收紧到 8 半音（6 度内）软约束重罚。
+    - 「舒服跨度」8 半音（6 度内），同刻 / 按住并集跨度超过舒服区按平方重罚：
+      用户还没到「八度内随便弹都流畅」的水平，能在两只手之间拆开的宽手型优先拆开。
+    - 手位移动代价：每只手记住上一次弹的音组中心，下一组离得越远罚越重（5 半音内免费，
+      超出部分平方计费）。一只手不会刚在低音区又突然飙到最高音；跨度大的单音旋律会
+      自然分给两只手轮流接，而不是硬塞给一只手硬跳。
+    - 用 beam search（束宽 12）做整段前瞻，而不是每个时刻只看眼前一组音；
+      绝对不交叉、物理跨度 / 3 键上限仍是硬约束（权重远高于移动代价）。
+    前端 `splitHands` 同一套整数代价、同一束宽逐位一致。
 """
 
 HAND_SPLIT = 58
-HAND_SPAN_MAX = 12      # 默认极限一个八度（12 半音）：1·3·5 指法，同刻 / 同时按住跨度上限
-HAND_SPAN_COMFORT = 10  # 默认舒服的 7 度（10 半音）
+HAND_SPAN_MAX = 12      # 物理极限一个八度（12 半音）；舒适区靠 HAND_COMFORT_CAP 软约束控制
 HAND_SPAN_MIN = 8
-HAND_SPAN_LIMIT = 12    # v0.34.1：上限收紧为一个八度，不允许再选更大的手型
-HAND_MAX_KEYS = 3       # v0.34.1：1·3·5 指法，一只手同时最多按住 3 个键
-HAND_HOLD_CAP = 3       # v0.40.0：物理按住时长上限（格）。踏板 / 延音造成的十几拍长音不算「手指还按着」，
-                        # 否则它会一直占着手位，把后面的音挤到另一只手去 → 双手交叉。
+HAND_SPAN_LIMIT = 12    # 上限一个八度
+HAND_MAX_KEYS = 3       # 1·3·5 指法：一只手舒服按 3 个键
+HAND_KEYS_W = 900       # v0.41.0：超过 3 键每多 1 键的软罚（4 键和弦比硬拆去另一只手大跳容易得多）
+HAND_KEYS_HARD = 5      # v0.41.0：一只手物理极限 5 键，超过重罚
+HAND_HOLD_CAP = 3       # 物理按住时长上限（格）：踏板 / 延音长音不算手指一直按着
+HAND_COMFORT_CAP = 8    # v0.41.0：舒服跨度上限 6 度（8 半音），超过按平方重罚
+HAND_COMFORT_W = 90     # 舒服跨度每超 1 半音的平方权重
+HAND_MOVE_FREE = 5      # v0.41.0：手位移动 4 度（5 半音）内免费
+HAND_MOVE_W = 8         # 超出免费区的移动距离平方权重
+HAND_LEAP_SAFE = 12     # v0.41.0：一只手一次移动超过一个八度（12 半音）重罚（双手会转不过来）
+HAND_LEAP_W = 300       # 超过 12 半音部分平方权重
+HAND_REG_W = 30         # 越界音区罚（右弹 58 以下 / 左弹 58 以上，每半音）
+HAND_BEAM = 12          # v0.41.0：束搜索宽度（前后端一致）
 
 
 def norm_span(hand_span=0):
-    """把传入的手型跨度归一到 8..12 半音（最多一个八度）；空 / 非法 / <=0 → 默认 12。"""
+    """把传入的手型跨度归一到 8..12 半音；空 / 非法 / <=0 → 默认 12（物理极限八度；舒适区由软约束控制）。"""
     try:
         s = int(hand_span or 0)
     except Exception:
@@ -80,22 +94,27 @@ def hand_of(midi, prev=None):
 def split_hands(notes, hand_span=HAND_SPAN_MAX):
     """整首 notes → 与 notes 等长的列表（1 = 右，2 = 左，按原下标）。
 
-    先按老规则逐音给出基准归属，再按「同一时刻起音的一组」检查手型跨度：
-    只有基准判法超出一只手的跨度（同刻 > hand_span 半音，或和这只手还在按住的音
-    合起来 > hand_span 半音）时，才在组内按音高重新分界（低音给左手、高音给右手）。
-    代价全部是整数，和前端的 JS 版逐位一致。
-
-    音符带 fixHand=1/2 时强制按手动归属，不参与自动改动；但仍参与跨度约束。
-
-    三连音成组判：一组里少数服从多数（平票归右），整组改写（手动锁定的音除外）。
+    v0.41.0 连贯排谱：按起音时刻逐组做 beam search（束宽 HAND_BEAM），状态记录
+    两只手各自的手位中心（上一组音的中心）和还按着的音。代价全部整数：
+      · 物理硬约束：同刻 / 按住并集跨度 > span_max → 1e6/半音；并集键数 > 3 → 1e5/键；
+      · 舒服跨度：超过 comfort（≤8 半音）平方罚 × 90（宽手型能拆就拆）；
+      · 双手不交叉：左手最高 > 右手最低 → 20000 + 500×半音；
+      · 手位移动：距该手上一组中心 5 半音内免费，超出平方罚 × 8（防止一只手
+        刚在低音区又突然飙高音；单音大跨度旋律自然分给两手轮流接）；
+      · 音区归属：右手弹 58 以下 / 左手弹 58 以上每半音 30；原基准归属切换 10；
+      · 前瞻罚：未来 3 格内明确低 / 高音若被本组占住手接不住 → 每组 60000。
+    音符带 fixHand=1/2 时强制按手动归属；三连音整组同手（手动锁定不被覆盖）。
+    代价全部是整数，和前端 `splitHands` 逐位一致（同束宽、同稳定并列规则）。
     """
     span_max = norm_span(hand_span)
-    comfort = max(0, span_max - 2)
+    comfort = max(4, min(span_max - 2, HAND_COMFORT_CAP))
     n = len(notes)
     hs = [0] * n
-    order = sorted(range(n), key=lambda i: (notes[i]["start"], notes[i]["midi"]))
+    if n == 0:
+        return hs
+    order = sorted(range(n), key=lambda i: (notes[i]["start"], notes[i]["midi"], i))
 
-    # 1) 基准归属（老规则原样保留：边界音跟随上一个，同刻各自判；手动锁定直接采用）
+    # 1) 基准归属（边界音跟随上一个；同刻各自判；手动锁定直接采用）
     base = [0] * n
     prev, prev_st = None, None
     for i in order:
@@ -106,140 +125,238 @@ def split_hands(notes, hand_span=HAND_SPAN_MAX):
         prev_st = st
         base[i] = prev
 
-    # 2) 按起音时刻分组，逐组做跨度检查与拆分
-    groups = {}
+    # 2) 按起音时刻分组（有序）
+    group_list = []
+    cur_st = None
     for i in order:
-        groups.setdefault(notes[i]["start"], []).append(i)
-    active = {1: [], 2: []}          # 每只手还在按住的音：(结束时刻, midi)
-    for st in sorted(groups):
-        for h in (1, 2):
-            active[h] = [(e, m) for (e, m) in active[h] if e > st]
-        idx = sorted(groups[st], key=lambda i: (notes[i]["midi"], i))
+        st = notes[i]["start"]
+        if st != cur_st:
+            group_list.append((st, []))
+            cur_st = st
+        group_list[-1][1].append(i)
+    for gi in range(len(group_list)):
+        group_list[gi] = (
+            group_list[gi][0],
+            sorted(group_list[gi][1], key=lambda i: (notes[i]["midi"], i)),
+        )
+    onsets = [g[0] for g in group_list]
+
+    def _move_cost(prev_c, c):
+        if prev_c is None:
+            return 0
+        d = abs(c - prev_c)
+        ex = d - HAND_MOVE_FREE
+        c1 = ex * ex * HAND_MOVE_W if ex > 0 else 0
+        ex2 = d - HAND_LEAP_SAFE
+        if ex2 > 0:
+            c1 += ex2 * ex2 * HAND_LEAP_W
+        return c1
+
+    # 节点表：重建每组的归属（beam 里共享父节点，不整段复制）
+    node_parent = [-1]
+    node_items = [()]
+
+    # 状态：(cost, serial, pos1, pos2, act1, act2, node_id)
+    # act 为已按 (end, midi) 排序的 tuple
+    states = [(0, 0, None, None, (), (), 0)]
+    serial = 0
+
+    for gi, (st, idx) in enumerate(group_list):
         m = len(idx)
-        # v0.40.0 前瞻：本组音符按着的时间窗（上限 HAND_HOLD_CAP）内，后面「比本组还低」的明确低音
-        # （≤54）/「比本组还高」的明确高音（≥62）。如果现在把音塞给某只手、待会这只手就接不住
-        # 这些音（跨度 / 键数超限），它们会被迫换到另一只手 → 双手交叉；提前罚分避开。
-        _glo = notes[idx[0]]["midi"]
-        _ghi = notes[idx[-1]]["midi"]
-        _win_end = st + min(HAND_HOLD_CAP, max(notes[i].get("dur", 0) for i in idx))
-        fut_low, fut_high = {}, {}
-        for jn in notes:
-            sj = jn["start"]
-            if st < sj < _win_end:
-                mj = jn["midi"]
-                if mj <= 54 and mj < _glo:
-                    fut_low.setdefault(sj, []).append(mj)
-                elif mj >= 62 and mj > _ghi:
-                    fut_high.setdefault(sj, []).append(mj)
-        fut_low = [(k, fut_low[k]) for k in sorted(fut_low)]
-        fut_high = [(k, fut_high[k]) for k in sorted(fut_high)]
+        midis = [notes[i]["midi"] for i in idx]
+        ends = [st + min(notes[i].get("dur", 0), HAND_HOLD_CAP) for i in idx]
+        fixes = [fix_of(notes[i]) for i in idx]
+        glo, ghi = midis[0], midis[-1]
+        maxdur = max(notes[i].get("dur", 0) for i in idx)
+        win_end = st + min(HAND_HOLD_CAP, maxdur)
+        # 未来按住时间窗内（只扫后面的起音组，窗口最多 3 格）的明确低 / 高音
+        fut_low_map, fut_high_map = {}, {}
+        gj = gi + 1
+        while gj < len(group_list) and onsets[gj] < win_end:
+            sj, jidx = group_list[gj]
+            for j in jidx:
+                mj = notes[j]["midi"]
+                if mj <= 54 and mj < glo:
+                    fut_low_map.setdefault(sj, []).append(mj)
+                elif mj >= 62 and mj > ghi:
+                    fut_high_map.setdefault(sj, []).append(mj)
+            gj += 1
+        fut_low = [(k, fut_low_map[k]) for k in sorted(fut_low_map)]
+        fut_high = [(k, fut_high_map[k]) for k in sorted(fut_high_map)]
 
-        def _span(a):
-            return (a[-1] - a[0]) if len(a) > 1 else 0
+        # 候选：基准 + 各分界点（低的一截给左手，高的给右手），锁定音覆盖；去重
+        raw_cands = [tuple(base[i] for i in idx)]
+        for cut in range(m + 1):
+            raw_cands.append(tuple(2 if k < cut else 1 for k in range(m)))
+        seen = set()
+        cands = []
+        for cand in raw_cands:
+            cc = list(cand)
+            for k in range(m):
+                if fixes[k]:
+                    cc[k] = fixes[k]
+            ct = tuple(cc)
+            if ct in seen:
+                continue
+            seen.add(ct)
+            cands.append((ct, all(fixes[k] == 0 for k in range(m)) and 0 < sum(1 for q in ct if q == 2) < m))
 
-        def _uspan(a, act):
-            """新音（已按音高升序）+ 这只手还在按住的音的合并跨度。"""
-            if not a:
+        def _span_of(arr):
+            return (arr[-1] - arr[0]) if len(arr) > 1 else 0
+
+        def _union_span(arr, act):
+            if not arr:
                 if len(act) < 2:
                     return 0
-                ms = [mm for _, mm in act]
-                return max(ms) - min(ms)
-            mn, mx = a[0], a[-1]
+                lo = min(mm for _, mm in act)
+                hi = max(mm for _, mm in act)
+                return hi - lo
+            lo, hi = arr[0], arr[-1]
             for _, mm in act:
-                if mm < mn:
-                    mn = mm
-                if mm > mx:
-                    mx = mm
-            return mx - mn
-
-        def _ext(a, act):
-            """这只手此刻（新音 + 还按住的音）的最低 / 最高音；没音返回 (None, None)。"""
-            lo = a[0] if a else None
-            hi = a[-1] if a else None
-            for _, mm in act:
-                if lo is None or mm < lo:
+                if mm < lo:
                     lo = mm
-                if hi is None or mm > hi:
+                if mm > hi:
                     hi = mm
-            return lo, hi
+            return hi - lo
 
-        def _score(cand):
-            new1, new2 = [], []
-            for i, h in zip(idx, cand):
-                (new1 if h == 1 else new2).append(notes[i]["midi"])
-            s1, s2 = _span(new1), _span(new2)
-            hard = max(0, s1 - span_max) + max(0, s2 - span_max)
-            a1 = _uspan(new1, active[1])
-            a2 = _uspan(new2, active[2])
-            k1 = len(new1) + len(active[1])
-            k2 = len(new2) + len(active[2])
-            cost = (hard * 1000000
-                    + (max(0, a1 - span_max) + max(0, a2 - span_max)) * 1000000
-                    + (max(0, k1 - HAND_MAX_KEYS) + max(0, k2 - HAND_MAX_KEYS)) * 100000
-                    + (max(0, s1 - comfort) + max(0, s2 - comfort)) * 4)
-            # v0.40.0：双手不交叉 —— 此刻左手最高音高过右手最低音（含两只手还在按住的音）按交叉半音数
-            # 重罚；权重刻意小于物理约束（跨度 1e6 / 键数 1e5），只有实在腾不出手时才允许交叉。
-            _rl, _ = _ext(new1, active[1])
-            _, _lh = _ext(new2, active[2])
-            if _rl is not None and _lh is not None and _lh > _rl:
-                cost += 20000 + (_lh - _rl) * 500
-            # v0.40.0 前瞻罚：到未来那一刻还按着的音 + 未来那组明确低/高音放不进同一只手 → 提前避开
-            _new_ends = {}
-            for _k2, (_i2, _h2) in enumerate(zip(idx, cand)):
-                _new_ends[_k2] = notes[_i2]["start"] + min(notes[_i2].get("dur", 0), HAND_HOLD_CAP)
-            for _side, _acth, _want in ((fut_low, active[2], 2), (fut_high, active[1], 1)):
-                if not _side:
-                    continue
-                for _fsj, _grp in _side:
-                    _ms = [mm for (e, mm) in _acth if e > _fsj]
-                    for _k2, _h2 in enumerate(cand):
-                        if _h2 == _want and _new_ends[_k2] > _fsj:
-                            _ms.append(notes[idx[_k2]]["midi"])
-                    _m2 = _ms + list(_grp)
-                    if (max(_m2) - min(_m2) > span_max) or (len(_m2) > HAND_MAX_KEYS):
-                        cost += 60000
-            for i, h in zip(idx, cand):
-                mid = notes[i]["midi"]
-                cost += (max(0, HAND_SPLIT - mid) * 5 if h == 1 else max(0, mid - HAND_SPLIT) * 5)
-                if base[i] != h:
-                    cost += 10
-            return cost
+        expanded = []
+        for cost0, _ser, pos1, pos2, act1, act2, nid in states:
+            # 过期按住音先清掉（end <= st 不再按着）
+            a1p = tuple(x for x in act1 if x[0] > st)
+            a2p = tuple(x for x in act2 if x[0] > st)
+            for cand, gap_bonus in cands:
+                new1, new2 = [], []
+                for k in range(m):
+                    (new1 if cand[k] == 1 else new2).append(midis[k])
+                s1, s2 = _span_of(new1), _span_of(new2)
+                a1 = _union_span(new1, a1p)
+                a2 = _union_span(new2, a2p)
+                k1 = len(new1) + len(a1p)
+                k2 = len(new2) + len(a2p)
+                hard = max(0, s1 - span_max) + max(0, s2 - span_max)
+                ahard = max(0, a1 - span_max) + max(0, a2 - span_max)
+                keys = max(0, k1 - HAND_MAX_KEYS) + max(0, k2 - HAND_MAX_KEYS)
+                keyhard = max(0, k1 - HAND_KEYS_HARD) + max(0, k2 - HAND_KEYS_HARD)
+                o1 = max(0, s1 - comfort)
+                o2 = max(0, s2 - comfort)
+                uo1 = max(0, a1 - comfort)
+                uo2 = max(0, a2 - comfort)
+                cost = (cost0 + hard * 1000000 + ahard * 1000000 + keyhard * 100000 + keys * HAND_KEYS_W
+                        + (o1 * o1 + o2 * o2) * HAND_COMFORT_W
+                        + (uo1 * uo1 + uo2 * uo2) * (HAND_COMFORT_W // 2))
+                # 双手不交叉（含两只手还按住的音）
+                rlo = new1[0] if new1 else None
+                rhi = new1[-1] if new1 else None
+                for _, mm in a1p:
+                    if rlo is None or mm < rlo:
+                        rlo = mm
+                    if rhi is None or mm > rhi:
+                        rhi = mm
+                llo = new2[0] if new2 else None
+                lhi = new2[-1] if new2 else None
+                for _, mm in a2p:
+                    if llo is None or mm < llo:
+                        llo = mm
+                    if lhi is None or mm > lhi:
+                        lhi = mm
+                if rlo is not None and lhi is not None and lhi > rlo:
+                    cost += 20000 + (lhi - rlo) * 500
+                # 前瞻罚：未来那一刻还按着 + 本组 + 未来组放不进同一只手
+                for side, acth, want in ((fut_low, a2p, 2), (fut_high, a1p, 1)):
+                    if not side:
+                        continue
+                    for fsj, grp in side:
+                        ms = [mm for (e, mm) in acth if e > fsj]
+                        for k in range(m):
+                            if cand[k] == want and ends[k] > fsj:
+                                ms.append(midis[k])
+                        m2 = ms + grp
+                        if (max(m2) - min(m2) > span_max) or (len(m2) > HAND_KEYS_HARD):
+                            cost += 60000
+                # 手位移动 + 音区归属 + 原归属
+                if new1:
+                    c1 = (new1[0] + new1[-1]) // 2
+                    cost += _move_cost(pos1, c1)
+                    npos1 = c1
+                else:
+                    npos1 = pos1
+                if new2:
+                    c2 = (new2[0] + new2[-1]) // 2
+                    cost += _move_cost(pos2, c2)
+                    npos2 = c2
+                else:
+                    npos2 = pos2
+                for k in range(m):
+                    mid = midis[k]
+                    if cand[k] == 1:
+                        cost += max(0, HAND_SPLIT - mid) * HAND_REG_W
+                    else:
+                        cost += max(0, mid - HAND_SPLIT) * HAND_REG_W
+                    if base[idx[k]] != cand[k]:
+                        cost += 10
+                if gap_bonus:
+                    # 在音高缝隙大的地方下刀更顺手（同分时优先，幅度很小）
+                    gap = 0
+                    for k in range(m - 1):
+                        if cand[k] == 2 and cand[k + 1] == 1:
+                            gap = max(gap, midis[k + 1] - midis[k])
+                    cost -= gap
+                # 新状态
+                na1 = list(a1p)
+                na2 = list(a2p)
+                for k in range(m):
+                    if cand[k] == 1:
+                        na1.append((ends[k], midis[k]))
+                    else:
+                        na2.append((ends[k], midis[k]))
+                na1.sort()
+                na2.sort()
+                serial += 1
+                node_id = len(node_parent)
+                node_parent.append(nid)
+                node_items.append(tuple((idx[k], cand[k]) for k in range(m)))
+                expanded.append((cost, serial, npos1, npos2, tuple(na1), tuple(na2), node_id))
 
-        def _apply_locks(cand):
-            """把手动锁定的音强制写回候选方案（未锁定的保持候选值）。"""
-            out = list(cand)
-            for k, i in enumerate(idx):
-                fh = fix_of(notes[i])
-                if fh:
-                    out[k] = fh
-            return out
+        # 去重（相同手位 + 相同按住音集合只留最便宜的那个），再取前 HAND_BEAM
+        expanded.sort(key=lambda z: (z[0], z[1]))
+        kept, seen_sig = [], set()
+        for stt in expanded:
+            sig = (stt[2], stt[3], stt[4], stt[5])
+            if sig in seen_sig:
+                continue
+            seen_sig.add(sig)
+            kept.append(stt)
+            if len(kept) >= HAND_BEAM:
+                break
+        states = kept
 
-        bc = [base[i] for i in idx]
-        best, best_c = _score(bc), bc
-        # 枚举分界：前 cut 个（较低的音）给左手，其余给右手；锁定音覆盖候选
-        for cut in range(m + 1):
-            cand = _apply_locks([2] * cut + [1] * (m - cut))
-            c = _score(cand)
-            if 0 < cut < m:
-                c -= notes[idx[cut]]["midi"] - notes[idx[cut - 1]]["midi"]   # 缝隙越大越优先在这切
-            if c < best:
-                best, best_c = c, cand
-        for i, h in zip(idx, best_c):
+    # 3) 回溯最优路径
+    best = min(states, key=lambda z: (z[0], z[1]))
+    nid = best[6]
+    while nid > 0:
+        for i, h in node_items[nid]:
             hs[i] = h
-            active[h].append((notes[i]["start"] + min(notes[i].get("dur", 0), HAND_HOLD_CAP), notes[i]["midi"]))
+        nid = node_parent[nid]
 
-    # 3) 三连音整组同手（手动锁定的音不动）
+    # 4) 三连音整组同手（手动锁定的音不动）
     tg = {}
     for i, nn in enumerate(notes):
         if nn.get("trip"):
             tg.setdefault(nn["trip"], []).append(i)
     for grp in tg.values():
         vals = [hs[i] for i in grp]
-        if len(set(vals)) > 1:
-            win = 1 if vals.count(1) * 2 >= len(vals) else 2
+        # v0.41.0：组里有手动锁定的音 → 未锁定的音跟随锁定音的手（锁右就整组右，锁左就整组左），
+        # 避免三连音被拆成两只手后标不出「3」；锁定音本身绝不被改写。
+        locked = [hs[i] for i in grp if fix_of(notes[i])]
+        if locked:
+            win = 1 if locked.count(1) * 2 >= len(locked) else 2
             for i in grp:
                 if not fix_of(notes[i]):
                     hs[i] = win
+        elif len(set(vals)) > 1:
+            win = 1 if vals.count(1) * 2 >= len(vals) else 2
+            for i in grp:
+                hs[i] = win
     return hs
 
 
