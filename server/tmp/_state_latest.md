@@ -1,9 +1,16 @@
-# 拾谱 PICKSCORE · 上下文检查点（v0.39.1 当前）
+# 拾谱 PICKSCORE · 上下文检查点（v0.40.0 当前）
 
 > 用途：上下文被压缩 / 换会话时，先读这一份就能接着干。
 > 更新时间：2026-12-21（v0.32.0 瀑布流 2.0：预渲染贴图渲染器 + 跟播提前排页，纯前端；文档 / PDF / 推送已同步）
 
-## 最新 · 2026-12-21 · v0.39.1 分享 / 取消分享秒响应
+## 最新 · 2026-12-21 · v0.40.0 左右手分配「双手不交叉」
+
+- **后端 `server/hands.py`**：`HAND_HOLD_CAP = 3`（`active` 追加 `start + min(dur, 3)`）；`_score` 交叉罚（左手最高 > 右手最低：`20000 + 差×500`）；前瞻罚（本组按住时间窗 `st + min(3, maxdur)` 内，后续 onset 组里 `≤54 且 < 本组最低` 只查左手、`≥62 且 > 本组最高` 只查右手；到该 onset 还按着的音 `end > fsj` + 本组 + 未来组放不进同一只手 → 每组 +60000）。
+- **前端 `web/app.js`**：`splitHands` 逐位镜像 `HOLD_CAP = 3`、交叉罚、前瞻罚。
+- **实测**：7 首曲库（含 你离开的事实 1704 音、shuei 2499 音）按 3 格口径交叉全部 0（改前合计 55 处）；同刻跨度超限仅剩数学无解（全组跨度 >24 或 >6 音）。`_test_hand_span.js` 25/25、`_test_v29_hand_parity.js` 35/35、`_test_hand_span.py`、`_test_v29_hands.py`、`_test_hand_mode.py`、`_test_hand_collide.py` 全过。
+- **版本**：`_bump.py 0.40.0`；`_doc_v40.py` + `_md2html.py` + PDF；`_push_v40.py`。
+
+## 上一版 · 2026-12-21 · v0.39.1 分享 / 取消分享秒响应 分享 / 取消分享秒响应
 
 - **后端 `server/main.py`**：`_SHARE_PUB` + `_SHARE_PUB_LOCK`（token → state pending/ok/err/ver/ts）；`_share_publish_bg(blob, tok, force=True)` 后台发布（pending 时只抬版本、发完自动读最新 blob 补发；force=False 且已 ok 且版本不旧 → 跳过）；`_share_blob_by_tok`；`api_score_share` 立即返回 `{token,url,publicUrl,published,pending,publishError}`（`GHP.public_url` 确定性公网地址，GHP 未配置时 published False + 原因）；新增 `GET /api/scores/{sid}/share/status` → `{state: pending|ok|err|unknown, error, publicUrl}`；`_share_drop_token/_share_drop_sid` 清 `_SHARE_PUB`。
 - **前端 `web/app.js`**：`_sharePollTimer/_shareStopPoll/_sharePollState(sid, token, title)`（900ms 首查，1s 间隔，最多 25 次）；`openShareModal(sid, token, title, pubUrl, pubErr, pending)` 同步中提示 + 完成后「公网已生效」/ 失败回退本机；`requestShare` 传 pending 并轮询；`closeShareModal` 停轮询；`unshareCurrent` 按钮置灰「取消中…」。
