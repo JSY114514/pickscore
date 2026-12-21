@@ -1,9 +1,16 @@
-# 拾谱 PICKSCORE · 上下文检查点（v0.39.0 当前）
+# 拾谱 PICKSCORE · 上下文检查点（v0.39.1 当前）
 
 > 用途：上下文被压缩 / 换会话时，先读这一份就能接着干。
 > 更新时间：2026-12-21（v0.32.0 瀑布流 2.0：预渲染贴图渲染器 + 跟播提前排页，纯前端；文档 / PDF / 推送已同步）
 
-## 最新 · 2026-12-21 · v0.39.0 简谱出版级排版（歌词 / 反复跳房子 / 同行多声部 / 跨行连音弧）
+## 最新 · 2026-12-21 · v0.39.1 分享 / 取消分享秒响应
+
+- **后端 `server/main.py`**：`_SHARE_PUB` + `_SHARE_PUB_LOCK`（token → state pending/ok/err/ver/ts）；`_share_publish_bg(blob, tok, force=True)` 后台发布（pending 时只抬版本、发完自动读最新 blob 补发；force=False 且已 ok 且版本不旧 → 跳过）；`_share_blob_by_tok`；`api_score_share` 立即返回 `{token,url,publicUrl,published,pending,publishError}`（`GHP.public_url` 确定性公网地址，GHP 未配置时 published False + 原因）；新增 `GET /api/scores/{sid}/share/status` → `{state: pending|ok|err|unknown, error, publicUrl}`；`_share_drop_token/_share_drop_sid` 清 `_SHARE_PUB`。
+- **前端 `web/app.js`**：`_sharePollTimer/_shareStopPoll/_sharePollState(sid, token, title)`（900ms 首查，1s 间隔，最多 25 次）；`openShareModal(sid, token, title, pubUrl, pubErr, pending)` 同步中提示 + 完成后「公网已生效」/ 失败回退本机；`requestShare` 传 pending 并轮询；`closeShareModal` 停轮询；`unshareCurrent` 按钮置灰「取消中…」。
+- **实测**：POST share 4.9s → 0.015s；再次打开 0.002s；DELETE share 0.033s；后台 5–7s 后 status ok。`_v391_share_perf_test.js` 9/9（弹窗 25ms / 再次 30ms / 取消 29ms）；回归 `_v35_live_test` 25/25、`_v35_share_page_test` 10/10、`_v36_live_test` 18/18、`_v39_live_test` 21/21。曲谱库 5 条核对无误。
+- **版本**：`_bump.py 0.39.1`；`_doc_v391.py` + `_md2html.py` + PDF；`_push_v391.py`。
+
+## 上一版 · 2026-12-21 · v0.39.0 简谱出版级排版（歌词 / 反复跳房子 / 同行多声部 / 跨行连音弧） 简谱出版级排版（歌词 / 反复跳房子 / 同行多声部 / 跨行连音弧）
 
 - **渲染器 `server/jianpu.py`（1,662 行）**：`_layout` 重写（按小节线切段 → 同起同止聚和弦簇 → 排序键 `(st, 延续簇 0/1, -hi, -en)`，`prev_voice` 取各声部最后非休止项，`VOICE_MAX=3`）；`_voice_offsets/_lyric_w/_norm_marks/_lane_specs/_segno/_coda_sym/_repeat_sign`；`render_jianpu(..., lyrics="", marks={})`：歌词（空白分词、CJK 按字拆、拉丁 `-` 拆音节、`-`→`—`、`_` 跳过、`|` 跳下一小节）对 voice 0 非休止列；`tie_carry` 跨行/跨页延音弧；反复粗线 3.4 + 两点；volta 括号；Segno/To Coda/Coda/D.S. al Coda/D.C./Fine。
 - **后端 `server/main.py`**：`PrintIn/RebuildIn` 加 `lyrics/marks`；`api_jianpu_print/api_rebuild/_score_rename` 透传；`api_rebuild` 曲库更新与 `autoSave` 写入并回传；`api_transcribe` 返回默认值；新增 `_share_publish_bg` 与后台线程版 `_share_gh_unpublish`（重排/改名/取消分享不等 GitHub 网络）。
