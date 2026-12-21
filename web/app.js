@@ -3328,7 +3328,7 @@ function stopAudio(){
    每个谐波用复数递推代替 Math.sin（快好几倍），采样做一次缓存；
    播放时一个音只要 BufferSource + Gain 两个节点。
    原来每个音六个节点、密集十六分每秒十几个音，弱机器上必然卡。 */
-function buildSample(ctx, T, midi){
+function buildSample(ctx, T, midi, forceLoop){
   var sr = ctx.sampleRate;
   var f0 = 440 * Math.pow(2, (midi - 69) / 12) * Math.pow(2, (T.oct || 0) / 12);
   var secs = 1.25;
@@ -3352,9 +3352,12 @@ function buildSample(ctx, T, midi){
   var nh = wr.length;
   if (!nh){ d[0] = 0; return buf }
 
-  /* 弦乐/电钢这类长音音色：在平段做整周期循环，长音不会半路没声 */
+  /* 弦乐/电钢这类长音音色：在平段做整周期循环，长音不会半路没声。
+     forceLoop（v0.31.1）：钢琴等短衰减音色只有被踏板踩住时才会取一份「带循环点」的变体（缓存键加 |L），
+     循环段里冻结谐波衰减 → 稳态周期波，延音靠增益包络慢慢衰减，像真钢琴那样自然耗散，
+     不会放到 1.25 s 采样末尾就突然没声。 */
   var flatA = 0, flatB = 0;
-  if ((T.sustain || 0) >= 0.6){
+  if ((T.sustain || 0) >= 0.6 || forceLoop){
     var period = 1 / f0;
     var loops = Math.max(1, Math.round(0.45 / period));
     flatA = Math.floor(sr * 0.42);
@@ -3400,12 +3403,12 @@ function buildSample(ctx, T, midi){
   return buf;
 }
 
-function getSample(ctx, T, midi){
+function getSample(ctx, T, midi, forceLoop){
   var sig = (T.label || 'x') + '|' + ctx.sampleRate;
   if (sig !== bankSig){ bank = {}; bankSig = sig }
-  var key = sig + '|' + midi;
+  var key = sig + '|' + midi + (forceLoop ? '|L' : '');
   var b = bank[key];
-  if (!b){ b = buildSample(ctx, T, midi); bank[key] = b }
+  if (!b){ b = buildSample(ctx, T, midi, forceLoop); bank[key] = b }
   return b;
 }
 
@@ -3726,6 +3729,76 @@ function playbackTimeline(){
   return { tm: tm, bars: bars };
 }
 
+/* v0.31.1 踏板延音的几个纯函数（Node 单测可抽出去跑） */
+/* 踏板区间排序 + 合并：重叠或缝 ≤ gap 的并成一段（不然换踏板瞬间查到的是旧段） */
+function mergePedalSpans(list, gap){
+  if (gap == null) gap = 0.03;
+  list.sort(function(a, b){ return a[0] - b[0] });
+  var m = [];
+  for (var i = 0; i < list.length; i++){
+    var s0 = list[i][0], s1 = list[i][1];
+    if (m.length && s0 <= m[m.length - 1][1] + gap){
+      if (s1 > m[m.length - 1][1]) m[m.length - 1][1] = s1;
+    } else m.push([s0, s1]);
+  }
+  return m;
+}
+/* 踏板区间查找：spans 已按开始时间排序、不重叠。t 在区间内 → 该段终点；
+   t 落在「刚抬脚又踩回去」的缝里（离下一段开始 ≤ catchSec）→ 下一段终点；否则 -1。 */
+function pedalEndAt(spans, t, catchSec){
+  if (!spans || !spans.length) return -1;
+  var lo = 0, hi = spans.length - 1, r = -1;
+  while (lo <= hi){
+    var m = (lo + hi) >> 1;
+    if (spans[m][0] <= t){ r = m; lo = m + 1 } else hi = m - 1;
+  }
+  if (r >= 0 && spans[r][1] > t) return spans[r][1];
+  if (r + 1 < spans.length && spans[r + 1][0] - t <= (catchSec == null ? 0.22 : catchSec)) return spans[r + 1][1];
+  return -1;
+}
+/* 抬踏板后这个音的阻尼收尾时长：低音弦粗余振长（~0.7 s），高音短（0.12 s） */
+function pedalReleaseOf(midi){
+  return Math.min(0.75, 0.12 + Math.max(0, 84 - midi) * 0.009);
+}
+/* 单个音的增益包络计划：[[kind, value, tOffsetFromSt], ...]，kind = 'set' | 'lin' | 'exp'。
+   踏板循环延音（pedSus && looped）：踩住期间就按指数慢慢衰减到 ~0.34×peak（长段再降一档到 ~0.13×），
+   抬脚后再指数收到 0（rel 由 pedalReleaseOf 按音高给）——模拟真钢琴弦的能量耗散 + 阻尼收尾。
+   其他情况维持原样：峰值保持到 hold，再 rel 秒指数掉到 0。 */
+function voiceEnvPlan(peak, pedSus, looped, hs, pe, hold, rel){
+  var ev = [['set', 0.0001, 0], ['lin', peak, 0.006]];
+  if (pedSus && looped){
+    var spanL = Math.max(0.05, pe - hs);
+    var decT = Math.max(0.12, Math.min(hold, 0.35 + spanL * 0.85));
+    ev.push(['exp', Math.max(0.0002, peak * 0.34), decT]);
+    if (hold > decT + 0.02) ev.push(['exp', Math.max(0.0001, peak * 0.13), hold]);
+    ev.push(['exp', 0.0001, hold + rel]);
+  } else {
+    ev.push(['set', peak, hold]);
+    ev.push(['exp', 0.0001, hold + rel]);
+  }
+  return ev;
+}
+/* 单个音要不要循环延音（纯函数）：
+   durPlay = 采样按当前播放速率算的响的秒数，durBuf = 缓冲本身秒数（真实样本用了锚点变速时两者不同）；
+   need = 记谱时值或踏板延音要响得比采样还长（0.85×durPlay）；
+   有预置循环点（合成音色 |L 变体 / 弦乐长音音色）→ 用它（loopA/loopB 为缓冲秒）；
+   真实样本没预置点 → 在缓冲 45% 处按缓冲内基频（输出频率 / 播放速率）整周期取 ~0.2 s 循环；
+   注意 src.loopStart/loopEnd 是「缓冲秒」，不是播放秒 —— 变速锚点样本必须按缓冲算。
+   都没有 → 不循环（后面 hold 会被截到 0.98×durPlay）。 */
+function voiceLoopPlan(durPlay, durBuf, noteLen, hold, pedSus, hasLoop, real, f, rate, loopA, loopB){
+  var need = noteLen > durPlay * 0.85 || (pedSus && hold > durPlay * 0.85);
+  if (!need) return { need: false, loop: false, ls: 0, le: 0 };
+  if (hasLoop) return { need: true, loop: true, ls: loopA, le: loopB };
+  if (real){
+    var period = 1 / Math.max(20, f / Math.max(0.01, rate));
+    var ls = durBuf * 0.45;
+    var nPer = Math.max(1, Math.round(0.2 / period));
+    var le = ls + nPer * period;
+    if (ls > 0.02 && le < durBuf - 0.03) return { need: true, loop: true, ls: ls, le: le };
+  }
+  return { need: true, loop: false, ls: 0, le: 0 };
+}
+
 function playNoteSequence(opt){
   opt = opt || {};
   if (!state.notes || !state.notes.length){
@@ -3896,16 +3969,12 @@ function playNoteSequence(opt){
       if (se - ss < 0.02) se = ss + 0.02;
       pedSpans.push([ss, se]);
     });
-    pedSpans.sort(function(a, b){ return a[0] - b[0] });
+    pedSpans = mergePedalSpans(pedSpans, 0.03);
   })();
-  function pedalEnd(t){
-    var lo = 0, hi = pedSpans.length - 1, r = -1;
-    while (lo <= hi){
-      var m = (lo + hi) >> 1;
-      if (pedSpans[m][0] <= t){ r = m; lo = m + 1 } else hi = m - 1;
-    }
-    return r >= 0 ? pedSpans[r][1] : -1;
-  }
+  /* t 时刻起音的音算不算「在踏板里」：踩着 → 返回本次踩下的抬起时刻；
+     刚抬脚又立刻踩回去（同步 / 连切踏板，真钢琴最常见的换踏板手法）→ 起音落在缝里也算踩住（容差 0.22 s） */
+  var PEDAL_CATCH = 0.22;
+  function pedalEnd(t){ return pedalEndAt(pedSpans, t, PEDAL_CATCH) }
 
   function click(t, accented){
     var src = ctx.createBufferSource();
@@ -3924,53 +3993,63 @@ function playNoteSequence(opt){
   function voice(e){
     var pick = pickSample(ctx, T, tb, e.midi);
     var buf = pick.buf, rate = pick.rate || 1;
-    var src = ctx.createBufferSource();
-    src.buffer = buf;
-    if (rate !== 1) src.playbackRate.value = rate;
-    var g = ctx.createGain();
     var st = t0 + e.t;
     var noteLen = Math.max(0.06, e.dur);
     var f = 440 * Math.pow(2, (e.midi - 69) / 12);
     var peak = (pick.real ? 0.34 : 0.30) * polyScale * velGain(e.vel) * Math.pow(200 / Math.max(80, f), 0.20);
     peak = Math.min(0.58, Math.max(0.05, peak));
 
-    var dur = (buf.duration || 1.2) / rate;
-    var looped = false;
-    /* 长音音色（弦乐/电钢）走整周期循环，长音不会半路没声 */
-    if ((T.sustain || 0) >= 0.55 && noteLen > dur * 0.85){
-      if (buf._loopB > buf._loopA){
-        src.loop = true;
-        src.loopStart = buf._loopA / ctx.sampleRate;
-        src.loopEnd = buf._loopB / ctx.sampleRate;
-        looped = true;
-      } else if (pick.real){
-        var period = 1 / Math.max(20, f * rate);
-        var ls = dur * 0.45;
-        var nPer = Math.max(1, Math.round(0.2 / period));
-        var le = ls + nPer * period;
-        if (ls > 0.02 && le < dur - 0.03){
-          src.loop = true; src.loopStart = ls; src.loopEnd = le; looped = true;
-        }
-      }
-    }
-
-    /* 有阻尼的收尾：按记谱时值保持，再指数衰减。
-       硬切会把 90 ms 的十六分掐成一串"嗒嗒"点击——那就是"卡卡的"来源。 */
-    var hs = st - t0;                     /* 这个音落在时间轴第几秒 */
-    var pe = pedSpans.length ? pedalEnd(hs + 0.03) : -1;
-    var pedSus = pe > hs + 0.05;          /* 踩在踏板里：让它一直响到抬脚 */
+    /* 这个音落在时间轴第几秒、在不在踏板里（踩着 → 一直响到抬脚那一刻；换踏板的缝 ≤0.22s 也算踩住） */
+    var hs = st - t0;
+    var pe = pedSpans.length ? pedalEnd(hs + 0.02) : -1;
+    var pedSus = pe > hs + 0.05;
     var hold = Math.max(0.18, noteLen * 1.05 + 0.06);
     if (pedSus) hold = Math.max(hold, pe - hs + 0.04);
+    if (hold > 18) hold = 18;              /* 给阻尼收尾留余地，最晚 ~19 s 一定收干净 */
+
+    var dur = (buf.duration || 1.2) / rate;
+    /* v0.31.1：采样只有 1.25–2 s，要响得比它久（踏板延音 / 长音）就得循环：
+       合成音色按需取一份「带循环点」的变体（稳态段整周期循环，缓存键 |L）；
+       真实样本没有预置循环点，下面用基频周期在 45% 处现算循环段。 */
+    var needLong = noteLen > dur * 0.85 || (pedSus && hold > dur * 0.85);
+    if (needLong && !pick.real && (T.sustain || 0) < 0.55){
+      var lb = getSample(ctx, T, e.midi, true);
+      if (lb && lb._loopB > lb._loopA){ buf = lb; dur = buf.duration }
+    }
+    var g = ctx.createGain();
+    var src = ctx.createBufferSource();
+    src.buffer = buf;
+    if (rate !== 1) src.playbackRate.value = rate;
+
+    /* 长音音色（弦乐/电钢）与踏板延音走整周期循环，长音不会半路没声 */
+    var lp = voiceLoopPlan(dur, buf.duration || dur, noteLen, hold, pedSus,
+      buf._loopB > buf._loopA, pick.real, f, rate,
+      (buf._loopA || 0) / ctx.sampleRate, (buf._loopB || 0) / ctx.sampleRate);
+    var looped = !!lp.loop;
+    if (looped){ src.loop = true; src.loopStart = lp.ls; src.loopEnd = lp.le }
+
+    /* 有阻尼的收尾：按记谱时值保持，再指数衰减。
+       硬切会把 90 ms 的十六分掐成一串"嗒嗒"点击——那就是"卡卡的"来源。
+       v0.31.1 修三处踏板不自然：
+       ① 循环延音的踏板音，踩住期间增益就按指数慢慢衰减（模拟真钢琴弦能量耗散：抬脚前已衰减到 ~1/3），
+          不再顶在峰值直到抬脚那刻才 0.32 s 掉到 0（以前听着像被拔电源）；
+       ② 抬脚后的阻尼收尾按音高给：低音 0.4–0.75 s、高音 0.12 s（pedalReleaseOf），不再一刀切 0.32 s；
+       ③ 踏板比采样长时不再截断在 0.98×采样长再硬接释放，改循环延音（见上）。 */
     if (!looped) hold = Math.min(hold, dur * 0.98);
-    var rel = pedSus ? 0.32 : ((dur - hold > 0.12) ? 0.28 : 0.12);
-    g.gain.setValueAtTime(0.0001, st);
-    g.gain.linearRampToValueAtTime(peak, st + 0.006);
-    g.gain.setValueAtTime(peak, st + hold);
-    g.gain.exponentialRampToValueAtTime(0.0001, st + hold + rel);
+    var rel;
+    if (pedSus) rel = pedalReleaseOf(e.midi);
+    else rel = ((dur - hold) > 0.12) ? 0.28 : 0.12;
+
+    voiceEnvPlan(peak, pedSus, looped, hs, pe, hold, rel).forEach(function(ev){
+      var tt = st + ev[2];
+      if (ev[0] === 'set') g.gain.setValueAtTime(ev[1], tt);
+      else if (ev[0] === 'lin') g.gain.linearRampToValueAtTime(ev[1], tt);
+      else g.gain.exponentialRampToValueAtTime(ev[1], tt);
+    });
 
     src.connect(g); g.connect(e.hand === 2 ? gL : (e.hand === 1 ? gR : (e.midi >= HAND_SPLIT ? gR : gL)));
     src.start(st);
-    src.stop(Math.min(st + 9.0, st + hold + rel + 0.06));
+    src.stop(Math.min(st + 20, st + hold + rel + 0.06));
   }
 
   /* v0.30.0：试听键盘的亮键排程 —— 和发声用同一份 evs（已按起播点 / AB 段 / 分谱裁过），
