@@ -1,9 +1,17 @@
-# 拾谱 PICKSCORE · 上下文检查点（v0.33.2 当前）
+# 拾谱 PICKSCORE · 上下文检查点（v0.33.3 当前）
 
 > 用途：上下文被压缩 / 换会话时，先读这一份就能接着干。
 > 更新时间：2026-12-21（v0.32.0 瀑布流 2.0：预渲染贴图渲染器 + 跟播提前排页，纯前端；文档 / PDF / 推送已同步）
 
-## 最新 · 2026-12-21 · v0.33.2 瀑布流白键点亮垫到黑键层下面（相邻黑键不再被亮色盖住）
+## 最新 · 2026-12-21 · v0.33.3 跟播自动翻页滚动不再和用户抢滚动条
+
+- **用户反馈**：「现在我要看瀑布流的话，要翻到底下，然后他会直接往上滑强行看乐曲」。
+- **根因**：`followPaint` 翻页时只要页不在视口就 `scrollIntoView({block:'center'})`，不管用户是否自己滚到下面看瀑布流 / 试听键盘；`proHighlight` 高亮滚屏同理。
+- **修法**：`follow` 加 `auto:true, progUntil:0`；`followUserScroll()` + 一次性全局监听（`window._followScrollBound`）：`wheel / touchmove / 翻页键` 无条件 `auto=false`，`scroll` 在 `Date.now() > follow.progUntil` 时置 false；`followPaint` 在 `!auto` 时每帧检查跟播页 `r.top∈[32, 0.45×vh] && r.bottom>160` → 恢复 `auto=true`；翻页自动滚仅在 `auto` 且页不在视野时执行，先写 `progUntil=now+950`；`proHighlight` 滚屏加同一闸门。
+- **验证**：新增 `_v33_scroll_test.js` 7/7（底部 + 滚轮 → auto=false；从页 0 末尾开播翻到页 1 后 scrollY 仍 2536=底部；滚回页 1 顶部 auto 恢复；切回页 0 自动滚进视野且 auto 仍 true；滚轮立即暂停）；`_test_wf.js` 28/28、`_v31_wf_test.js` 29/29、`_v32_wf2_test.js` 20/20。
+- **版本 / 文档**：`_bump.py 0.33.3`（main.py ×27、index.html ×6）；前端 7,176 行（app.js 6,128 / index.html 375 / style.css 673）；`_doc_v333.py` 同步 5 份文档 + PDF；`_push_v333.py` 推送（含 `_v33_scroll_test.js`）。
+
+## 上一版 · 2026-12-21 · v0.33.2 瀑布流白键点亮垫到黑键层下面（相邻黑键不再被亮色盖住）
 
 - **用户反馈**（附截图）：白键音符落到琴键上后，亮绿色竖条夹在黑键中间像黑键亮了；要求白键就像试听键盘那样亮整块白键、落下的白键块在琴键顶上消失。
 - **根因**：v0.33.1 点亮键统一画在琴条之上，白键点亮贴图宽 ww−1 盖掉了相邻黑键各 0.31·ww 的探入部分（DOM 是 .wk z-index:1 / .bk z-index:2，黑键永远盖在白键上）。
