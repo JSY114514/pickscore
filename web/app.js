@@ -6022,7 +6022,7 @@ function _shareOrigin(){
   return 'http://127.0.0.1:8000';
 }
 
-function openShareModal(sid, token, title){
+function openShareModal(sid, token, title, pubUrl, pubErr){
   _shareSid = sid || '';
   state.shareToken = (sid && sid === state.scoreId) ? token : state.shareToken;
   var mask = document.getElementById('shareMask');
@@ -6030,14 +6030,26 @@ function openShareModal(sid, token, title){
   var nameEl = document.getElementById('shareName');
   if (nameEl) nameEl.textContent = title || '未命名';
   var urlEl = document.getElementById('shareUrl');
-  var url = _shareOrigin() + '/s/' + token;
+  /* v0.37.0：后端发布了公网页面（GitHub Pages）就优先显示公网链接 —— 手机 / 电脑都能直接打开；
+     没配令牌 / 发布失败时退回本机链接，提示里说明并引导用离线分享页。 */
+  var isPub = /^https?:\/\//.test(pubUrl || '');
+  var url = isPub ? pubUrl : (_shareOrigin() + '/s/' + token);
   if (urlEl) urlEl.value = url;
+  var tipEl = document.getElementById('shareTip');
+  if (tipEl){
+    tipEl.textContent = isPub
+      ? '公开链接：发给谁都能打开 —— 手机、电脑、微信里点开就能看简谱 / 五线谱、点播放试听，不能改谱。'
+      : ('当前只是本机链接（只有这台电脑能开）。' + (pubErr ? ('公网发布没成功：' + pubErr + '。') : '') +
+         '发给别人请用下面的「下载离线分享页」，或配置 server/.gh_token 后重新点分享生成公网链接。');
+  }
   var dl = document.getElementById('shareDl');
   if (dl) dl.href = API_BASE + '/s/' + encodeURIComponent(token) + '?dl=1';
   var op = document.getElementById('shareOpen');
   if (op) op.onclick = function(){ window.open(url, '_blank', 'noopener'); };
   var st = document.getElementById('shareState');
-  if (st) st.textContent = '已开启只读分享 · 同一首谱再点分享还是这个链接';
+  if (st) st.textContent = isPub
+    ? '已开启只读分享 · 公网可看（首次开启约 10–30 秒生效）· 同一首谱再点分享还是这个链接'
+    : '已开启只读分享 · 仅本机可打开 · 同一首谱再点分享还是这个链接';
   var un = document.getElementById('shareUnshare');
   if (un) un.hidden = false;
   var cp = document.getElementById('shareCopy');
@@ -6096,7 +6108,7 @@ function requestShare(sid, title, quiet){
         if (_histCache[i].id === sid) _histCache[i].shared = true;
       }
       try { drawHist() } catch (e) {}
-      openShareModal(sid, j.token, title || state.title || '未命名');
+      openShareModal(sid, j.token, title || state.title || '未命名', j.publicUrl || j.url || '', j.publishError || '');
     })
     .catch(function(e){
       var msg = '生成分享链接失败：' + (e.message || e);
