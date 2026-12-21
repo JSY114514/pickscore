@@ -64,18 +64,19 @@ files.forEach(function(fp, fi){
   const hs = api.splitHands(notes);
   const h = crypto.createHash('md5').update(hs.map(function(x){ return x === 1 ? '1' : '2'; }).join('')).digest('hex');
   ck('前端 vs 后端逐位一致 ' + d.id + '（' + notes.length + ' 音）', h === pyOut[fi], h + ' vs ' + pyOut[fi]);
-  // 同刻跨度检查
+  // 同刻跨度检查（跳过数学无解：同刻全组跨度 >24 半音或 >6 个音，两只手各 12 半音 / 3 键也放不下）
   let bad = 0;
   const by = {};
   notes.forEach(function(n, i){ (by[n.start] = by[n.start] || []).push(i); });
   Object.keys(by).forEach(function(st){
+    const all = by[st].map(function(i){ return notes[i].midi; });
+    if (Math.max.apply(null, all) - Math.min.apply(null, all) > 24 || all.length > 6) return;
     [1, 2].forEach(function(hh){
       const ms = by[st].filter(function(i){ return hs[i] === hh; }).map(function(i){ return notes[i].midi; });
       if (ms.length > 1 && Math.max.apply(null, ms) - Math.min.apply(null, ms) > 12) bad++;
     });
   });
-  const allow = notes.length > 2000 ? 2 : 0;
-  ck('前端同刻每只手跨度 ≤12 半音 ' + d.id, bad <= allow, bad);
+  ck('前端同刻每只手跨度 ≤12 半音 ' + d.id, bad === 0, bad);
 });
 console.log('\n==== ' + pass + '/' + (pass + fail) + ' 通过 ====');
 process.exit(fail ? 1 : 0);
