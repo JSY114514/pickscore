@@ -314,7 +314,7 @@ var BLACK_SPELL = {
 function clamp(v,a,b){ return Math.max(a, Math.min(b, v)) }
 function log2(x){ return Math.log(x)/Math.LN10*Math.LOG10E ? Math.log(x)/Math.LN2 : Math.log(x)/Math.LN2 }
 
-/* ---------- 1. 载入 abcjs（主 CDN 失败自动切备用） ---------- */
+/* ---------- 1. 载入 abcjs（v0.38.0：先试本地 vendor，再切 CDN 兜底） ---------- */
 function loadAbcjs(){
   return new Promise(function(resolve, reject){
     if (window.ABCJS) return resolve();
@@ -323,10 +323,14 @@ function loadAbcjs(){
       s.src = src; s.async = true; s.onload = ok; s.onerror = fail;
       document.head.appendChild(s);
     }
-    inject('https://fastly.jsdelivr.net/npm/abcjs@6.4.4/dist/abcjs-basic-min.js',
+    inject('./vendor/abcjs-basic-min.js',
       resolve,
       function(){
-        inject('https://cdnjs.cloudflare.com/ajax/libs/abcjs/6.4.4/abcjs-basic-min.js', resolve, reject);
+        inject('https://fastly.jsdelivr.net/npm/abcjs@6.4.4/dist/abcjs-basic-min.js',
+          resolve,
+          function(){
+            inject('https://cdnjs.cloudflare.com/ajax/libs/abcjs/6.4.4/abcjs-basic-min.js', resolve, reject);
+          });
       });
   });
 }
@@ -1884,6 +1888,32 @@ function scoreClick(host, abcelem, ev){
   showNoteEditor(ev ? ev.clientX : 0, ev ? ev.clientY : 0);
 }
 
+/* v0.38.0：abcjs 生成的 <svg width="520" height="310" style="transform:scale(1.02)"> 没有 viewBox，
+   以前只靠 CSS max-width:100% 把「框」压小、里面的音符不跟着缩 —— 手机上五线谱右边整段被裁掉。
+   这里把 scale 折进宽高并补上 viewBox，之后 max-width:100% 才是真的等比缩放（桌面上宽屏无影响）。 */
+function fitAbcSvg(el){
+  var svg = el && el.querySelector('svg');
+  if (!svg || svg.getAttribute('viewBox')) return;
+  var w = parseFloat(svg.getAttribute('width')) || 0;
+  var h = parseFloat(svg.getAttribute('height')) || 0;
+  if (!(w > 0) || !(h > 0)) return;
+  var m = /scale\(\s*([\d.]+)/.exec(svg.getAttribute('style') || '');
+  var sc = m ? parseFloat(m[1]) : 1;
+  if (!(sc > 0)) sc = 1;
+  svg.style.transform = '';
+  svg.style.webkitTransform = '';
+  svg.style.transformOrigin = '';
+  var W = +(w * sc).toFixed(2), H = +(h * sc).toFixed(2);
+  svg.setAttribute('width', W);
+  svg.setAttribute('height', H);
+  svg.setAttribute('viewBox', '0 0 ' + W + ' ' + H);
+  svg.setAttribute('preserveAspectRatio', 'xMidYMin meet');
+  /* abcjs 会按「缩放前的像素高」给外框写死 inline height（如 310px），viewBox 缩完只剩 196px，
+     不放开就会每页底下空一大截 */
+  el.style.height = 'auto';
+  el.style.overflow = 'visible';
+}
+
 function paintPage(el){
   if (!el || el._done) return;
   el._done = true;
@@ -1900,6 +1930,7 @@ function paintPage(el){
         scoreClick(el, abcelem, mouseEvent);
       }
     });
+    fitAbcSvg(el);
     el._vis = (vis && vis[0]) || null;
     indexPageBars(el, el._vis);          /* 记下每小节的位置，播放时要用 */
   } catch(e){
