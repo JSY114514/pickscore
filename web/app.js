@@ -1585,11 +1585,16 @@ function proHighlight(t){
     if (el){ el.classList.add('ps-hl'); if (!first) first = el }
   });
   proState.hl = ids;
-  // 高亮跑出可视区就滚一下
+  // 高亮跑出可视区就滚一下（v0.33.3：用户自己滚走看瀑布流 / 试听键盘时不抢滚动条；
+  // 高亮回到窗口上半部再恢复自动跟滚）
   if (first && first.scrollIntoView && Date.now() - proState.scrollAt > 420){
     var rc = first.getBoundingClientRect(), wr = box.getBoundingClientRect();
-    if (rc.top < wr.top + 40 || rc.bottom > wr.bottom - 40){
+    if (!follow.auto){
+      var vh1 = window.innerHeight || 800;
+      if (rc.top >= 32 && rc.top <= vh1 * 0.45 && rc.bottom > 0) follow.auto = true;
+    } else if (rc.top < wr.top + 40 || rc.bottom > wr.bottom - 40){
       proState.scrollAt = Date.now();
+      follow.progUntil = Date.now() + 950;
       first.scrollIntoView({ block: 'center', behavior: 'smooth' });
     }
   }
@@ -1792,7 +1797,7 @@ function renderScore(abc){
    思路和虫虫钢琴一样：播放头沿小节走，当前小节整块高亮，翻页时自动滚到那一页。
    高亮不画在谱面外面，而是往同一个 SVG 里插一个 <g>，坐标直接用谱面的用户单位，
    所以缩放、翻页、改谱重排都不需要重算屏幕坐标。 */
-var follow = { on:false, raf:0, bar:-1, page:-1, ov:null, seq:[], starts:[], bars:0, dur:0 };
+var follow = { on:false, raf:0, bar:-1, page:-1, ov:null, seq:[], starts:[], bars:0, dur:0, auto:true, progUntil:0 };
 
 /* 每页渲染完记下小节几何：小节线 x + 系统上下沿。
    数据取自 abcjs 的排版结果（visualObj），不依赖它的 class 命名。 */
@@ -1949,6 +1954,13 @@ function followPaint(bar, frac){
   var b = el._bars[Math.min(el._bars.length - 1, where.local)];
   if (!b) return;
   var band = pageBand(el) || { y: 0, h: 40 };
+  var vh = window.innerHeight || 800;
+  /* v0.33.3：用户自己滚走过（去底下看瀑布流 / 试听键盘）就暂停自动翻页滚动；
+     等这页被用户滚回窗口上半部（页顶在 32px~45% 视口之间）再恢复自动跟滚 */
+  if (!follow.auto){
+    var r0 = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+    if (r0 && r0.top >= 32 && r0.top <= vh * 0.45 && r0.bottom > 160) follow.auto = true;
+  }
 
   if (follow.page !== where.page){
     if (follow.page >= 0 && host.children[follow.page] && host.children[follow.page] !== el){
@@ -1956,7 +1968,8 @@ function followPaint(bar, frac){
     }
     follow.page = where.page;
     var r = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
-    if (r && (r.top < 60 || r.bottom > (window.innerHeight || 800) - 40)){
+    if (follow.auto && r && (r.top < 60 || r.bottom > vh - 40)){
+      follow.progUntil = Date.now() + 950;            /* 这 0.95 s 内的 scroll 事件是程序滚出来的，不算用户滚动 */
       try { el.scrollIntoView({ block: 'center', behavior: 'smooth' }) } catch(e){ try { el.scrollIntoView() } catch(e2){} }
     }
   }
@@ -2009,6 +2022,25 @@ function followStop(){
   proClear();
   setPlayPos(0, 0);
 }
+
+/* v0.33.3：跟播自动翻页滚动不再和用户抢滚动条——用户一旦自己滚（滚轮 / 触摸 / 翻页键 / 拖滚动条），
+   就暂停自动滚动（follow.auto=false）；用户把当前跟播页滚回视野上半部后，followPaint 自动恢复。
+   这样在底下看瀑布流 / 试听键盘时，曲子翻页不会再把人强行拽回谱面。
+   程序调用 scrollIntoView 后的 0.95 s 内（follow.progUntil）的 scroll 事件不算用户滚动。 */
+function followUserScroll(){ follow.auto = false; }
+(function(){
+  if (typeof window === 'undefined' || window._followScrollBound) return;
+  window._followScrollBound = true;
+  window.addEventListener('wheel', followUserScroll, { passive: true });
+  window.addEventListener('touchmove', followUserScroll, { passive: true });
+  window.addEventListener('keydown', function(e){
+    var k = e.keyCode || e.which || 0;
+    if (k === 32 || (k >= 33 && k <= 40)) followUserScroll();
+  });
+  window.addEventListener('scroll', function(){
+    if (Date.now() > follow.progUntil) followUserScroll();
+  }, { passive: true });
+})();
 
 /* 启动跟播。t0 是音频时间基准，base 是本次从第几秒起播（点谱跳转用） */
 function followStart(ctx, t0, base){
