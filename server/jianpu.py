@@ -107,7 +107,7 @@ def _dur_symbol(beats: float):
 
 
 class _Item:
-    __slots__ = ("digits", "accs", "octs", "midi", "under", "dot", "dashes",
+    __slots__ = ("digits", "accs", "octs", "midi", "fings", "under", "dot", "dashes",
                  "x", "w", "start", "end", "beat", "rest", "tie_from", "tie_to",
                  "vel", "trip", "tupl", "tb", "orn", "gr", "gr_step")
 
@@ -116,6 +116,7 @@ class _Item:
         self.accs = []
         self.octs = []
         self.midi = []
+        self.fings = []                # v0.35.0：每层音的指法 1..5（0 = 不标）
         self.under = 0
         self.dot = 0
         self.dashes = 0
@@ -195,11 +196,46 @@ def _dots_dn_h(it, i):
     return base + DOT_STEP * (k - 1) + DOT_R
 
 
+def _finger_at(it, i):
+    """第 i 层音的指法编号（1..5）；没标 / 无效 = 0。"""
+    f = getattr(it, "fings", None) or []
+    if i < 0 or i >= len(f):
+        return 0
+    try:
+        v = int(f[i] or 0)
+    except Exception:
+        v = 0
+    return v if 1 <= v <= 5 else 0
+
+
+FINGER_FS = 9.5       # 指法小数字字号（主数字 20）
+FINGER_TOP = 8.0      # 指法小数字从基线到字顶的高度（约字号 ×0.85）
+
+
+def _finger_ext(it, i):
+    """第 i 层数字基线 → 该层指法小数字字顶的高度；没标 = 0。"""
+    if not _finger_at(it, i):
+        return 0.0
+    k = _oct_up(it, i)
+    base = _dots_up_h(k) if k > 0 else 17.0
+    return base + 2.5 + FINGER_TOP
+
+
+def _finger_gap(it):
+    """该 item 顶层有没有指法小字；有就返回它额外占的高度（给倚音 / 装饰音 / 连音号 / 延音弧让位）。"""
+    if not _finger_at(it, _top_layer(it)):
+        return 0.0
+    k = _oct_up(it, _top_layer(it))
+    base = _dots_up_h(k) if k > 0 else 17.0
+    return base + 2.5 + FINGER_TOP - max(DIGIT_UP, _dots_up_h(k))
+
+
 def _row_gap(it, i):
     """第 i 层（低）与 i+1 层（高）之间的行距。
     下层的上加点 + 上层的下加点都要放进这段空隙，否则旧版 22px 的固定行距
-    会让上层数字的下加点直接压进下层数字里（v0.25.0 最明显的遮挡）。"""
-    low_top = max(DIGIT_UP, _dots_up_h(_oct_up(it, i))) + 3.0
+    会让上层数字的下加点直接压进下层数字里（v0.25.0 最明显的遮挡）。
+    v0.35.0：下层标了指法小数字也要算进来，不然会顶到上层数字。"""
+    low_top = max(DIGIT_UP, _dots_up_h(_oct_up(it, i)), _finger_ext(it, i)) + 3.0
     up_bot = max(2.0, _dots_dn_h(it, i + 1)) + 3.0
     return max(CHORD_GAP, low_top + up_bot)
 
@@ -257,8 +293,10 @@ def _layout(notes, units_per_bar, tonic, rest=True, sub=4):
             bar = int(st // units_per_bar)
             seg_end = min(en, (bar + 1) * units_per_bar)
             key = (bar, st)
+            # v0.35.0：指法只标在起音那一段，跨小节延音的后半段不重复标（0 = 不标）
+            fng = int(n.get("_finger") or 0) if first else 0
             slots.setdefault(key, []).append((n["midi"], seg_end, n.get("vel", 80),
-                                              n.get("trip", 0), n.get("orn")))
+                                              n.get("trip", 0), n.get("orn"), fng))
             if not first:
                 head.setdefault(key, set()).add(n["midi"])
             if seg_end < n["start"] + n["dur"]:
@@ -279,8 +317,8 @@ def _layout(notes, units_per_bar, tonic, rest=True, sub=4):
             it = _Item()
             it.start = st
             it.beat = int(st // sub)
-            it.end = max(e for _m, e, _v, _t, _o in grp)
-            it.orn = next((o for _m, _e, _v, _t, o in grp if o), None)
+            it.end = max(e for _m, e, _v, _t, _o, _f in grp)
+            it.orn = next((o for _m, _e, _v, _t, o, _f in grp if o), None)
             _g = gr_map.get(st)
             if _g:
                 # 倚音在主音左上角，画成小号数字 + 一条小斜线（简谱惯例）
@@ -293,13 +331,14 @@ def _layout(notes, units_per_bar, tonic, rest=True, sub=4):
             # digits[0] 落在最高音上，于是整个和弦竖着画反了 ——
             # 实测 C4 E4 G4 渲染成 1 在上、5 在下（低音跑到高音头顶），
             # 和弦一多就看着一团乱，八度点也跟着错位。
-            for m, _e, _v, _t, _o in sorted(grp, key=lambda z: z[0]):
+            for m, _e, _v, _t, _o, _f in sorted(grp, key=lambda z: z[0]):
                 d, acc, octv = _deg(m, tonic)
                 it.digits.append(d)
                 it.accs.append(acc)
                 it.octs.append(octv)
                 it.midi.append(m)
-            it.trip = next((t for _m, _e, _v, t, _o in grp if t), 0)
+                it.fings.append(_f)
+            it.trip = next((t for _m, _e, _v, t, _o, _f in grp if t), 0)
             it.tupl = tupl_map.get(st, 0)
             it.tb = it.tupl[1] if it.tupl else 0
             it.tupl = it.tupl[0] if it.tupl else 0
@@ -314,7 +353,7 @@ def _layout(notes, units_per_bar, tonic, rest=True, sub=4):
             it.w = _item_w(it)
             it.tie_from = head.get((bar, st), set())
             it.tie_to = tail.get((bar, st), set())
-            it.vel = int(sum(v for _m, _e, v, _t, _o in grp) / max(1, len(grp)))
+            it.vel = int(sum(v for _m, _e, v, _t, _o, _f in grp) / max(1, len(grp)))
             items.append(it)
             cursor = max(cursor, it.end)
         if rest and bar_start + units_per_bar - cursor >= 1:
@@ -538,6 +577,18 @@ def _up_extent(it):
         up = max(up, off + 30)
     if getattr(it, "trip", 0):
         up = max(up, off + 27)
+    # v0.35.0：顶层指法小数字在数字 / 八度点之上；倚音 / 装饰音 / 连音号还要再让它 10px
+    fe = _finger_ext(it, n)
+    if fe > 0:
+        up = max(up, off + fe)
+    fg = _finger_gap(it)
+    if fg > 0:
+        if getattr(it, "gr", None):
+            up = max(up, off + 26 + fg)
+        if getattr(it, "orn", None):
+            up = max(up, off + 30 + fg)
+        if getattr(it, "trip", 0):
+            up = max(up, off + 27 + fg)
     return up
 
 
@@ -558,9 +609,13 @@ def _tie_y(it, yy, layer):
     否则弧会压在点上。layer = 0 是最下面那个音。"""
     cy = _layer_y(it, yy, layer)
     o = _oct_up(it, layer)
+    top = 17.0
     if o > 0:
-        return cy - _dots_up_h(o) - 2.0
-    return cy - 17
+        top = max(top, _dots_up_h(o))
+    fe = _finger_ext(it, layer)
+    if fe > 0:
+        top = max(top, fe)          # 有指法小数字时弧从它上面过，不压字
+    return cy - top - 2.0
 
 
 def _tie_path(x1, y1, x2, y2):
@@ -591,8 +646,9 @@ def _dyn_extent(items, x0, x1):
     return (max(ups) if ups else DIGIT_UP), (max(dns) if dns else 5.0)
 
 
-def _draw_item(it, y, ink, draw_under=True):
+def _draw_item(it, y, ink, draw_under=True, accent=None):
     x = _digit_x(it)
+    fa = accent or ink
     p = []
     for i, d in enumerate(it.digits):
         cy = _layer_y(it, y, i)
@@ -601,6 +657,12 @@ def _draw_item(it, y, ink, draw_under=True):
                      f'text-anchor="end">{it.accs[i]}</text>')
         p.append(f'<text x="{x+DIGIT_W/2:.1f}" y="{cy:.1f}" font-size="20" font-weight="600" fill="{ink}" '
                  f'text-anchor="middle">{d}</text>')
+        fv = _finger_at(it, i)
+        if fv:
+            # v0.35.0：指法小数字——居中标在该层数字（及其八度点）正上方，accent 色，和主数字一眼分得开
+            fy = cy - (_dots_up_h(it.octs[i]) if it.octs[i] > 0 else 17.0) - 2.5
+            p.append(f'<text x="{x+DIGIT_W/2:.1f}" y="{fy:.1f}" font-size="{FINGER_FS:g}" font-weight="700" '
+                     f'fill="{fa}" fill-opacity=".92" text-anchor="middle">{fv}</text>')
         octv = it.octs[i]
         if octv > 0:
             for k in range(min(octv, 3)):
@@ -624,11 +686,12 @@ def _draw_item(it, y, ink, draw_under=True):
         # 倚音：主音左上方一串小数字。以前简谱完全不画倚音，
         # 五线谱上有、简谱上没有，同一个音在两边对不上。
         top_g = _layer_y(it, y, _top_layer(it))
+        fg0 = _finger_gap(it)               # v0.35.0：顶层标了指法就把倚音再往上让
         cx0 = x + DIGIT_W / 2
         step_g = getattr(it, "gr_step", 11.0) or 11.0
         for gi, (gd, goct) in enumerate(grs):
             gx = cx0 - min(13.0, 5.0 + step_g * 0.7) - (len(grs) - 1 - gi) * step_g
-            gy = top_g - 13
+            gy = top_g - 13 - fg0
             p.append(f'<text x="{gx:.1f}" y="{gy:.1f}" font-size="11" fill="{ink}" '
                      f'text-anchor="middle">{gd}</text>')
             if goct > 0:
@@ -644,7 +707,7 @@ def _draw_item(it, y, ink, draw_under=True):
         mark = {"trill": "tr", "umordent": "∿", "mordent": "∼", "turn": "∽"}.get(orn)
         if mark:
             top = _layer_y(it, y, _top_layer(it))
-            p.append(f'<text x="{x+DIGIT_W/2:.1f}" y="{top-24:.1f}" font-size="9.5" fill="{ink}" '
+            p.append(f'<text x="{x+DIGIT_W/2:.1f}" y="{top-24-_finger_gap(it):.1f}" font-size="9.5" fill="{ink}" '
                      f'text-anchor="middle" font-style="italic">{mark}</text>')
     if it.dot:
         p.append(f'<circle cx="{x+DIGIT_W+3.5:.1f}" cy="{y-6:.1f}" r="2.0" fill="{ink}"/>')
@@ -658,13 +721,15 @@ def _draw_item(it, y, ink, draw_under=True):
 def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
                   title="", two_staff=True, split=58, theme=None, page_height=0, sub=4,
                   chords=None, tempo_marks=None, hand="both", bars_per_line=0,
-                  hand_span=0):
+                  hand_span=0, finger=False):
     """notes: [{'start':16分单位,'dur':16分单位,'midi':int,'vel':int}] → SVG 字符串。
     page_height > 0 时按该高度分页，返回 SVG 字符串列表（每页一张，A4 打印用）。
 
     hand（v0.21.0）：both = 双手合谱 / right = 右手分谱 / left = 左手分谱。
     right / left 出的是单行谱，只排那一只手的音（不是把全部音挤成一行）。
     旧的 two_staff=False 仍等价于 right，v0.20.11 的调用方不用改。
+    finger（v0.35.0）：True = 每个音在数字上方标指法 1–5（hands.assign_fingers，
+    右手 1 拇指→5 小指，左手反过来；遵循手型跨度与 1·3·5 指法习惯）。
     """
     theme = theme or {}
     ink = theme.get("ink", "#1A1D23")
@@ -726,6 +791,11 @@ def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
         else:
             fixed.append(n)
     notes = fixed
+    # v0.35.0：自动指法标注。按当前左右手归属 + 手型跨度算 1..5 指；
+    # 拷一份带 _finger 的副本再分左右手，绝不改调用方的 notes。关着（默认）时布局与旧版逐像素一致。
+    if finger:
+        _fins = HM.assign_fingers(notes, hand_span=hand_span)
+        notes = [dict(n, _finger=int(_fins[i] or 0)) for i, n in enumerate(notes)]
     _hs = HM.split_hands(notes, hand_span=hand_span)
     right = [n for n, h in zip(notes, _hs) if h == 1]
     left = [n for n, h in zip(notes, _hs) if h == 2]
@@ -1038,7 +1108,7 @@ def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
 
                     # 数字本体（减时线统一由 _beam_runs 连成整段后再画）
                     for it in items:
-                        buf.extend(_draw_item(it, yy, ink, draw_under=False))
+                        buf.extend(_draw_item(it, yy, ink, draw_under=False, accent=accent))
                     for lv, bx1, bx2 in _beam_runs(items):
                         yy2 = yy + 8 + lv * 4.6
                         buf.append(f'<line x1="{bx1:.1f}" y1="{yy2:.1f}" x2="{bx2:.1f}" y2="{yy2:.1f}" '
