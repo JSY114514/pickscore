@@ -33,7 +33,7 @@ var state = {
   // 左手低音区在简谱里会堆成「点墙」，所以右手分谱 / 左手分谱各出一张。
   handMode: 'both',
   barsPerLine: 0,    // v0.27.0 简谱每行固定小节数（0 = 自动按版心平衡）
-  handSpan: 14,      // v0.29.0 手型跨度：极限半音数（14 = 8 度手、极限 9 度）
+  handSpan: 12,      // v0.34.1 手型跨度：极限半音数（12 = 一个八度，1·3·5 指法）
   view: 'staff'
 };
 
@@ -110,13 +110,14 @@ function switchHandMode(mode){
   rebuildScore(mode === 'both' ? '正在排双手合谱…' : '正在排' + HAND_LABEL[mode] + '…');
 }
 
-/* v0.29.0：手型跨度可选（单位：半音）。默认 14 = 8 度手、极限 9 度；
-   12 = 7 度手、16 = 9 度手、18 = 10 度手。前后端用同一个值 split_hands/splitHands。 */
+/* v0.29.0：手型跨度可选（单位：半音）；v0.34.1 起默认 / 上限都是 12 = 一个八度
+   （1·3·5 指法，一只手最多同时按住 3 个键），可选 8 / 10 / 12。
+   前后端用同一个值 split_hands/splitHands。 */
 function normHandSpan(v){
   v = parseInt(v, 10) || 0;
-  if (v <= 0) return 14;
+  if (v <= 0) return 12;
   if (v < 8) return 8;
-  if (v > 24) return 24;
+  if (v > 12) return 12;
   return v;
 }
 try {
@@ -136,11 +137,11 @@ function setHandSpan(v, persist){
 
 function switchHandSpan(v){
   v = normHandSpan(v);
-  if (v === (state.handSpan || 14)) return;
+  if (v === (state.handSpan || 12)) return;
   if (BACKEND_OK === false){
-    setHandSpan(state.handSpan || 14, false);    // 静态模式还原下拉框
+    setHandSpan(state.handSpan || 12, false);    // 静态模式还原下拉框
     var sel = document.getElementById('handSpanSel');
-    if (sel) sel.value = String(state.handSpan || 14);
+    if (sel) sel.value = String(state.handSpan || 12);
     toastEdit('手型跨度要本地后端在跑（server\\启动.bat）');
     return;
   }
@@ -148,7 +149,7 @@ function switchHandSpan(v){
   if (!state.notes || !state.notes.length) return;
   var wasPlaying = synth.playing || synth.pending, b0 = follow.bar;
   if (wasPlaying) stopAudio();
-  rebuildScore('手型改为 ' + (v / 2) + ' 度（极限 ' + (v / 2 + 1) + ' 度），重排左右手…', false, false, function(){
+  rebuildScore('手型改为最多 ' + v + ' 半音（' + (v === 12 ? '一个八度' : (v / 2) + ' 度内') + '），重排左右手…', false, false, function(){
     if (wasPlaying) playNoteSequence({ fromBar: b0 });
   });
 }
@@ -606,23 +607,24 @@ function handOfMidi(midi, prev){
   return prev || (midi >= HAND_SPLIT ? 1 : 2);
 }
 
-/* v0.28.0：手型跨度 —— 普通人的「8 度手、极限 9 度」：一只手同时按住 / 同一时刻
-   弹下的音，最高到最低不能超过 14 个半音（9 度）；12 个半音（8 度）以内舒服。
-   基准判法（上面 handOfMidi）会把同一时刻的一整组音按各自音高乱塞，比如
-   G3+G5、A1+A2+A3、E2+A3 全进左手 —— 实际根本够不着。这里按音高枚举分界点
-   （低的一截给左手、高的一截给右手），同刻跨度 >14 重罚（必须拆），和这只手
-   还在按住的音合起来 >14 也罚（优先选腾得出来的手），再按音高缝隙 / 原归属
+/* v0.28.0：手型跨度；v0.34.1 起上限收紧为「一个八度（12 半音）」+ 1·3·5 指法（一只手
+   同时最多按住 3 个键）。一只手同时按住 / 同一时刻弹下的音，最高到最低不能超过 12 个
+   半音；10 个半音（7 度）以内舒服。基准判法（上面 handOfMidi）会把同一时刻的一整组音
+   按各自音高乱塞，比如 G3+G5、A1+A2+A3、E2+A3 全进左手 —— 实际根本够不着。这里按音高
+   枚举分界点（低的一截给左手、高的一截给右手），同刻跨度 >12 重罚（必须拆），和这只手
+   还在按住的音合起来 >12 或键数 >3 也重罚（优先选腾得出来的手），再按音高缝隙 / 原归属
    / 58 分界挑最优。普通单音与正常和弦的基准判法本来就是最优解，原样不动。
    代价全是整数，和后端 server/hands.py 的 split_hands 逐位一致。 */
 function splitHands(notes, spanMax){
-  /* v0.29.0：手型跨度可选（极限半音数，默认 14 = 8 度手、极限 9 度）；
-     音符带 fixHand=1/2 时强制按手动归属，仍参与跨度约束（和后端 hands.py 逐位一致）。 */
+  /* v0.29.0：手型跨度可选（极限半音数）；v0.34.1 起默认 12 = 一个八度（1·3·5 指法），
+     上限也收紧到 12，一只手同时最多按住 3 个键；音符带 fixHand=1/2 时强制按手动归属，
+     仍参与跨度约束（和后端 hands.py 逐位一致）。 */
   spanMax = parseInt(spanMax || 0, 10);
-  if (!(spanMax >= 8 && spanMax <= 24)){
+  if (!(spanMax >= 8 && spanMax <= 12)){
     spanMax = (typeof state !== 'undefined' && state) ? parseInt(state.handSpan, 10) : 0;
   }
-  if (!(spanMax >= 8 && spanMax <= 24)) spanMax = 14;
-  var MAX_SPAN = spanMax, COMF = Math.max(0, spanMax - 2);
+  if (!(spanMax >= 8 && spanMax <= 12)) spanMax = 12;
+  var MAX_SPAN = spanMax, COMF = Math.max(0, spanMax - 2), MAX_KEYS = 3;
   function fixOf(n){
     var f = n ? parseInt(n.fixHand, 10) : 0;
     return (f === 1 || f === 2) ? f : 0;
@@ -671,7 +673,9 @@ function splitHands(notes, spanMax){
       var s1 = spanOf(new1), s2 = spanOf(new2);
       var hard = Math.max(0, s1 - MAX_SPAN) + Math.max(0, s2 - MAX_SPAN);
       var a1 = unionSpan(new1, active[1]), a2 = unionSpan(new2, active[2]);
-      var cost = hard * 1000000 + (Math.max(0, a1 - MAX_SPAN) + Math.max(0, a2 - MAX_SPAN)) * 2000 +
+      var k1 = new1.length + active[1].length, k2 = new2.length + active[2].length;
+      var cost = hard * 1000000 + (Math.max(0, a1 - MAX_SPAN) + Math.max(0, a2 - MAX_SPAN)) * 1000000 +
+                 (Math.max(0, k1 - MAX_KEYS) + Math.max(0, k2 - MAX_KEYS)) * 100000 +
                  (Math.max(0, s1 - COMF) + Math.max(0, s2 - COMF)) * 4;
       for (var q2 = 0; q2 < m; q2++){
         var j = idx[q2], mid = notes[j].midi, h = cand[q2];
@@ -2260,7 +2264,7 @@ function refreshEditor(){
   var i = selIdx(), n = state.notes[i];
   if (!n) return;
   var multi = isMultiSel();
-  var hsNow = splitHands(state.notes, state.handSpan || 14);
+  var hsNow = splitHands(state.notes, state.handSpan || 12);
   var handNow = hsNow[i] || 1;
   var fh = parseInt(n.fixHand, 10) || 0;
   if (fh !== 1 && fh !== 2) fh = 0;
@@ -2796,7 +2800,7 @@ function rebuildScore(msg, silent, autoSave, done){
       autoSave: !!autoSave,
       hand: state.handMode || 'both',
       barsPerLine: state.barsPerLine || 0,
-      handSpan: state.handSpan || 14
+      handSpan: state.handSpan || 12
     })
   }).then(function(r){
     if (!r.ok) throw new Error('HTTP ' + r.status);
@@ -2929,7 +2933,7 @@ function printJianpu(){
       tempoMarks: state.tempoMarks || {},
       hand: state.handMode || 'both',
       barsPerLine: state.barsPerLine || 0,
-      handSpan: state.handSpan || 14
+      handSpan: state.handSpan || 12
     })
   }).then(function(r){
     if (!r.ok) throw new Error('HTTP ' + r.status);
@@ -5382,9 +5386,10 @@ function applyBackendResult(data, title){
   updateTrShow();
   var _dhand = (data.hand === 'right' || data.hand === 'left') ? data.hand : 'both';
   var _dbars = parseInt(data.barsPerLine || 0, 10) || 0;
-  var _dspan = normHandSpan(data.handSpan || 14);
+  var _rawSpan = parseInt(data.handSpan || 0, 10) || 0;
+  var _dspan = normHandSpan(data.handSpan || 12);
   if ((_dhand !== state.handMode || _dbars !== (state.barsPerLine || 0) ||
-       _dspan !== (state.handSpan || 14) || _legFilled > 0)
+       _dspan !== (state.handSpan || 12) || _rawSpan > 12 || _legFilled > 0)
       && BACKEND_OK && state.notes && state.notes.length){
     var gHand = scoreGen;
     (function tryRebuild(n){
@@ -5799,7 +5804,7 @@ function initUI(){
   }
   var hsSel = document.getElementById('handSpanSel');
   if (hsSel){
-    hsSel.value = String(state.handSpan || 14);
+    hsSel.value = String(state.handSpan || 12);
     hsSel.addEventListener('change', function(){ switchHandSpan(hsSel.value) });
   }
   var trD = document.getElementById('trDown'), trU = document.getElementById('trUp');
