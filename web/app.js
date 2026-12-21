@@ -666,7 +666,7 @@ function splitHands(notes, spanMax){
     spanMax = (typeof state !== 'undefined' && state) ? parseInt(state.handSpan, 10) : 0;
   }
   if (!(spanMax >= 8 && spanMax <= 12)) spanMax = 12;
-  var MAX_SPAN = spanMax, COMF = Math.max(0, spanMax - 2), MAX_KEYS = 3;
+  var MAX_SPAN = spanMax, COMF = Math.max(0, spanMax - 2), MAX_KEYS = 3, HOLD_CAP = 3;
   function fixOf(n){
     var f = n ? parseInt(n.fixHand, 10) : 0;
     return (f === 1 || f === 2) ? f : 0;
@@ -709,6 +709,25 @@ function splitHands(notes, spanMax){
     [1, 2].forEach(function(h){ active[h] = active[h].filter(function(x){ return x[0] > st }) });
     var idx = groups[st].slice().sort(function(a, b){ return notes[a].midi - notes[b].midi || a - b });
     var m = idx.length;
+    /* v0.40.0 前瞻：按着的时间窗（上限 HOLD_CAP 格）内，后面比本组最低音还低的明确低音（≤54）/
+       比本组最高音还高的明确高音（≥62），按 onset 分组；若现在塞给某只手待会这只手接不住
+       （跨度 / 键数超限），提前重罚避开。与 hands.py 逐位一致。 */
+    var glo = notes[idx[0]].midi, ghi = notes[idx[m - 1]].midi, maxDur = 0;
+    for (var qd = 0; qd < m; qd++) maxDur = Math.max(maxDur, notes[idx[qd]].dur || 0);
+    var winEnd = st + Math.min(HOLD_CAP, maxDur);
+    var futLowMap = {}, futHighMap = {};
+    for (var jf = 0; jf < notes.length; jf++){
+      var sj = notes[jf].start;
+      if (sj > st && sj < winEnd){
+        var mj = notes[jf].midi;
+        if (mj <= 54 && mj < glo){ (futLowMap[sj] = futLowMap[sj] || []).push(mj) }
+        else if (mj >= 62 && mj > ghi){ (futHighMap[sj] = futHighMap[sj] || []).push(mj) }
+      }
+    }
+    function grpList(mp){
+      return Object.keys(mp).map(Number).sort(function(a, b){ return a - b }).map(function(k){ return [k, mp[k]] });
+    }
+    var futLow = grpList(futLowMap), futHigh = grpList(futHighMap);
     function score(cand){
       var new1 = [], new2 = [];
       for (var q = 0; q < m; q++){ (cand[q] === 1 ? new1 : new2).push(notes[idx[q]].midi) }
@@ -719,6 +738,41 @@ function splitHands(notes, spanMax){
       var cost = hard * 1000000 + (Math.max(0, a1 - MAX_SPAN) + Math.max(0, a2 - MAX_SPAN)) * 1000000 +
                  (Math.max(0, k1 - MAX_KEYS) + Math.max(0, k2 - MAX_KEYS)) * 100000 +
                  (Math.max(0, s1 - COMF) + Math.max(0, s2 - COMF)) * 4;
+      /* v0.40.0：双手不交叉 —— 此刻左手最高音高过右手最低音（含两只手还按住的音）按交叉半音数重罚；
+         权重小于物理约束（跨度 1e6 / 键数 1e5），与 hands.py 逐位一致。 */
+      function extMinMax(arr, act){
+        var lo = arr.length ? arr[0] : null, hi = arr.length ? arr[arr.length - 1] : null;
+        for (var e = 0; e < act.length; e++){
+          var mm = act[e][1];
+          if (lo === null || mm < lo) lo = mm;
+          if (hi === null || mm > hi) hi = mm;
+        }
+        return [lo, hi];
+      }
+      var rMm = extMinMax(new1, active[1]), lMm = extMinMax(new2, active[2]);
+      if (rMm[0] !== null && lMm[1] !== null && lMm[1] > rMm[0]){
+        cost += 20000 + (lMm[1] - rMm[0]) * 500;
+      }
+      /* 前瞻罚：到未来那一刻还按着的音 + 未来那组明确低/高音放不进同一只手 → 提前避开 */
+      var newEnds = [];
+      for (var qe = 0; qe < m; qe++){
+        newEnds.push(notes[idx[qe]].start + Math.min(notes[idx[qe]].dur || 0, HOLD_CAP));
+      }
+      var sides = [[futLow, active[2], 2], [futHigh, active[1], 1]];
+      for (var qs = 0; qs < sides.length; qs++){
+        var fGroups = sides[qs][0], acth = sides[qs][1], want = sides[qs][2];
+        for (var qg = 0; qg < fGroups.length; qg++){
+          var fsj = fGroups[qg][0], grp = fGroups[qg][1], ms = [], qq;
+          for (qq = 0; qq < acth.length; qq++){ if (acth[qq][0] > fsj) ms.push(acth[qq][1]) }
+          for (qq = 0; qq < m; qq++){
+            if (cand[qq] === want && newEnds[qq] > fsj) ms.push(notes[idx[qq]].midi);
+          }
+          var m2 = ms.concat(grp);
+          var mn = m2[0], mx = m2[0];
+          for (qq = 1; qq < m2.length; qq++){ if (m2[qq] < mn) mn = m2[qq]; if (m2[qq] > mx) mx = m2[qq] }
+          if ((mx - mn > MAX_SPAN) || (m2.length > MAX_KEYS)) cost += 60000;
+        }
+      }
       for (var q2 = 0; q2 < m; q2++){
         var j = idx[q2], mid = notes[j].midi, h = cand[q2];
         cost += (h === 1 ? Math.max(0, 58 - mid) * 5 : Math.max(0, mid - 58) * 5) + (h === base[j] ? 0 : 10);
@@ -747,7 +801,7 @@ function splitHands(notes, spanMax){
     for (var q5 = 0; q5 < m; q5++){
       var j2 = idx[q5], h2 = bestC[q5];
       hs[j2] = h2;
-      active[h2].push([notes[j2].start + (notes[j2].dur || 0), notes[j2].midi]);
+      active[h2].push([notes[j2].start + Math.min(notes[j2].dur || 0, HOLD_CAP), notes[j2].midi]);
     }
   }
   var tg = {};
