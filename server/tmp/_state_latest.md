@@ -1,9 +1,17 @@
-# 拾谱 PICKSCORE · 上下文检查点（v0.29.1 当前）
+# 拾谱 PICKSCORE · 上下文检查点（v0.30.0 当前）
 
 > 用途：上下文被压缩 / 换会话时，先读这一份就能接着干。
-> 更新时间：2026-12-20（v0.29.1 大检查修复：三连音顺延 / 循环间隙停止 / 跨度归一；文档 / PDF / 推送已同步）
+> 更新时间：2026-12-21（v0.30.0 可视化试听键盘，纯前端；文档 / PDF / 推送已同步）
 
-## 最新 · 2026-12-20 · v0.29.1 大检查修复（3 处真问题）
+## 最新 · 2026-12-21 · v0.30.0 可视化试听键盘（虫虫钢琴式「试听到哪亮哪个键」）
+
+- **用户要求**：「加一个可视化试听弹琴，和虫虫钢琴那样试听到哪里就弹哪个键」。纯前端，后端零改动。
+- **改动**：`web/index.html` `#paper` 下新增 `#vkbWrap`（`#vkbRange` / `#vkbChk` / `#vkb`）；`web/style.css` 追加 `.vkb*` 与 `.vkbwrap.sticky`；`web/app.js` 新增 §7.6：`VKB_WHITE`、`vkb` 状态、`vkbRangeOf(notes)`（全曲音域、两端 ≤1 八度余量、C–C 对齐、≥3 八度、12–108）、`vkbRender()`（29–57 白键 + 0.62 宽黑键，`data-m` = midi，`vkb.el[midi]`）、`vkbSetKey/vkbClear/vkbArm`、`pianoTick(rel)`（`idx/cur` 双指针；`next[midi]=1|2|3` 差异 toggle `on/hr/hl`；`handLevels()<=0.001` 跳过）、`pianoTap(midi)`（当前音色试音 0.32 增益）、`vkbInit/vkbSetOn/vkbTapFlash`。钩子：`synth.keyEvs:null`；`startPlayback` 由 `evs` 生成 `synth.keyEvs = {t, e:t+max(0.14,dur), midi, hand}`（`evHand(e)`）+ `vkbArm()` + `#vkbWrap.sticky`；`followStart` tick 加 `pianoTick(ctx.currentTime - t0)`；`stopAudio` 清 `keyEvs` / 去 `sticky` / `vkbClear()`；`renderScore` 两处 return 前 `vkbRender()`；`initUI` 末 `vkbInit()`。全部 `typeof fn === 'function'` 保护。
+- **踩坑（已记研发日志）**：吸底态最初带 `backdrop-filter: blur(16px)`，Edge headless `--disable-gpu` 软件栅格下把主线程拖住 → `_v22_live` 起播 700ms 后 AudioContext 时钟只走 0.01s（进度条=0）；去掉 blur 改不透明底 `#0B1322`。A/B 证明 v0.29.1 旧包在机器有负载时同一条也会偶发（环境敏感），但吸底条不用 blur 对低端机更省。
+- **验证**：`_test_vkb_range.js` 24/24（音域 10 + 不变量网格；`pianoTick` 14）；`_v30_vkb_test.js` 真页面 28/28；截图 `_v30_vkb_idle.png` / `_v30_vkb_play.png`；`_v30_stick.js` 吸底 bottom=895=ih-10；回归 Node events 25/25、playback 32/32、legato 15/15、hand_ui 19/19、hand_span 21/21、tuplets2 11/11、v29_hand_parity 31/31；真页面 v24_live_regress 16/16、v24_export 16/16、v24_cancel 33/33、v26_edit 40/40、v27 23/23、v29_features 45/45、v22_live 35/35（含 2 次环境性超时复现）。后端零改动未重跑 Python 套件。
+- **版本 / 文档 / 推送**：`_bump.py 0.30.0`（main.py ×27、index.html ×4→5）；研发日志 / 技术说明书（头部 v0.30.0、前端 6,407 行、app.js 5,395 / index.html 364 / style.css 648、§3.7 试听键盘条、§10.1 标题+v0.30.0 行）/ PDF / README / server README / 本文件；推送 `_push_v300.py`（含 `_test_vkb_range.js`、`_v30_vkb_test.js`）。
+
+## 上一版 · 2026-12-20 · v0.29.1 大检查修复（3 处真问题）
 
 - **用户要求**：「大检查一遍」。全量 Python / Node / 真页面回归全过 + 截图巡检新控件无错位，额外查出并修复：
   - `insertNoteAfter/insertRestAfter`：后移 `start` 时同步 `tb += gap`；当前音在 `trip`/`tupl` 组内时插入整组之后（`grpEnd`），不劈开连音。
