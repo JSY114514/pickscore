@@ -1,9 +1,16 @@
-# 拾谱 PICKSCORE · 上下文检查点（v0.30.0 当前）
+# 拾谱 PICKSCORE · 上下文检查点（v0.30.1 当前）
 
 > 用途：上下文被压缩 / 换会话时，先读这一份就能接着干。
-> 更新时间：2026-12-21（v0.30.0 可视化试听键盘，纯前端；文档 / PDF / 推送已同步）
+> 更新时间：2026-12-21（v0.30.1 试听键盘固定 88 键 + 重复音重击脉冲，纯前端；文档 / PDF / 推送已同步）
 
-## 最新 · 2026-12-21 · v0.30.0 可视化试听键盘（虫虫钢琴式「试听到哪亮哪个键」）
+## 最新 · 2026-12-21 · v0.30.1 试听键盘：固定 88 键 + 重复音重击脉冲
+
+- **用户反馈**：「要 88 键的可视化，弹重复音的时候不明显容易让人以为是一直按着」。纯前端，后端只改版本号字符串。
+- **改动**：`web/app.js` §7.6 —— `VKB_LO=21 / VKB_HI=108`，`vkbRangeOf()` 恒返回 `{lo:21,hi:108}`；`vkbRender()` 输出 `<div class="vkb-in">` 内 88 键（52 白 36 黑，白键 `100/52%` 均分，黑键压交界），`#vkbRange` 文案 `88 键 · A0 – C8`；新增 `vkbPulse(midi)`（remove `hit` → `void offsetWidth` → add `hit`）；`pianoTick` 在推入事件时 `started[ev.midi]++`，亮灭 diff 后对本帧新起音且仍在亮的 midi 调 `vkbPulse`。`web/style.css`：`.vkb{overflow-x:auto}`、`.vkb-in{min-width:780px}`、`@keyframes vkbHit`（0.19s 下沉 2.5px + `scaleY(.955)` + `brightness(2.05)` → 1）、`.vkb .pk.hit`、`.pk{transform-origin:50% 0}`。
+- **验证**：`_test_vkb_range.js` 30/30、`_v30_vkb_test.js` 真页面 35/35（含重复音 MutationObserver hit ×2、`vkbHit` keyframes、换含 C1/C7 谱仍 88 键）；旧回归 Node 9 个 + 真页面 7 个全过；截图 `_v30_vkb_idle/play/sticky.png` 巡检 88 键与吸底。
+- **版本 / 文档 / 推送**：`_bump.py 0.30.1`（main.py ×27、index.html ×5）；研发日志 / 技术说明书（头部 v0.30.1、app.js 5,402 / style.css 656、§3.7 试听键盘条、§10.1 标题+v0.30.1 行）/ PDF / README / server README / 本文件；推送脚本 `_push_v301.py`（含 `_test_vkb_range.js`、`_v30_vkb_test.js`）。
+
+## 上一版 · 2026-12-21 · v0.30.0 可视化试听键盘（虫虫钢琴式「试听到哪亮哪个键」）
 
 - **用户要求**：「加一个可视化试听弹琴，和虫虫钢琴那样试听到哪里就弹哪个键」。纯前端，后端零改动。
 - **改动**：`web/index.html` `#paper` 下新增 `#vkbWrap`（`#vkbRange` / `#vkbChk` / `#vkb`）；`web/style.css` 追加 `.vkb*` 与 `.vkbwrap.sticky`；`web/app.js` 新增 §7.6：`VKB_WHITE`、`vkb` 状态、`vkbRangeOf(notes)`（全曲音域、两端 ≤1 八度余量、C–C 对齐、≥3 八度、12–108）、`vkbRender()`（29–57 白键 + 0.62 宽黑键，`data-m` = midi，`vkb.el[midi]`）、`vkbSetKey/vkbClear/vkbArm`、`pianoTick(rel)`（`idx/cur` 双指针；`next[midi]=1|2|3` 差异 toggle `on/hr/hl`；`handLevels()<=0.001` 跳过）、`pianoTap(midi)`（当前音色试音 0.32 增益）、`vkbInit/vkbSetOn/vkbTapFlash`。钩子：`synth.keyEvs:null`；`startPlayback` 由 `evs` 生成 `synth.keyEvs = {t, e:t+max(0.14,dur), midi, hand}`（`evHand(e)`）+ `vkbArm()` + `#vkbWrap.sticky`；`followStart` tick 加 `pianoTick(ctx.currentTime - t0)`；`stopAudio` 清 `keyEvs` / 去 `sticky` / `vkbClear()`；`renderScore` 两处 return 前 `vkbRender()`；`initUI` 末 `vkbInit()`。全部 `typeof fn === 'function'` 保护。
