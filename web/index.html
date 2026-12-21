@@ -5,14 +5,14 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>拾谱 · 把声音变成谱子</title>
 <link rel="stylesheet" href="https://miaoda.feishu.cn/fonts/css2?family=Noto+Serif+SC:wght@500;700;900&family=Noto+Sans+SC:wght@300;400;500;700&display=swap">
-<link rel="stylesheet" href="./style.css?v=0.34.3">
+<link rel="stylesheet" href="./style.css?v=0.35.0">
 </head>
 
 <body>
 <header class="nav">
   <div class="wrap nav-in">
     <div class="brand"><span class="dot"></span>拾谱 <em>PICKSCORE</em></div>
-    <div class="nav-links"><span>把声音变成谱子</span><span id="verTag">v0.34.3</span></div>
+    <div class="nav-links"><span>把声音变成谱子</span><span id="verTag">v0.35.0</span></div>
   </div>
 </header>
 
@@ -150,7 +150,7 @@
           </div>
           <button class="btn ghost" id="histRefresh">刷新</button>
         </div>
-        <!-- v0.34.3 曲谱库搜索 + 日期筛选 -->
+        <!-- v0.35.0 曲谱库搜索 + 日期筛选 -->
         <div class="hist-tools">
           <div class="hs-wrap">
             <input id="histSearch" class="hist-search" type="search" placeholder="搜索曲名…（空格分隔多个词）" autocomplete="off" spellcheck="false">
@@ -249,7 +249,7 @@
           <div class="propaper" id="proPaper"></div>
         </div>
       </div>
-      <!-- 瀑布流试听（v0.34.3）：音符自上而下落到 88 键上；和「试听键盘」是两个独立功能，两个都保留、可同时开 -->
+      <!-- 瀑布流试听（v0.35.0）：音符自上而下落到 88 键上；和「试听键盘」是两个独立功能，两个都保留、可同时开 -->
       <div class="vkbwrap" id="wfWrap">
         <div class="vkbhead">
           <span class="tlab">瀑布流试听</span>
@@ -260,7 +260,7 @@
         </div>
         <canvas class="wfcv" id="wfCv"></canvas>
       </div>
-      <!-- 试听键盘（v0.34.3）：和虫虫钢琴一样，试听播到哪个音就亮哪个键 -->
+      <!-- 试听键盘（v0.35.0）：和虫虫钢琴一样，试听播到哪个音就亮哪个键 -->
       <div class="vkbwrap" id="vkbWrap">
         <div class="vkbhead">
           <span class="tlab">试听键盘</span>
@@ -324,6 +324,7 @@
             <option value="6">每行 6 小节</option>
             <option value="8">每行 8 小节</option>
           </select></label>
+          <label class="chip" title="指法标注：简谱每个数字上方标 1–5 指（右手 1 拇指 → 5 小指，左手反过来），按左右手归属、手型跨度和 1·3·5 指法自动配指——三和弦自然得到 1·3·5；关掉就是纯谱面"><input type="checkbox" id="fingerChk" checked><span>指法</span></label>
         </div>
         <div class="tgroup">
           <span class="tlab">移调</span>
@@ -334,6 +335,7 @@
         <div class="tgroup">
           <span class="tlab">导出</span>
           <button class="btn" id="btnPrint" title="生成 A4 分页的简谱，新窗口里直接打印或存 PDF">打印 / 存 PDF</button>
+          <button class="btn" id="btnShare" title="生成只读分享页：别人打开就能看简谱 / 五线谱、点播放试听；也可以下载成单个 HTML 文件发微信 / QQ，离线也能看谱试听">分享</button>
           <button class="btn" id="btnJpPng" title="把整份简谱导成一张长图 PNG（2 倍清晰度，适合发群、发朋友圈、手机看谱）">简谱长图</button>
           <button class="btn" id="btnSvg" title="下载当前谱面的矢量图">图片 SVG</button>
           <button class="btn" id="btnXml" title="下载 MusicXML，可导入 MuseScore / Sibelius">MusicXML</button>
@@ -382,11 +384,38 @@
   </section>
 
   <div class="wrap foot">
-    <span>拾谱 PICKSCORE · v0.34.3</span>
+    <span>拾谱 PICKSCORE · v0.35.0</span>
     <span>Transkun 转录（音符 F1 0.988）· 自研简谱渲染 · 双手大谱表与踏板</span>
   </div>
 </main>
 
-<script src="./app.js?v=0.34.3"></script>
+<!-- v0.35.0 曲谱分享弹窗 -->
+<div class="share-mask" id="shareMask" hidden>
+  <div class="share-dlg" role="dialog" aria-modal="true" aria-labelledby="shareDlgTitle">
+    <div class="share-hd">
+      <b id="shareDlgTitle">分享曲谱</b>
+      <button class="share-x" id="shareClose" type="button" title="关闭" aria-label="关闭">×</button>
+    </div>
+    <div class="share-body">
+      <div class="share-name" id="shareName"></div>
+      <div class="share-lab">只读分享链接</div>
+      <div class="share-linkrow">
+        <input class="share-url" id="shareUrl" type="text" readonly aria-label="分享链接">
+        <button class="btn" id="shareCopy" type="button" title="复制分享链接">复制链接</button>
+      </div>
+      <div class="share-tip" id="shareTip">朋友打开链接就能看简谱 / 五线谱、点播放试听，不能改谱。链接走本机 / 内网地址（127.0.0.1），发到别的手机或外网会打不开时，请用下面的离线分享文件。</div>
+      <div class="share-acts">
+        <a class="btn" id="shareDl" href="#" download title="下载成一个独立 HTML 文件：发微信 / QQ 给对方，点开就能看简谱、试听，五线谱联网时自动显示">下载离线分享页</a>
+        <button class="btn ghost" id="shareOpen" type="button" title="新窗口预览分享页">新窗口打开</button>
+      </div>
+      <div class="share-foot">
+        <span class="share-state" id="shareState"></span>
+        <button class="share-unshare" id="shareUnshare" type="button" title="取消分享后原链接立刻失效">取消分享</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script src="./app.js?v=0.35.0"></script>
 </body>
 </html>
