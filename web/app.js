@@ -658,162 +658,264 @@ function handOfMidi(midi, prev){
    / 58 分界挑最优。普通单音与正常和弦的基准判法本来就是最优解，原样不动。
    代价全是整数，和后端 server/hands.py 的 split_hands 逐位一致。 */
 function splitHands(notes, spanMax){
-  /* v0.29.0：手型跨度可选（极限半音数）；v0.34.1 起默认 12 = 一个八度（1·3·5 指法），
-     上限也收紧到 12，一只手同时最多按住 3 个键；音符带 fixHand=1/2 时强制按手动归属，
-     仍参与跨度约束（和后端 hands.py 逐位一致）。 */
+  /* v0.41.0 连贯排谱（与后端 server/hands.py 的 split_hands 逐位一致）：
+     按起音时刻逐组 beam search（束宽 12），状态记两只手的手位中心和还按着的音。
+     物理极限仍是一个八度（spanMax 8..12），但「舒服跨度」8 半音（6 度内）按平方重罚；
+     手位移动 5 半音内免费、超出平方罚，快速移动超过一个八度加倍重罚——一只手不会
+     刚在低音区又突然飙到最高音，跨度大的单音旋律会自然拆给两只手轮流接。
+     超过 3 键是软罚（900/键），4 键和弦比硬拆到另一只手大跳更合理；5 键以上重罚。
+     音符带 fixHand=1/2 时强制按手动归属；三连音整组同手（手动锁定不被覆盖）。 */
   spanMax = parseInt(spanMax || 0, 10);
   if (!(spanMax >= 8 && spanMax <= 12)){
     spanMax = (typeof state !== 'undefined' && state) ? parseInt(state.handSpan, 10) : 0;
   }
   if (!(spanMax >= 8 && spanMax <= 12)) spanMax = 12;
-  var MAX_SPAN = spanMax, COMF = Math.max(0, spanMax - 2), MAX_KEYS = 3, HOLD_CAP = 3;
+  var MAX_SPAN = spanMax;
+  var COMFORT = Math.max(4, Math.min(spanMax - 2, 8));
+  var COMFORT_W = 90, MAX_KEYS = 3, KEYS_W = 900, KEYS_HARD = 5, HOLD_CAP = 3;
+  var MOVE_FREE = 5, MOVE_W = 8, LEAP_SAFE = 12, LEAP_W = 300, REG_W = 30, BEAM = 12;
   function fixOf(n){
     var f = n ? parseInt(n.fixHand, 10) : 0;
     return (f === 1 || f === 2) ? f : 0;
   }
-  var n = notes.length, hs = new Array(n), base = new Array(n);
+  var n = notes.length, hs = new Array(n);
+  for (var z0 = 0; z0 < n; z0++) hs[z0] = 0;
+  if (!n) return hs;
   var order = [];
-  for (var i = 0; i < n; i++) order.push(i);
-  order.sort(function(a, b){ return notes[a].start - notes[b].start || notes[a].midi - notes[b].midi });
+  for (var i0 = 0; i0 < n; i0++) order.push(i0);
+  order.sort(function(a, b){
+    return notes[a].start - notes[b].start || notes[a].midi - notes[b].midi || a - b;
+  });
+  /* 1) 基准归属 */
+  var base = new Array(n);
   var prev = null, prevSt = null;
-  for (var k = 0; k < order.length; k++){
-    var ii = order[k], st0 = notes[ii].start;
-    var p = (st0 !== prevSt) ? prev : null;     // 基准：同一时刻起音各自判，不跟上一个
+  for (var k0 = 0; k0 < order.length; k0++){
+    var ii = order[k0], st0 = notes[ii].start;
+    var p0 = (st0 !== prevSt) ? prev : null;
     var fh0 = fixOf(notes[ii]);
-    prev = fh0 || handOfMidi(notes[ii].midi, p);
+    prev = fh0 || handOfMidi(notes[ii].midi, p0);
     prevSt = st0;
     base[ii] = prev;
   }
-  var groups = {}, onsets = [];
+  /* 2) 按起音时刻分组（有序） */
+  var groups = [], onsets = [];
   for (var oi = 0; oi < order.length; oi++){
-    var gidx = order[oi], gst = notes[gidx].start;
-    if (!groups[gst]){ groups[gst] = []; onsets.push(gst) }
-    groups[gst].push(gidx);
+    var gi0 = order[oi], gst = notes[gi0].start;
+    if (!groups[gst]){ groups[gst] = []; onsets.push(gst); }
+    groups[gst].push(gi0);
   }
-  onsets.sort(function(a, b){ return a - b });
-  var active = { 1: [], 2: [] };               // 每只手还在按住的音：[结束时刻, midi]
-  function spanOf(a){ return a.length > 1 ? a[a.length - 1] - a[0] : 0 }
-  function unionSpan(a, act){
-    if (!a.length){
-      if (act.length < 2) return 0;
-      var lo0 = act[0][1], hi0 = act[0][1];
-      for (var q = 1; q < act.length; q++){ if (act[q][1] < lo0) lo0 = act[q][1]; if (act[q][1] > hi0) hi0 = act[q][1] }
-      return hi0 - lo0;
+  onsets.sort(function(a, b){ return a - b; });
+  var gList = [];
+  for (var og = 0; og < onsets.length; og++){
+    var gst2 = onsets[og];
+    var arr0 = groups[gst2].slice().sort(function(a, b){
+      return notes[a].midi - notes[b].midi || a - b;
+    });
+    gList.push({ st: gst2, idx: arr0 });
+  }
+  function moveCost(prevC, c){
+    if (prevC === null || prevC === undefined) return 0;
+    var dd = Math.abs(c - prevC);
+    var ex = dd - MOVE_FREE;
+    var c1 = (ex > 0) ? ex * ex * MOVE_W : 0;
+    var ex2 = dd - LEAP_SAFE;
+    if (ex2 > 0) c1 += ex2 * ex2 * LEAP_W;
+    return c1;
+  }
+  function spanOf(arr){ return arr.length > 1 ? arr[arr.length - 1] - arr[0] : 0; }
+  function unionSpan(arr, act){
+    var lo = null, hi = null, q;
+    if (arr.length){
+      lo = arr[0]; hi = arr[arr.length - 1];
     }
-    var lo = a[0], hi = a[a.length - 1];
-    for (var q2 = 0; q2 < act.length; q2++){ if (act[q2][1] < lo) lo = act[q2][1]; if (act[q2][1] > hi) hi = act[q2][1] }
+    for (q = 0; q < act.length; q++){
+      var mm = act[q][1];
+      if (lo === null || mm < lo) lo = mm;
+      if (hi === null || mm > hi) hi = mm;
+    }
+    if (lo === null || hi === null) return 0;
     return hi - lo;
   }
-  for (var oi2 = 0; oi2 < onsets.length; oi2++){
-    var st = onsets[oi2];
-    [1, 2].forEach(function(h){ active[h] = active[h].filter(function(x){ return x[0] > st }) });
-    var idx = groups[st].slice().sort(function(a, b){ return notes[a].midi - notes[b].midi || a - b });
-    var m = idx.length;
-    /* v0.40.0 前瞻：按着的时间窗（上限 HOLD_CAP 格）内，后面比本组最低音还低的明确低音（≤54）/
-       比本组最高音还高的明确高音（≥62），按 onset 分组；若现在塞给某只手待会这只手接不住
-       （跨度 / 键数超限），提前重罚避开。与 hands.py 逐位一致。 */
-    var glo = notes[idx[0]].midi, ghi = notes[idx[m - 1]].midi, maxDur = 0;
-    for (var qd = 0; qd < m; qd++) maxDur = Math.max(maxDur, notes[idx[qd]].dur || 0);
-    var winEnd = st + Math.min(HOLD_CAP, maxDur);
+  /* 节点表：回溯每组的归属 */
+  var nodeParent = [-1], nodeItems = [null];
+  /* 状态：[cost, serial, pos1, pos2, act1, act2, nodeId]；act 是 [end, midi] 的数组，按 end/midi 排序 */
+  var states = [[0, 0, null, null, [], [], 0]];
+  var serial = 0;
+  for (var gi = 0; gi < gList.length; gi++){
+    var st = gList[gi].st, idx = gList[gi].idx, m = idx.length;
+    var midis = [], ends = [], fixes = [], maxdur = 0;
+    for (var q0 = 0; q0 < m; q0++){
+      var ni = notes[idx[q0]];
+      midis.push(ni.midi);
+      var dd0 = ni.dur || 0;
+      if (dd0 > maxdur) maxdur = dd0;
+      ends.push(st + Math.min(dd0, HOLD_CAP));
+      fixes.push(fixOf(ni));
+    }
+    var glo = midis[0], ghi = midis[m - 1];
+    var winEnd = st + Math.min(HOLD_CAP, maxdur);
     var futLowMap = {}, futHighMap = {};
-    for (var jf = 0; jf < notes.length; jf++){
-      var sj = notes[jf].start;
-      if (sj > st && sj < winEnd){
-        var mj = notes[jf].midi;
-        if (mj <= 54 && mj < glo){ (futLowMap[sj] = futLowMap[sj] || []).push(mj) }
-        else if (mj >= 62 && mj > ghi){ (futHighMap[sj] = futHighMap[sj] || []).push(mj) }
+    for (var gj = gi + 1; gj < gList.length && gList[gj].st < winEnd; gj++){
+      var sj = gList[gj].st, jidx = gList[gj].idx;
+      for (var jj = 0; jj < jidx.length; jj++){
+        var mj = notes[jidx[jj]].midi;
+        if (mj <= 54 && mj < glo){ (futLowMap[sj] = futLowMap[sj] || []).push(mj); }
+        else if (mj >= 62 && mj > ghi){ (futHighMap[sj] = futHighMap[sj] || []).push(mj); }
       }
     }
-    function grpList(mp){
-      return Object.keys(mp).map(Number).sort(function(a, b){ return a - b }).map(function(k){ return [k, mp[k]] });
+    function grpListJs(mp){
+      return Object.keys(mp).map(Number).sort(function(a, b){ return a - b; }).map(function(k){ return [k, mp[k]]; });
     }
-    var futLow = grpList(futLowMap), futHigh = grpList(futHighMap);
-    function score(cand){
-      var new1 = [], new2 = [];
-      for (var q = 0; q < m; q++){ (cand[q] === 1 ? new1 : new2).push(notes[idx[q]].midi) }
-      var s1 = spanOf(new1), s2 = spanOf(new2);
-      var hard = Math.max(0, s1 - MAX_SPAN) + Math.max(0, s2 - MAX_SPAN);
-      var a1 = unionSpan(new1, active[1]), a2 = unionSpan(new2, active[2]);
-      var k1 = new1.length + active[1].length, k2 = new2.length + active[2].length;
-      var cost = hard * 1000000 + (Math.max(0, a1 - MAX_SPAN) + Math.max(0, a2 - MAX_SPAN)) * 1000000 +
-                 (Math.max(0, k1 - MAX_KEYS) + Math.max(0, k2 - MAX_KEYS)) * 100000 +
-                 (Math.max(0, s1 - COMF) + Math.max(0, s2 - COMF)) * 4;
-      /* v0.40.0：双手不交叉 —— 此刻左手最高音高过右手最低音（含两只手还按住的音）按交叉半音数重罚；
-         权重小于物理约束（跨度 1e6 / 键数 1e5），与 hands.py 逐位一致。 */
-      function extMinMax(arr, act){
-        var lo = arr.length ? arr[0] : null, hi = arr.length ? arr[arr.length - 1] : null;
-        for (var e = 0; e < act.length; e++){
-          var mm = act[e][1];
-          if (lo === null || mm < lo) lo = mm;
-          if (hi === null || mm > hi) hi = mm;
-        }
-        return [lo, hi];
-      }
-      var rMm = extMinMax(new1, active[1]), lMm = extMinMax(new2, active[2]);
-      if (rMm[0] !== null && lMm[1] !== null && lMm[1] > rMm[0]){
-        cost += 20000 + (lMm[1] - rMm[0]) * 500;
-      }
-      /* 前瞻罚：到未来那一刻还按着的音 + 未来那组明确低/高音放不进同一只手 → 提前避开 */
-      var newEnds = [];
-      for (var qe = 0; qe < m; qe++){
-        newEnds.push(notes[idx[qe]].start + Math.min(notes[idx[qe]].dur || 0, HOLD_CAP));
-      }
-      var sides = [[futLow, active[2], 2], [futHigh, active[1], 1]];
-      for (var qs = 0; qs < sides.length; qs++){
-        var fGroups = sides[qs][0], acth = sides[qs][1], want = sides[qs][2];
-        for (var qg = 0; qg < fGroups.length; qg++){
-          var fsj = fGroups[qg][0], grp = fGroups[qg][1], ms = [], qq;
-          for (qq = 0; qq < acth.length; qq++){ if (acth[qq][0] > fsj) ms.push(acth[qq][1]) }
-          for (qq = 0; qq < m; qq++){
-            if (cand[qq] === want && newEnds[qq] > fsj) ms.push(notes[idx[qq]].midi);
-          }
-          var m2 = ms.concat(grp);
-          var mn = m2[0], mx = m2[0];
-          for (qq = 1; qq < m2.length; qq++){ if (m2[qq] < mn) mn = m2[qq]; if (m2[qq] > mx) mx = m2[qq] }
-          if ((mx - mn > MAX_SPAN) || (m2.length > MAX_KEYS)) cost += 60000;
-        }
-      }
-      for (var q2 = 0; q2 < m; q2++){
-        var j = idx[q2], mid = notes[j].midi, h = cand[q2];
-        cost += (h === 1 ? Math.max(0, 58 - mid) * 5 : Math.max(0, mid - 58) * 5) + (h === base[j] ? 0 : 10);
-      }
-      return cost;
-    }
-    function applyLocks(cand){
-      var out = cand.slice();
-      for (var ql = 0; ql < m; ql++){
-        var fl = fixOf(notes[idx[ql]]);
-        if (fl) out[ql] = fl;
-      }
-      return out;
-    }
-    var bc = [];
-    for (var q3 = 0; q3 < m; q3++) bc.push(base[idx[q3]]);
-    var best = score(bc), bestC = bc;
+    var futLow = grpListJs(futLowMap), futHigh = grpListJs(futHighMap);
+    /* 候选：基准 + 各分界点，应用锁定，去重 */
+    var rawCands = [];
+    var bc0 = [];
+    for (var q1 = 0; q1 < m; q1++) bc0.push(base[idx[q1]]);
+    rawCands.push(bc0);
     for (var cut = 0; cut <= m; cut++){
-      var cand = [];
-      for (var q4 = 0; q4 < m; q4++) cand.push(q4 < cut ? 2 : 1);
-      cand = applyLocks(cand);
-      var c = score(cand);
-      if (cut > 0 && cut < m) c -= notes[idx[cut]].midi - notes[idx[cut - 1]].midi;
-      if (c < best){ best = c; bestC = cand }
+      var cc0 = [];
+      for (var q2 = 0; q2 < m; q2++) cc0.push(q2 < cut ? 2 : 1);
+      rawCands.push(cc0);
     }
-    for (var q5 = 0; q5 < m; q5++){
-      var j2 = idx[q5], h2 = bestC[q5];
-      hs[j2] = h2;
-      active[h2].push([notes[j2].start + Math.min(notes[j2].dur || 0, HOLD_CAP), notes[j2].midi]);
+    var seenC = {}, cands = [];
+    for (var rc = 0; rc < rawCands.length; rc++){
+      var cc = rawCands[rc].slice(), allFree = true, leftCnt = 0;
+      for (var q3 = 0; q3 < m; q3++){
+        if (fixes[q3]){ cc[q3] = fixes[q3]; allFree = false; }
+        if (cc[q3] === 2) leftCnt++;
+      }
+      var keyC = cc.join(',');
+      if (seenC[keyC]) continue;
+      seenC[keyC] = 1;
+      cands.push([cc, allFree && leftCnt > 0 && leftCnt < m]);
     }
+    var expanded = [];
+    for (var si = 0; si < states.length; si++){
+      var S0 = states[si];
+      var cost0 = S0[0], pos1 = S0[2], pos2 = S0[3], nid = S0[6];
+      var a1p = [], a2p = [], qq;
+      for (qq = 0; qq < S0[4].length; qq++) if (S0[4][qq][0] > st) a1p.push(S0[4][qq]);
+      for (qq = 0; qq < S0[5].length; qq++) if (S0[5][qq][0] > st) a2p.push(S0[5][qq]);
+      for (var ci = 0; ci < cands.length; ci++){
+        var cand = cands[ci][0], gapBonus = cands[ci][1];
+        var new1 = [], new2 = [];
+        for (var q4 = 0; q4 < m; q4++) (cand[q4] === 1 ? new1 : new2).push(midis[q4]);
+        var s1 = spanOf(new1), s2 = spanOf(new2);
+        var a1 = unionSpan(new1, a1p), a2 = unionSpan(new2, a2p);
+        var k1 = new1.length + a1p.length, k2 = new2.length + a2p.length;
+        var hard = Math.max(0, s1 - MAX_SPAN) + Math.max(0, s2 - MAX_SPAN);
+        var ahard = Math.max(0, a1 - MAX_SPAN) + Math.max(0, a2 - MAX_SPAN);
+        var keys = Math.max(0, k1 - MAX_KEYS) + Math.max(0, k2 - MAX_KEYS);
+        var keyhard = Math.max(0, k1 - KEYS_HARD) + Math.max(0, k2 - KEYS_HARD);
+        var o1 = Math.max(0, s1 - COMFORT), o2 = Math.max(0, s2 - COMFORT);
+        var uo1 = Math.max(0, a1 - COMFORT), uo2 = Math.max(0, a2 - COMFORT);
+        var cost = cost0 + hard * 1000000 + ahard * 1000000 + keyhard * 100000 + keys * KEYS_W +
+                   (o1 * o1 + o2 * o2) * COMFORT_W +
+                   (uo1 * uo1 + uo2 * uo2) * (COMFORT_W >> 1);
+        /* 双手不交叉（含还按着的音） */
+        var rlo = null, rhi = null, llo = null, lhi = null;
+        if (new1.length){ rlo = new1[0]; rhi = new1[new1.length - 1]; }
+        for (qq = 0; qq < a1p.length; qq++){
+          if (rlo === null || a1p[qq][1] < rlo) rlo = a1p[qq][1];
+          if (rhi === null || a1p[qq][1] > rhi) rhi = a1p[qq][1];
+        }
+        if (new2.length){ llo = new2[0]; lhi = new2[new2.length - 1]; }
+        for (qq = 0; qq < a2p.length; qq++){
+          if (llo === null || a2p[qq][1] < llo) llo = a2p[qq][1];
+          if (lhi === null || a2p[qq][1] > lhi) lhi = a2p[qq][1];
+        }
+        if (rlo !== null && lhi !== null && lhi > rlo) cost += 20000 + (lhi - rlo) * 500;
+        /* 前瞻罚 */
+        var sides = [[futLow, a2p, 2], [futHigh, a1p, 1]];
+        for (var qs = 0; qs < 2; qs++){
+          var fGroups = sides[qs][0], acth = sides[qs][1], want = sides[qs][2];
+          if (!fGroups.length) continue;
+          for (var qg = 0; qg < fGroups.length; qg++){
+            var fsj = fGroups[qg][0], grp = fGroups[qg][1], ms = [];
+            for (qq = 0; qq < acth.length; qq++) if (acth[qq][0] > fsj) ms.push(acth[qq][1]);
+            for (qq = 0; qq < m; qq++) if (cand[qq] === want && ends[qq] > fsj) ms.push(midis[qq]);
+            var m2 = ms.concat(grp), mn = m2[0], mx = m2[0];
+            for (qq = 1; qq < m2.length; qq++){ if (m2[qq] < mn) mn = m2[qq]; if (m2[qq] > mx) mx = m2[qq]; }
+            if ((mx - mn > MAX_SPAN) || (m2.length > KEYS_HARD)) cost += 60000;
+          }
+        }
+        /* 手位移动 + 音区归属 + 原归属 */
+        var npos1 = pos1, npos2 = pos2;
+        if (new1.length){
+          var c1 = Math.floor((new1[0] + new1[new1.length - 1]) / 2);
+          cost += moveCost(pos1, c1); npos1 = c1;
+        }
+        if (new2.length){
+          var c2 = Math.floor((new2[0] + new2[new2.length - 1]) / 2);
+          cost += moveCost(pos2, c2); npos2 = c2;
+        }
+        for (qq = 0; qq < m; qq++){
+          var mid = midis[qq];
+          if (cand[qq] === 1) cost += Math.max(0, 58 - mid) * REG_W;
+          else cost += Math.max(0, mid - 58) * REG_W;
+          if (base[idx[qq]] !== cand[qq]) cost += 10;
+        }
+        if (gapBonus){
+          var gap = 0;
+          for (qq = 0; qq < m - 1; qq++){
+            if (cand[qq] === 2 && cand[qq + 1] === 1){
+              var gg = midis[qq + 1] - midis[qq];
+              if (gg > gap) gap = gg;
+            }
+          }
+          cost -= gap;
+        }
+        var na1 = a1p.slice(), na2 = a2p.slice();
+        for (qq = 0; qq < m; qq++){
+          (cand[qq] === 1 ? na1 : na2).push([ends[qq], midis[qq]]);
+        }
+        na1.sort(function(a, b){ return a[0] - b[0] || a[1] - b[1]; });
+        na2.sort(function(a, b){ return a[0] - b[0] || a[1] - b[1]; });
+        serial++;
+        var nodeId = nodeParent.length, items = [];
+        for (qq = 0; qq < m; qq++) items.push([idx[qq], cand[qq]]);
+        nodeParent.push(nid);
+        nodeItems.push(items);
+        expanded.push([cost, serial, npos1, npos2, na1, na2, nodeId]);
+      }
+    }
+    expanded.sort(function(a, b){ return a[0] - b[0] || a[1] - b[1]; });
+    var kept = [], seenSig = {};
+    for (var ei = 0; ei < expanded.length; ei++){
+      var stt = expanded[ei];
+      var sig = stt[2] + '|' + stt[3] + '|' + JSON.stringify(stt[4]) + '|' + JSON.stringify(stt[5]);
+      if (seenSig[sig]) continue;
+      seenSig[sig] = 1;
+      kept.push(stt);
+      if (kept.length >= BEAM) break;
+    }
+    states = kept;
   }
+  /* 3) 回溯最优路径 */
+  var bestS = states[0];
+  for (var bi = 1; bi < states.length; bi++){
+    if (states[bi][0] < bestS[0] || (states[bi][0] === bestS[0] && states[bi][1] < bestS[1])) bestS = states[bi];
+  }
+  var back = bestS[6];
+  while (back > 0){
+    var items2 = nodeItems[back];
+    for (var bk = 0; bk < items2.length; bk++) hs[items2[bk][0]] = items2[bk][1];
+    back = nodeParent[back];
+  }
+  /* 4) 三连音整组同手（手动锁定不动） */
   var tg = {};
-  for (var j3 = 0; j3 < notes.length; j3++){
-    if (notes[j3].trip){ (tg[notes[j3].trip] = tg[notes[j3].trip] || []).push(j3) }
+  for (var j3 = 0; j3 < n; j3++){
+    if (notes[j3].trip){ (tg[notes[j3].trip] = tg[notes[j3].trip] || []).push(j3); }
   }
   Object.keys(tg).forEach(function(k2){
-    var g = tg[k2], c1 = 0;
-    for (var q = 0; q < g.length; q++) if (hs[g[q]] === 1) c1++;
-    if (c1 > 0 && c1 < g.length){
-      var win = (c1 * 2 >= g.length) ? 1 : 2;
-      for (var q2 = 0; q2 < g.length; q2++) if (!fixOf(notes[g[q2]])) hs[g[q2]] = win;
+    var g = tg[k2], c1 = 0, l1 = 0, ln = 0;
+    for (var q = 0; q < g.length; q++){
+      if (hs[g[q]] === 1) c1++;
+      if (fixOf(notes[g[q]])){ ln++; if (hs[g[q]] === 1) l1++; }
+    }
+    var win = ln ? ((l1 * 2 >= ln) ? 1 : 2) : ((c1 * 2 >= g.length) ? 1 : 2);
+    for (var q2 = 0; q2 < g.length; q2++){
+      if (!fixOf(notes[g[q2]])) hs[g[q2]] = win;
     }
   });
   return hs;
@@ -5395,7 +5497,7 @@ function postForm(url, fd, onUp, ctl){
    后端 /api/cancel（后端在阶段之间 + Transkun 每段推理前看标记就停，信号量立即
    释放），下一份马上开跑。JOB.seq 每开始 / 取消一次 +1，在途的旧流程看到序号变了
    就自己安静退出，不会来抢进度条。 */
-var JOB = { seq: 0, cur: null };
+var JOB = { seq: 0, cur: null, queue: [], running: null, qseq: 0 };
 
 function showCancelBtn(on){
   var b = document.getElementById('btnCancelJob');
@@ -5427,10 +5529,12 @@ function cancelActiveJob(msg){
     c.ctl.cancelled = true;
     if (c.ctl.xhr){ try{ c.ctl.xhr.abort() }catch(e){} c.ctl.xhr = null; }
     if (c.abort){ try{ c.abort() }catch(e){} }
+    if (c.item && c.item.status === 'running') c.item.status = 'cancelled';
     postCancel(c.job);
   }
   stopPipe();
   showCancelBtn(false);
+  if (typeof renderQueue === 'function') renderQueue();
   if (c && msg !== false){
     var mySeq = JOB.seq;
     setProgress(0, msg || '已取消 · 可以重新选文件了');
@@ -5679,8 +5783,288 @@ function applyBackendResult(data, title){
   }
 }
 
+/* ---------- v0.41.0：转谱任务队列（可见 / 精准取消 / 拖动排序） ----------
+   · 正在跑的放 JOB.cur（JOB.running 指向同一个 item）；等待中的按顺序放 JOB.queue。
+   · 新拖进来的音频不再顶掉正在跑的，而是排到队尾；可以单独取消任一排队项（不碰正在跑的），
+     也可以拖 ⋮⋮ 手柄调整还没开始转的任务顺序。 */
+function _qHtmlEsc(s){
+  return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+function _qFindQueued(id){
+  for (var i = 0; i < JOB.queue.length; i++) if (JOB.queue[i].id === id) return i;
+  return -1;
+}
+function cancelQueuedItem(id){
+  var i = _qFindQueued(id);
+  if (i < 0) return false;
+  var it = JOB.queue.splice(i, 1)[0];
+  if (it.status !== 'queued') return false;
+  it.status = 'cancelled';
+  if (it._resolve) { try { it._resolve({ cancelled: true }) } catch (e) {} }
+  renderQueue();
+  return true;
+}
+function renderQueue(){
+  var box = document.getElementById('jobQueue');
+  if (!box) return;
+  var run = (JOB.running && JOB.running.status === 'running') ? JOB.running : null;
+  var q = JOB.queue;
+  if (!run && !q.length){ box.classList.remove('on'); box.innerHTML = ''; return; }
+  box.classList.add('on');
+  var h = '';
+  if (run){
+    h += '<div class="qrow running" data-qid="' + _qHtmlEsc(run.id) + '">' +
+         '<span class="qdot"></span><span class="qname">' + _qHtmlEsc(run.name) + '</span>' +
+         '<span class="qtag">正在转谱</span>' +
+         '<button class="qcbtn" type="button" data-qact="cancel-run">停止</button></div>';
+  }
+  for (var i = 0; i < q.length; i++){
+    var it = q[i];
+    h += '<div class="qrow queued" data-qid="' + _qHtmlEsc(it.id) + '">' +
+         '<span class="qhandle" title="按住拖动调整顺序">⋮⋮</span>' +
+         '<span class="qidx">' + (i + 1) + '</span>' +
+         '<span class="qname">' + _qHtmlEsc(it.name) + '</span>' +
+         '<span class="qtag">排队中</span>' +
+         '<button class="qcbtn" type="button" data-qact="cancel-queued">取消</button></div>';
+  }
+  if (q.length > 1) h += '<div class="qtip">按住 ⋮⋮ 拖动可调整排队顺序，取消只移除对应那一份</div>';
+  box.innerHTML = h;
+}
+/* 指针拖动（鼠标 / 触摸通用）：只拖 .queued 行，running 行不参与排序 */
+var _QD = null;
+function _qMove(e){
+  if (!_QD) return;
+  if (!_QD.moved && Math.abs(e.clientY - _QD.startY) < 5) return;
+  if (!_QD.moved){ _QD.moved = true; if (_QD.el) _QD.el.classList.add('dragging'); }
+  var box = document.getElementById('jobQueue');
+  if (!box || !_QD.el) return;
+  var rows = Array.prototype.slice.call(box.querySelectorAll('.qrow.queued'));
+  var ref = null;
+  for (var i = 0; i < rows.length; i++){
+    var r = rows[i];
+    if (r === _QD.el) continue;
+    var rc = r.getBoundingClientRect();
+    if (e.clientY < rc.top + rc.height / 2){ ref = r; break; }
+  }
+  if (ref){
+    if (_QD.el.nextElementSibling !== ref) box.insertBefore(_QD.el, ref);
+  } else {
+    var last = null;
+    for (var j = rows.length - 1; j >= 0; j--) if (rows[j] !== _QD.el){ last = rows[j]; break; }
+    if (last && last.nextElementSibling !== _QD.el) box.insertBefore(_QD.el, last.nextSibling);
+  }
+  if (e.cancelable) e.preventDefault();
+}
+function _qUp(){
+  if (!_QD) return;
+  var d = _QD; _QD = null;
+  document.removeEventListener('pointermove', _qMove);
+  document.removeEventListener('pointerup', _qUp);
+  document.removeEventListener('pointercancel', _qUp);
+  if (d.el) d.el.classList.remove('dragging');
+  if (d.moved){
+    var box = document.getElementById('jobQueue');
+    if (box){
+      var map = {};
+      for (var i = 0; i < JOB.queue.length; i++) map[JOB.queue[i].id] = JOB.queue[i];
+      var rows = Array.prototype.slice.call(box.querySelectorAll('.qrow.queued'));
+      var nq = [];
+      for (var k = 0; k < rows.length; k++){
+        var it = map[rows[k].dataset.qid];
+        if (it) nq.push(it);
+      }
+      /* 防御：DOM 丢了的项按原序补回末尾 */
+      for (var j = 0; j < JOB.queue.length; j++){
+        if (nq.indexOf(JOB.queue[j]) < 0) nq.push(JOB.queue[j]);
+      }
+      JOB.queue = nq;
+    }
+    renderQueue();
+  }
+}
+function initJobQueueUI(){
+  var box = document.getElementById('jobQueue');
+  if (!box || box._qBound) return;
+  box._qBound = true;
+  box.addEventListener('click', function(e){
+    var b = e.target && e.target.closest ? e.target.closest('.qcbtn') : null;
+    if (!b) return;
+    e.preventDefault(); e.stopPropagation();
+    var act = b.getAttribute('data-qact');
+    var row = b.closest('.qrow');
+    if (act === 'cancel-queued' && row){
+      cancelQueuedItem(row.dataset.qid);
+    } else if (act === 'cancel-run'){
+      cancelActiveJob();
+    }
+  });
+  box.addEventListener('pointerdown', function(e){
+    var hd = e.target && e.target.closest ? e.target.closest('.qhandle') : null;
+    if (!hd) return;
+    var row = hd.closest('.qrow.queued');
+    if (!row) return;
+    e.preventDefault();
+    _QD = { qid: row.dataset.qid, el: row, startY: e.clientY, moved: false };
+    document.addEventListener('pointermove', _qMove, { passive: false });
+    document.addEventListener('pointerup', _qUp);
+    document.addEventListener('pointercancel', _qUp);
+  });
+}
+function enqueueAudioFile(file){
+  var item = {
+    id: 'q' + (++JOB.qseq) + '_' + Date.now().toString(36),
+    file: file,
+    name: file.name.replace(/\.[^.]+$/, '') || file.name,
+    eng: (document.getElementById('engineSel') || {}).value || 'auto',
+    sep: (document.getElementById('sepSel') || {}).value || 'none',
+    md: (document.getElementById('refineChk') || {}).value || 'fast',
+    status: 'queued',
+    _resolve: null
+  };
+  var p = new Promise(function(resolve){ item._resolve = resolve });
+  JOB.queue.push(item);
+  renderQueue();
+  pumpQueue();
+  return p;
+}
+function pumpQueue(){
+  if (JOB.running) return;
+  var next = null;
+  while (JOB.queue.length){
+    var cand = JOB.queue.shift();
+    if (cand.status === 'queued'){ next = cand; break; }
+  }
+  if (!next){ renderQueue(); return; }
+  next.status = 'running';
+  JOB.running = next;
+  renderQueue();
+  Promise.resolve().then(function(){ return runAudioItem(next); }).then(function(res){
+    if (next._resolve) { try { next._resolve(res || { ok: true }) } catch (e) {} }
+    if (res && res.cancelled){ next.status = 'cancelled'; }
+    else { next.status = 'done'; }
+  }).catch(function(err){
+    next.status = 'error';
+    if (next._resolve) { try { next._resolve({ error: err }) } catch (e) {} }
+    console.error(err);
+    if (!(err && err.cancelled)){
+      setProgress(1, '✕ ' + (err.message || '出错了'));
+      var bf = document.getElementById('barFill');
+      if (bf) bf.style.background = 'linear-gradient(90deg,#FF9AA8,#F5C87A)';
+      setTimeout(function(){
+        if (bf) bf.style.background = '';
+        hideProgress();
+      }, 6000);
+    }
+  }).then(function(){
+    if (JOB.running === next) JOB.running = null;
+    if (JOB.cur && JOB.cur.item === next){ JOB.cur = null; showCancelBtn(false); }
+    stopPipe();
+    renderQueue();
+    setTimeout(pumpQueue, 40);
+  });
+}
+async function runAudioItem(item){
+  var file = item.file, name = item.name;
+  stopAudio();
+  if (await probeBackend()){
+    JOB.seq++;
+    var myJobSeq = JOB.seq;
+    var job = 'j' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+    var ctl = { xhr: null, cancelled: false };
+    JOB.cur = { job: job, ctl: ctl, item: item };
+    showCancelBtn(true);
+    var fd = new FormData();
+    fd.append('file', file);
+    var eng = item.eng || 'auto', sep = item.sep || 'none', md = item.md || 'fast';
+    startPipe(job);
+    var qs = 'job=' + job + '&engine=' + encodeURIComponent(eng) +
+             '&separate=' + encodeURIComponent(sep) + '&mode=' + encodeURIComponent(md);
+    var data = null, tries = 0;
+    var stale = function(){ return myJobSeq !== JOB.seq || ctl.cancelled || item.status === 'cancelled' };
+    try {
+      while (true){
+        if (stale()) return { cancelled: true };
+        try {
+          data = await postForm('api/transcribe?' + qs, fd, function(frac){
+            if (stale()) return;
+            drawPipe('upload', '上传音频 ' + Math.round(frac * 100) + '%', null, 0);
+          }, ctl);
+          break;
+        } catch (e1){
+          if (stale()) return { cancelled: true };
+          var msg1 = e1.message || '';
+          if (msg1.indexOf('409') >= 0 && tries < 12){
+            tries++;
+            pipeHold = true;
+            pipeSeen = {}; pipeIdx = -1;
+            var waited = 0;
+            while (waited < 900){
+              if (stale()) return { cancelled: true };
+              var hh = null;
+              try { hh = await (await fetch('api/health', { cache: 'no-store' })).json() } catch (_) {}
+              if (stale()) return { cancelled: true };
+              if (!hh || !hh.busy) break;
+              var bs = Math.round(hh.busySec || 0);
+              var qmsg = '后端正在处理另一份任务（已跑 ' + bs + ' 秒），本份排队等待中…（点「取消」可放弃）';
+              setProgress(0.04, qmsg);
+              drawPipe('upload', qmsg, null, 0);
+              await new Promise(function(r){ setTimeout(r, 1200) });
+              waited += 1.2;
+            }
+            if (stale()) return { cancelled: true };
+            fd = new FormData();
+            fd.append('file', file);
+            pipeHold = false;
+            continue;
+          }
+          throw e1;
+        }
+      }
+    } finally {
+      if (JOB.cur && JOB.cur.job === job){ JOB.cur = null; showCancelBtn(false); }
+    }
+    if (stale()) return { cancelled: true };
+    stopPipe();
+    if (!data) throw new Error('后端返回空');
+    drawPipe('done', data.cached ? '命中缓存' : '转谱完成');
+    setProgress(0.97, '渲染谱面…');
+    applyBackendResult(data, name);
+    hideProgress();
+    return { ok: true, data: data };
+  } else {
+    setProgress(0.08, '解码音频…');
+    var AC = window.AudioContext || window.webkitAudioContext;
+    var tmp = new AC();
+    var ab = await tmp.decodeAudioData(await file.arrayBuffer());
+    drawWave(ab);
+    setProgress(0.15, '分析音高（这一步慢一点）…');
+    await new Promise(function(r){ setTimeout(r, 30) });
+    var res = detectAudio(ab, function(p, l){ setProgress(p, l || '分析音高…') });
+    setProgress(0.95, '排版中…');
+    finish(res.notes, { title: name, bpm: res.bpm });
+    hideProgress();
+    try { tmp.close() } catch (e) {}
+    return { ok: true, local: true };
+  }
+}
+function handleFiles(list){
+  var arr = Array.prototype.slice.call(list || []);
+  for (var i = 0; i < arr.length; i++){
+    try {
+      var pr = handleFile(arr[i]);
+      if (pr && pr.catch) pr.catch(function(e){ console.error(e) });
+    } catch (e) { console.error(e); }
+  }
+}
+
 async function handleFile(file){
   var myJobSeq = 0;
+  var _ext0 = (file.name.split('.').pop() || '').toLowerCase();
+  var _OK0 = ['mid','midi','wav','mp3','m4a','ogg','flac','aac','webm','mp4'];
+  if (_OK0.indexOf(_ext0) >= 0 && _ext0 !== 'mid' && _ext0 !== 'midi'){
+    return enqueueAudioFile(file);          /* v0.41.0：音频进队列，不再顶掉正在跑的 */
+  }
   try{
     stopAudio();                 /* v0.24.0：拖新文件进来，旧曲的试听立刻停 */
     var hadPrev = !!JOB.cur;    /* v0.24.2：上一份还没转完 → 直接取消（并通知后端停掉），不等它跑完 */
@@ -6692,10 +7076,10 @@ function initUI(){
   var input = document.getElementById('fileInput');
   drop.addEventListener('click', function(){ input.click() });
   input.addEventListener('change', function(){
-    var f0 = input.files[0];
-    if (f0){
+    var fs0 = Array.prototype.slice.call(input.files || []);
+    if (fs0.length){
       try { input.value = '' } catch (e) {}   /* 清掉 value：取消后重选同一个文件也能再触发 change */
-      handleFile(f0);
+      handleFiles(fs0);
     }
   });
   /* v0.24.2：进度区「取消」按钮 */
@@ -6716,9 +7100,10 @@ function initUI(){
   });
   document.addEventListener('drop', function(e){
     e.preventDefault();
-    var f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
-    if (f) handleFile(f);
+    var fs = e.dataTransfer && e.dataTransfer.files ? Array.prototype.slice.call(e.dataTransfer.files) : [];
+    if (fs.length) handleFiles(fs);
   });
+  initJobQueueUI();
 
   // 抖音
   document.getElementById('dyBtn').addEventListener('click', async function(){
