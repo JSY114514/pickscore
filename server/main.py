@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-拾谱后端 v0.34.3
+拾谱后端 v0.35.0
 两条引擎，自动选路：
   piano  —— Transkun v2（半 CRF 事件级钢琴转录，MAESTRO v3 onset+offset F1 0.983）
   basic  —— basic-pitch（通用单声部 / 轻复音，兜底）
@@ -9,8 +9,8 @@
 启动：  .venv\\Scripts\\python.exe -m uvicorn main:app --port 8000
 """
 import sys, os, pathlib, subprocess, tempfile, shutil, time, threading, traceback, importlib.util
-import contextlib, ipaddress, socket, re, hashlib, json
-from urllib.parse import urlparse
+import contextlib, ipaddress, socket, re, hashlib, json, secrets
+from urllib.parse import urlparse, quote
 import urllib.request
 
 from fastapi import FastAPI, UploadFile, File, HTTPException, Response
@@ -28,7 +28,7 @@ TMP = BASE_DIR / "tmp"
 TMP.mkdir(exist_ok=True)
 CACHE_DIR = BASE_DIR / "cache"          # 同一份音频 + 同一套参数，第二次直接秒出
 CACHE_DIR.mkdir(exist_ok=True)
-CACHE_VERSION = "0.34.3"           # 0.11.0：MusicXML 改为按格自建，旧缓存里的谱面时间轴是错的，必须重算
+CACHE_VERSION = "0.35.0"           # 0.11.0：MusicXML 改为按格自建，旧缓存里的谱面时间轴是错的，必须重算
 
 
 def _code_stamp() -> str:
@@ -132,6 +132,8 @@ def score_save(result: dict, title: str = "", audio_sha1: str = "", sid: str = "
         "engine": result.get("engine") or "",
         "result": result,
     }
+    if old.get("share"):
+        blob["share"] = old["share"]          # v0.35.0：重排 / 重新保存不能把已有的分享 token 冲掉
     tmp_p = p.with_suffix(".tmp")
     tmp_p.write_text(json.dumps(blob, ensure_ascii=False), encoding="utf-8")
     tmp_p.replace(p)
@@ -139,6 +141,7 @@ def score_save(result: dict, title: str = "", audio_sha1: str = "", sid: str = "
     for f in files[SCORE_KEEP:]:
         try:
             f.unlink()
+            _share_drop_sid(f.stem)           # 被挤掉的旧谱，它的分享链接一并失效
         except OSError:
             pass
     return sid
@@ -160,6 +163,7 @@ def _score_meta(p: pathlib.Path):
             "engine": d.get("engine") or "",
             "sizeKB": round(p.stat().st_size / 1024),
             "audioSha1": d.get("audioSha1") or "",
+            "shared": bool(d.get("share")),   # v0.35.0：曲谱库列表显示「已分享」标记
         }
     except Exception:
         return None
@@ -183,7 +187,7 @@ SEG_HOP = CFG["seg_hop"]                # 每段前进步长，8→12 可省 1/3
 SEP_MODEL = CFG["sep_model"]            # 人声/伴奏分离，2-stem，CPU 可跑
 DEMUCS_MODEL = CFG["demucs_model"]      # 6-stem，能单独把钢琴轨拿出来的就是它
 
-app = FastAPI(title="拾谱 API", version="0.34.3")
+app = FastAPI(title="拾谱 API", version="0.35.0")
 
 # 网页版（豆包托管 / 本地 html）要能跨域调本机后端；后端只监听 127.0.0.1，不对外
 app.add_middleware(
@@ -238,12 +242,12 @@ def api_progress(job: str = ""):
             return {"ok": True, "stage": "", "label": "", "elapsed": 0, "extra": {}}
         return {"ok": True, "stage": r.get("stage", ""), "label": r.get("label", ""),
                 "elapsed": round(time.time() - r.get("t0", time.time()), 1),
-                "cancelled": bool(r.get("cancel")),   # v0.34.3：用户已点取消
+                "cancelled": bool(r.get("cancel")),   # v0.35.0：用户已点取消
                 "extra": r.get("extra") or {}}
 
 
 # ------------------------------------------------------------
-# 取消正在跑的任务（v0.34.3）：误选了文件 / 想换一首，不用等上一份跑完。
+# 取消正在跑的任务（v0.35.0）：误选了文件 / 想换一首，不用等上一份跑完。
 # 标记挂在 PROG 的同一个 job 记录上；流水线在各个阶段之间、以及 Transkun
 # 每段推理之前看一眼就停。停掉后 guard_job 的 finally 立刻释放信号量。
 # ------------------------------------------------------------
@@ -363,7 +367,7 @@ def _cleanup_old_tmp(days=None):
 
 @app.on_event("startup")
 def _on_start():
-    _LOG.info("拾谱后端 0.34.3 启动，tmp=%s", TMP)
+    _LOG.info("拾谱后端 0.35.0 启动，tmp=%s", TMP)
     _cleanup_old_tmp()
     # 冷启动预热：piano 模型是懒加载的，第一次点「开始」要干等 15~20 s。
     # 这里起个后台线程先把权重读进内存，用户上传的时候已经就绪。
@@ -517,7 +521,7 @@ def transcribe_piano(wav_path: pathlib.Path, seg: int = None, hop: int = None, c
     seg/hop 默认用配置里的 16/12；精修模式会再跑一遍 16/8（官方默认重叠更大），
     两次结果互补后并集去重，实测音符 F1 能再抬一点点（见 精度审计.md）。
 
-    cancel（v0.34.3）：`cancel()` 为真时在「下一段推理之前」抛 JobCancelled。
+    cancel（v0.35.0）：`cancel()` 为真时在「下一段推理之前」抛 JobCancelled。
     transkun 的 model.transcribe 内部是按段循环（每段 16 s 窗口一次前向），
     没法从外面喊停 —— 这里在实例上给 transcribeFrames 套一层：每段开始前看标记，
     粒度 = 一段推理（几秒），模型与权重不动。只影响本次调用，finally 里恢复。"""
@@ -806,7 +810,7 @@ def build_abc(notes, title='未命名', key_name='C', key_sig=None, bpm=100,
     现在按音高分两只手（边界区跟着上一个音走，避免同一只手来回跳），
     各自单声部化、各自补齐休止，两轨小节数与小节内格数完全一致。
 
-    hand（v0.34.3）：both = 大谱表；right / left = 分谱，只出一条声部
+    hand（v0.35.0）：both = 大谱表；right / left = 分谱，只出一条声部
     （右手高音谱号 / 左手低音谱号），力度、踏板、和弦、速度记号照常标。
     左右手判据用 hands.split_hands，和 MusicXML、简谱同一份。
 
@@ -1377,7 +1381,7 @@ def build_musicxml(notes, bpm, path_stem: pathlib.Path, pedals=None, two_staff=T
     旧链路（legacy=True）留着做对照：它会把同一声部里同时发声的音写成串行，
     小节时值虚长、整曲时间轴比真实演奏长 36%，跟播定位跟着系统性偏快。
 
-    hand（v0.34.3）：both / right / left —— 分谱只出单手单谱表（右手高音谱号 /
+    hand（v0.35.0）：both / right / left —— 分谱只出单手单谱表（右手高音谱号 /
     左手低音谱号），Verovio 专业谱面与 MusicXML 导出跟着一起变。
     """
     if not legacy:
@@ -1425,7 +1429,7 @@ def build_musicxml(notes, bpm, path_stem: pathlib.Path, pedals=None, two_staff=T
 
 
 def hand_of(midi, prev=None):
-    """分左右手（v0.34.3 起实现在 hands.py，全站唯一一份）。"""
+    """分左右手（v0.35.0 起实现在 hands.py，全站唯一一份）。"""
     return HM.hand_of(midi, prev)
 
 
@@ -2026,7 +2030,7 @@ def transcribe(wav_path: pathlib.Path, title='未命名', engine='auto', separat
     """返回 dict：abc / notes / bpm / keyName / keySig / totalUnits / musicxml / engine
 
     mode='refine' 时跑两遍 Transkun（16/12 与 16/8）再合并，时间翻倍，精度略高。
-    cancel（v0.34.3）：可选回调，为真就抛 JobCancelled（阶段之间 + Transkun 每段推理前）。
+    cancel（v0.35.0）：可选回调，为真就抛 JobCancelled（阶段之间 + Transkun 每段推理前）。
     """
     t_all = time.time()
     if cancel is not None and cancel():
@@ -2356,7 +2360,7 @@ def download_audio(url: str, outdir: pathlib.Path) -> pathlib.Path:
 def health():
     import importlib.util as _iu
     return {
-        "ok": True, "name": "pickscore", "version": "0.34.3",
+        "ok": True, "name": "pickscore", "version": "0.35.0",
         "engines": ["auto", "piano", "basic"],
         "modes": ["fast", "refine"],
         "separators": {
@@ -2417,10 +2421,206 @@ def api_score_del(sid: str):
     p = _score_path(sid)
     try:
         p.unlink()
+        _share_drop_sid(sid)          # v0.35.0：删谱后它的分享链接同步失效
     except OSError:
         traceback.print_exc()
         raise HTTPException(status_code=500, detail="删除失败")
     return {"ok": True, "id": sid}
+
+
+# ============================================================
+# v0.35.0：曲谱分享（只读分享页 /s/{token}）
+#   · 分享 token 存在曲谱 blob 的 share 字段里（重排、改名都保留）；
+#   · shares/index.json 只做 token → 谱 id 的索引，找谱不用遍历整库；
+#   · 取消分享 / 删除曲谱 / 旧谱被挤出 40 首上限 → 链接立刻失效。
+# ============================================================
+SHARE_DIR = BASE_DIR / "shares"
+SHARE_DIR.mkdir(exist_ok=True)
+SHARE_INDEX = SHARE_DIR / "index.json"
+_SHARE_LOCK = threading.Lock()
+
+
+def _share_index_load():
+    try:
+        d = json.loads(SHARE_INDEX.read_text(encoding="utf-8"))
+        return d if isinstance(d, dict) else {}
+    except Exception:
+        return {}
+
+
+def _share_index_save(d):
+    try:
+        tmp = SHARE_INDEX.with_suffix(".tmp")
+        tmp.write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(SHARE_INDEX)
+    except Exception:
+        traceback.print_exc()
+
+
+def _share_drop_token(tok):
+    if not tok:
+        return
+    idx = _share_index_load()
+    if tok in idx:
+        idx.pop(tok, None)
+        _share_index_save(idx)
+
+
+def _share_drop_sid(sid):
+    if not sid:
+        return
+    idx = _share_index_load()
+    dead = [k for k, v in idx.items() if isinstance(v, dict) and v.get("sid") == sid]
+    if dead:
+        for k in dead:
+            idx.pop(k, None)
+        _share_index_save(idx)
+
+
+def _share_payload(blob: dict) -> dict:
+    """曲谱 blob → 分享页要用的只读数据（只挑公开字段，不带本地路径 / 音频指纹）。"""
+    res = blob.get("result") or {}
+    g = int(res.get("gridSubdiv") or 4)
+    arr = []
+    for n in (res.get("notes") or [])[:20000]:
+        try:
+            arr.append([int(round(float(n["start"]))), int(round(float(n["dur"]))),
+                        int(round(float(n["midi"]))), int(n.get("vel", 80) or 80)])
+        except Exception:
+            continue
+    bpm = round(float(res.get("bpm") or blob.get("bpm") or 100))
+    dur = blob.get("audioSec") or 0
+    if not dur and arr:
+        try:
+            dur = round(max(a[0] + a[1] for a in arr) * 60.0 / max(1.0, bpm) / max(1, g), 1)
+        except Exception:
+            dur = 0
+    return {
+        "title": blob.get("title") or res.get("title") or "未命名",
+        "bpm": bpm,
+        "keyName": res.get("keyName") or blob.get("keyName") or "C",
+        "timeSig": res.get("timeSig") or blob.get("timeSig") or {"beats": 4, "unit": 4},
+        "gridSubdiv": g,
+        "abc": res.get("abc") or "",
+        "jianpuSvg": res.get("jianpuSvg") or "",
+        "hand": res.get("hand") or "both",
+        "handSpan": res.get("handSpan") or 12,
+        "finger": bool(res.get("finger")),
+        "noteCount": len(arr),
+        "audioSec": dur,
+        "updatedAt": round(blob.get("updatedAt") or 0, 1),
+        "sharedAt": round((blob.get("share") or {}).get("createdAt") or 0, 1),
+        "notes": arr,
+    }
+
+
+def _share_resolve(tok: str) -> dict:
+    """token → 曲谱 blob；无效 / 已取消 / 原谱没了统一 404。"""
+    if not re.fullmatch(r"[0-9a-f]{12}", tok or ""):
+        raise HTTPException(status_code=404, detail="分享链接无效")
+    idx = _share_index_load()
+    ent = idx.get(tok) if isinstance(idx.get(tok), dict) else {}
+    sid = str(ent.get("sid") or "")
+    if not re.fullmatch(r"[0-9A-Za-z_-]{1,64}", sid or ""):
+        _share_drop_token(tok)
+        raise HTTPException(status_code=404, detail="分享链接已失效（原谱已删除或已取消分享）")
+    p = SCORE_DIR / (sid + ".json")
+    if not p.exists():
+        _share_drop_token(tok)
+        raise HTTPException(status_code=404, detail="分享链接已失效（原谱已删除或已取消分享）")
+    try:
+        blob = json.loads(p.read_text(encoding="utf-8"))
+    except Exception:
+        raise HTTPException(status_code=500, detail="这条谱读不出来，文件可能损坏")
+    if str((blob.get("share") or {}).get("token") or "") != tok:
+        _share_drop_token(tok)
+        raise HTTPException(status_code=404, detail="分享链接已失效（已取消分享）")
+    return blob
+
+
+@app.post("/api/scores/{sid}/share")
+def api_score_share(sid: str):
+    """生成（或取回已有的）只读分享链接。幂等：同一首谱重复点分享拿到同一个 token。"""
+    p = _score_path(sid)
+    try:
+        with _SHARE_LOCK:
+            d = json.loads(p.read_text(encoding="utf-8"))
+            sh = d.get("share") if isinstance(d.get("share"), dict) else {}
+            tok = str(sh.get("token") or "")
+            idx = _share_index_load()
+            ok = (bool(re.fullmatch(r"[0-9a-f]{12}", tok))
+                  and isinstance(idx.get(tok), dict) and idx[tok].get("sid") == sid)
+            if not ok:
+                tok = secrets.token_hex(6)
+                while tok in idx:
+                    tok = secrets.token_hex(6)
+                now = time.time()
+                d["share"] = {"token": tok, "createdAt": now}
+                tmp_p = p.with_suffix(".tmp")
+                tmp_p.write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
+                tmp_p.replace(p)
+                idx[tok] = {"sid": sid, "createdAt": now}
+                _share_index_save(idx)
+        return {"ok": True, "token": tok, "path": "/s/" + tok, "shared": True}
+    except HTTPException:
+        raise
+    except Exception:
+        traceback.print_exc()
+        raise HTTPException(status_code=500, detail="生成分享链接失败")
+
+
+@app.delete("/api/scores/{sid}/share")
+def api_score_unshare(sid: str):
+    """取消分享：链接立刻失效（不可恢复，需要时再点分享会生成新链接）。"""
+    p = _score_path(sid)
+    try:
+        with _SHARE_LOCK:
+            d = json.loads(p.read_text(encoding="utf-8"))
+            tok = str((d.get("share") or {}).get("token") or "")
+            if "share" in d:
+                d.pop("share", None)
+                tmp_p = p.with_suffix(".tmp")
+                tmp_p.write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
+                tmp_p.replace(p)
+            if tok:
+                _share_drop_token(tok)
+            _share_drop_sid(sid)
+        return {"ok": True, "id": sid, "shared": False}
+    except HTTPException:
+        raise
+    except Exception:
+        traceback.print_exc()
+        raise HTTPException(status_code=500, detail="取消分享失败")
+
+
+@app.get("/api/share/{token}")
+def api_share_get(token: str):
+    """分享页的数据接口（给二次开发 / 小程序 / 网页嵌入用）。"""
+    blob = _share_resolve(token)
+    pl = _share_payload(blob)
+    pl["ok"] = True
+    pl["token"] = token
+    return pl
+
+
+@app.get("/s/{token}")
+def share_page(token: str, dl: int = 0):
+    """只读分享页。?dl=1 → 作为独立 HTML 文件下载（发微信 / QQ，离线也能看简谱、试听）。"""
+    blob = _share_resolve(token)
+    pl = _share_payload(blob)
+    try:
+        import share_page as SHP
+        html = SHP.build_share_html(pl)
+    except Exception:
+        traceback.print_exc()
+        raise HTTPException(status_code=500, detail="分享页生成失败")
+    headers = {"Cache-Control": "no-store"}
+    if dl:
+        fn = re.sub(r'[\\/:*?"<>|\r\n\t]+', '_', str(pl.get("title") or "曲谱")).strip()[:60] or "曲谱"
+        headers["Content-Disposition"] = (
+            'attachment; filename="pickscore-share.html"; filename*=UTF-8\'\''
+            + quote(fn + "-拾谱分享.html"))
+    return HTMLResponse(html, headers=headers)
 
 
 class ScoreRenameIn(BaseModel):
@@ -2428,7 +2628,7 @@ class ScoreRenameIn(BaseModel):
 
 
 def _score_rename(sid: str, raw_title: str):
-    """v0.34.3：曲谱库改名——只改 title（顶层 + result.title），不动 updatedAt，列表顺序不变。"""
+    """v0.35.0：曲谱库改名——只改 title（顶层 + result.title），不动 updatedAt，列表顺序不变。"""
     p = _score_path(sid)
     title = re.sub(r"\s+", " ", str(raw_title or "")).strip()[:60]
     if not title:
@@ -2461,7 +2661,8 @@ def _score_rename(sid: str, raw_title: str):
                                 for c in (res.get("chords") or [])],
                         tempo_marks=dict(res.get("tempoMarks") or {}),
                         bars_per_line=max(0, min(32, int(res.get("barsPerLine") or 0))),
-                        hand_span=_hand_span(res.get("handSpan")))
+                        hand_span=_hand_span(res.get("handSpan")),
+                        finger=bool(res.get("finger")))
             except Exception:
                 traceback.print_exc()
             # MusicXML 里的曲名（专业谱面视图 / 导出用）；老条目没存 musicxml 的不重出
@@ -2517,7 +2718,7 @@ def api_score_rename_post(sid: str, body: ScoreRenameIn):
 def _hand_mode(hand, left_hand=True) -> str:
     """左右手分谱开关归一化：both（合谱）/ right（右手分谱）/ left（左手分谱）。
 
-    v0.34.3 起前端传 hand；v0.34.3 的老前端只传 leftHand（布尔），按它换算：
+    v0.35.0 起前端传 hand；v0.35.0 的老前端只传 leftHand（布尔），按它换算：
     leftHand=False → right。两者都没给 → both。
     """
     h = str(hand or "").strip().lower()
@@ -2527,7 +2728,7 @@ def _hand_mode(hand, left_hand=True) -> str:
 
 
 def _hand_span(v) -> int:
-    """手型跨度归一化（v0.34.3；v0.34.3 起上限为一个八度）：空 / 非法 / <=0 → 12（一个八度，1·3·5 指法）。"""
+    """手型跨度归一化（v0.35.0；v0.35.0 起上限为一个八度）：空 / 非法 / <=0 → 12（一个八度，1·3·5 指法）。"""
     try:
         return HM.norm_span(v)
     except Exception:
@@ -2544,10 +2745,11 @@ class PrintIn(BaseModel):
     gridSubdiv: int = 4
     chords: list = []          # 和弦符号（{start,label}），打印版也要带着
     tempoMarks: dict = {}      # 速度记号 {bar: "rit"|"accel"}，打印版也要带着
-    leftHand: bool = True      # 旧字段（v0.34.3）：False = 只出右手，等价 hand="right"
-    hand: str = ""             # both / right / left（v0.34.3 左右手分谱）
-    barsPerLine: int = 0       # v0.34.3 每行固定小节数（0=自动）
-    handSpan: int = 0          # v0.34.3 手型跨度（极限半音数，默认 / 上限 12 = 一个八度，1·3·5 指法）
+    leftHand: bool = True      # 旧字段（v0.35.0）：False = 只出右手，等价 hand="right"
+    hand: str = ""             # both / right / left（v0.35.0 左右手分谱）
+    barsPerLine: int = 0       # v0.35.0 每行固定小节数（0=自动）
+    handSpan: int = 0          # v0.35.0 手型跨度（极限半音数，默认 / 上限 12 = 一个八度，1·3·5 指法）
+    finger: bool = False       # v0.35.0 指法标注（1–5 指小数字）
 
 
 @app.post("/api/jianpu-print")
@@ -2573,7 +2775,8 @@ async def api_jianpu_print(body: PrintIn):
                                      chords=[{"start": c.get("start"), "label": c.get("label")}
                                              for c in (body.chords or [])],
                                      tempo_marks=dict(body.tempoMarks or {}),
-                                     bars_per_line=_bpl, hand_span=hspan))
+                                     bars_per_line=_bpl, hand_span=hspan,
+                                     finger=bool(body.finger)))
         if isinstance(pages, str):
             pages = [pages]
         blocks = "\n".join(f'<div class="page">{p}</div>' for p in pages)
@@ -2618,10 +2821,11 @@ class RebuildIn(BaseModel):
     scoreId: str = ""          # 来自曲谱库的话带上 id，改完顺手把库里那份也更新
     autoSave: bool = False     # 只有「用户刚传了一份 MIDI」才允许自动建档；
                                # 改谱重排、批处理、打印预览都不许往库里塞东西
-    leftHand: bool = True      # 旧字段（v0.34.3）：False = 只出右手，等价 hand="right"
-    hand: str = ""             # both / right / left（v0.34.3 左右手分谱；空 = 看 leftHand）
-    barsPerLine: int = 0       # v0.34.3 每行固定小节数（0=自动）
-    handSpan: int = 0          # v0.34.3 手型跨度（极限半音数，默认 / 上限 12 = 一个八度，1·3·5 指法）
+    leftHand: bool = True      # 旧字段（v0.35.0）：False = 只出右手，等价 hand="right"
+    hand: str = ""             # both / right / left（v0.35.0 左右手分谱；空 = 看 leftHand）
+    barsPerLine: int = 0       # v0.35.0 每行固定小节数（0=自动）
+    handSpan: int = 0          # v0.35.0 手型跨度（极限半音数，默认 / 上限 12 = 一个八度，1·3·5 指法）
+    finger: bool = False       # v0.35.0 指法标注（简谱数字上方标 1–5 指）
 
 
 @app.post("/api/rebuild")
@@ -2695,7 +2899,7 @@ async def api_rebuild(body: RebuildIn):
                     item["gr"] = [int(x) for x in n["gr"]][:4]
                 except Exception:
                     pass
-            # v0.34.3：手动改左右手（1 右 / 2 左）必须原样带回去，
+            # v0.35.0：手动改左右手（1 右 / 2 左）必须原样带回去，
             # 不然改个音高就把用户手动锁定的手别冲掉，谱面/试听又跳回自动。
             try:
                 _fh = int(n.get("fixHand") or 0)
@@ -2713,8 +2917,8 @@ async def api_rebuild(body: RebuildIn):
         key_sig = dict((l, 1) for l in sig_letters(fifths))
         title = (body.title or "未命名")[:60]
         hm = _hand_mode(body.hand, body.leftHand)      # both / right / left
-        _bpl = max(0, min(32, int(body.barsPerLine or 0)))   # v0.34.3 每行固定小节数
-        hspan = _hand_span(body.handSpan)                    # v0.34.3 手型跨度
+        _bpl = max(0, min(32, int(body.barsPerLine or 0)))   # v0.35.0 每行固定小节数
+        hspan = _hand_span(body.handSpan)                    # v0.35.0 手型跨度
 
         abc, abc_map = await run_in_threadpool(
             lambda: build_abc(notes, title=title, key_name=body.keyName or "C",
@@ -2733,7 +2937,8 @@ async def api_rebuild(body: RebuildIn):
                                          chords=[{"start": c.get("start"), "label": c.get("label")}
                                                  for c in (body.chords or [])],
                                          tempo_marks=dict(body.tempoMarks or {}),
-                                         bars_per_line=_bpl, hand_span=hspan))
+                                         bars_per_line=_bpl, hand_span=hspan,
+                                         finger=bool(body.finger)))
         except Exception:
             traceback.print_exc()
         # 改完谱一定要重出 MusicXML：专业谱面视图（Verovio）和导出都读它，
@@ -2780,6 +2985,7 @@ async def api_rebuild(body: RebuildIn):
                     "hand": hm,
                     "handSpan": hspan,
                     "barsPerLine": _bpl,
+                    "finger": bool(body.finger),   # v0.35.0 指法标注
                 })
                 if xml is not None:
                     _res["musicxml"] = xml
@@ -2808,6 +3014,7 @@ async def api_rebuild(body: RebuildIn):
                     "hand": hm,
                     "handSpan": hspan,
                     "barsPerLine": _bpl,
+                    "finger": bool(body.finger),
                 }, title=title, audio_sha1="midi:" + hashlib.sha1(
                     json.dumps([(n["start"], n["dur"], n["midi"]) for n in notes[:400]],
                                separators=(",", ":")).encode()).hexdigest()[:12])
@@ -2818,6 +3025,7 @@ async def api_rebuild(body: RebuildIn):
                 "gridSubdiv": sub,
                     "tempoMarks": dict(body.tempoMarks or {}),
                 "scoreId": _sid, "hand": hm, "barsPerLine": _bpl, "handSpan": hspan,
+                "finger": bool(body.finger),
                 "totalUnits": max(n["start"] + n["dur"] for n in notes)}
     except HTTPException:
         raise
@@ -2973,7 +3181,7 @@ async def api_from_url(body: UrlIn, job: str = ""):
 
 
 # ============================================================
-# 本地音色样本（v0.34.3）：试听的「真实音色」不再依赖外网
+# 本地音色样本（v0.35.0）：试听的「真实音色」不再依赖外网
 #   外网音源站（tonejs.github.io / cdn.jsdelivr.net/gh / raw.githubusercontent）
 #   在部分网络不可达（实测用户本机：DNS 失败或超时）。以前前端取 29 个锚点样本
 #   要卡「正在取真实音色 4/29」两分钟以上才退回合成音。
