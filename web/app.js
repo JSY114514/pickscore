@@ -1883,6 +1883,31 @@ function followBarAt(t){
   return lo;
 }
 
+/* v0.32.0：跟播翻页的「莫名卡一下」——followPaint 遇到还没排的页会现场调 ABCJS.renderAbc 同步重排
+   （几十到上百毫秒），正好卡在翻页 / 自动滚动那一帧。开播时先把起播小节往后的接下来 3 页
+   分片（每片隔 60ms，不抢首帧）提前排好，翻页时只挪覆盖层不再重排。
+   'pro' 五线谱视图另有 proPreRender 预排，这里不管。 */
+var followWarm = { token: 0 };
+function followWarmPages(fromBar){
+  if (state.view === 'pro' || !follow.seq || !follow.seq.length) return;
+  var host = document.getElementById('staffView');
+  if (!host) return;
+  var tok = ++followWarm.token;
+  var pages = [], last = -1, b0 = Math.max(0, fromBar || 0);
+  for (var b = b0; b < follow.seq.length && pages.length < 3; b++){
+    var pg = follow.seq[b].page;
+    if (pg !== last){ pages.push(pg); last = pg }
+  }
+  var i = 0;
+  function step(){
+    if (tok !== followWarm.token || i >= pages.length) return;
+    var el = host.children[pages[i++]];
+    try { if (el && !el._done) paintPage(el) } catch(e){}
+    setTimeout(step, 60);
+  }
+  setTimeout(step, 60);
+}
+
 function ensureOverlay(el){
   var svg = el.querySelector('svg');
   if (!svg) return null;
@@ -4068,6 +4093,7 @@ function playNoteSequence(opt){
   if (vw && state.notes && state.notes.length) vw.classList.add('sticky');   /* 播放中键盘吸底，翻页也看得见 */
   syncPlayBtn();
   followStart(ctx, t0, base);          /* 谱面跟着走 */
+  if (typeof followWarmPages === 'function') followWarmPages(followBarAt(base));   /* v0.32.0：提前排好接下来几页，翻页不卡 */
 
   var idx = 0, beatIdx = 0;
   /* 分窗调度：只提前 0.9 秒铺节点，长曲也不会一次建上万个源 */
@@ -4330,9 +4356,33 @@ function vkbInit(){
    试听时音符从上往下落到 88 键琴键上：右手薄荷绿、左手天蓝；正在发声的音提亮 + 对应琴键点亮。
    数据同样取 synth.keyEvs（和发声 / 键盘亮键同源），时间 rel = ctx.currentTime - t0，暂停随 AudioContext 冻结。
    停止 / 没在播时画静态预览（当前谱面开头将要落的音）；没谱时给提示文字。 */
-var WF_SPEED = 150;              // 下落速度 px/s（CSS 像素）
-var wf = { on: true, W: 0, H: 0, dpr: 1, keyH: 44, speed: WF_SPEED, look: 1.6,
-           geom: null, strip: null, evs: [], previewEvs: [], idx: 0, act: [], lastRel: null, dirty: true };
+var WF_SPEED = 170;              // 下落速度 px/s（桌面画布 380 高时）；矮画布（手机 240）用 130
+var wf = { on: true, W: 0, H: 0, dpr: 1, keyH: 64, speed: WF_SPEED, look: 1.8,
+           geom: null, strip: null, bg: null, topFade: null, lit: null, sprites: null, glow: null, hitGrad: null,
+           cv: null, ctx: null, evs: [], previewEvs: [], idx: 0, act: [], lastRel: null, dirty: true };
+
+/* v0.32.0 瀑布流 2.0：所有逐帧昂贵操作（shadowBlur、每个音现建渐变、整幅渐变背景）都挪到
+   wfResize 时预渲染成离屏画布，每帧只做 drawImage + 几次 fillRect —— 密集谱（月光三）也不掉帧、不卡顿：
+   · wf.bg      背景：深蓝渐变 + 黑键列暗轨道 + 白键分隔 + C 八度线 + 命中区上方辉光 + 琴条上沿暗影
+   · wf.strip   底部 88 键琴条（白键立体渐变 + 顶部受光、黑键高光边 + 底影、带描边八度字）
+   · wf.lit     点亮的键 4 张（右/左 × 白/黑）：渐变键面 + 顶部高光，贴进键位
+   · wf.sprites 音符条 9 宫格 8 张（右/左 × 常态/在响 × 白/黑）：圆角 + 立体渐变 + 顶部高光
+   · wf.glow    在响音的落点柔光（预渲染径向渐变）
+   · wf.topFade 顶部 30px 渐隐：音符从暗处浮出，不在画布上沿硬切
+   · wf.hitGrad 命中线横向渐变（中间亮两端淡） */
+var WF_COL = {
+  R: { top: '#9BF7E2', mid: '#45D9B6', bot: '#1F9E82',
+       aTop: '#E2FFF8', aMid: '#6FF2D3', aBot: '#2CC7A6' },
+  L: { top: '#C2DBFF', mid: '#6FA9FF', bot: '#3A72D8',
+       aTop: '#EEF5FF', aMid: '#93BEFF', aBot: '#4C8CEA' }
+};
+function wfOff(W, H, dpr){
+  var oc = document.createElement('canvas');
+  oc.width = Math.max(1, Math.round(W * dpr)); oc.height = Math.max(1, Math.round(H * dpr));
+  var c = oc.getContext('2d');
+  if (c) c.setTransform(dpr, 0, 0, dpr, 0, 0);
+  return { cv: oc, c: c };
+}
 
 /* 88 键几何（纯函数，单测可抽）：W 为画布 CSS 宽 → { ww: 白键宽, keys: { midi: {x, w, white} } } */
 function wfKeyGeom(W){
@@ -4387,39 +4437,172 @@ function wfRR(c, x, y, w, h, r){
 /* 底部 88 键琴键条：离屏缓存，只在尺寸变化时重画一次 */
 function wfBuildStrip(){
   var W = wf.W, kh = wf.keyH, dpr = wf.dpr, g = wf.geom;
-  var oc = document.createElement('canvas');
-  oc.width = Math.round(W * dpr); oc.height = Math.round(kh * dpr);
-  var c = oc.getContext('2d');
+  var o = wfOff(W, kh, dpr), c = o.c;
   if (!c) return null;
-  c.setTransform(dpr, 0, 0, dpr, 0, 0);
   var m, k, gr;
   for (m in g.keys){
     k = g.keys[m];
     if (!k.white) continue;
     gr = c.createLinearGradient(0, 0, 0, kh);
-    gr.addColorStop(0, '#F3F6FA'); gr.addColorStop(1, '#DCE3EC');
+    gr.addColorStop(0, '#FAFCFF'); gr.addColorStop(0.55, '#E6ECF3'); gr.addColorStop(1, '#C9D3E0');
     c.fillStyle = gr; c.fillRect(k.x, 0, k.w, kh);
-    c.strokeStyle = '#8D9BAB'; c.lineWidth = 1;
-    c.strokeRect(k.x + 0.5, 0.5, k.w - 1, kh - 1);
+    c.fillStyle = 'rgba(255,255,255,.7)'; c.fillRect(k.x + 1, 1, Math.max(0, k.w - 2), 2.5);
+    c.fillStyle = 'rgba(120,140,165,.55)'; c.fillRect(k.x + k.w - 1, 0, 1, kh);
   }
   var bh = kh * 0.62;
   for (m in g.keys){
     k = g.keys[m];
     if (k.white) continue;
     gr = c.createLinearGradient(0, 0, 0, bh);
-    gr.addColorStop(0, '#2C3848'); gr.addColorStop(1, '#121A25');
+    gr.addColorStop(0, '#3C4A5C'); gr.addColorStop(0.5, '#1D2735'); gr.addColorStop(1, '#0C121B');
     c.fillStyle = gr; c.fillRect(k.x, 0, k.w, bh);
+    c.fillStyle = 'rgba(255,255,255,.22)'; c.fillRect(k.x + 1.5, 1, Math.max(0, k.w - 3), 1.6);
+    c.fillStyle = 'rgba(0,0,0,.35)'; c.fillRect(k.x, bh - 2, k.w, 2);
   }
-  c.fillStyle = '#6C7A8B'; c.font = '9px system-ui, -apple-system, sans-serif'; c.textAlign = 'center';
+  c.font = '600 ' + (kh >= 56 ? 10 : 9) + 'px system-ui, -apple-system, sans-serif';
+  c.textAlign = 'center';
   for (m = VKB_LO; m <= VKB_HI; m++){
     if (m % 12 !== 0) continue;
     k = g.keys[m];
-    if (k) c.fillText('C' + (Math.floor(m / 12) - 1), k.x + k.w / 2, kh - 4);
+    if (!k) continue;
+    c.fillStyle = 'rgba(255,255,255,.55)'; c.fillText('C' + (Math.floor(m / 12) - 1), k.x + k.w / 2 + 0.5, kh - 5.5);
+    c.fillStyle = '#4E5E73'; c.fillText('C' + (Math.floor(m / 12) - 1), k.x + k.w / 2, kh - 6);
   }
-  return oc;
+  c.fillStyle = 'rgba(255,255,255,.16)'; c.fillRect(0, 0, W, 1);
+  return o.cv;
 }
 
-/* 按画布当前尺寸重算几何 / 离屏琴键条；隐藏（量不到宽）时返回 false */
+/* 背景（含琴轨 / 八度线 / 命中区辉光）：整幅一次性预渲染 */
+function wfBuildBg(){
+  var W = wf.W, H = wf.H, dpr = wf.dpr, g = wf.geom, hitY = H - wf.keyH;
+  var o = wfOff(W, H, dpr), c = o.c;
+  if (!c) return null;
+  var gr = c.createLinearGradient(0, 0, 0, H);
+  gr.addColorStop(0, '#0F2038'); gr.addColorStop(0.55, '#0A1526'); gr.addColorStop(1, '#070D18');
+  c.fillStyle = gr; c.fillRect(0, 0, W, H);
+  var rg = c.createRadialGradient(W * 0.5, -H * 0.25, 10, W * 0.5, -H * 0.25, H * 1.15);
+  rg.addColorStop(0, 'rgba(96,156,255,.14)'); rg.addColorStop(1, 'rgba(96,156,255,0)');
+  c.fillStyle = rg; c.fillRect(0, 0, W, hitY);
+  var m, k;
+  c.fillStyle = 'rgba(255,255,255,.035)';
+  for (m = VKB_LO; m <= VKB_HI; m++){
+    k = g.keys[m];
+    if (k && k.white) c.fillRect(k.x, 0, 1, hitY);
+  }
+  c.fillStyle = 'rgba(0,0,0,.26)';
+  for (m = VKB_LO; m <= VKB_HI; m++){
+    k = g.keys[m];
+    if (k && !k.white) c.fillRect(k.x, 0, k.w, hitY);
+  }
+  c.fillStyle = 'rgba(111,227,196,.16)';
+  for (m = VKB_LO; m <= VKB_HI; m++){
+    if (m % 12 !== 0) continue;
+    k = g.keys[m];
+    if (k) c.fillRect(k.x, 0, 1, hitY);
+  }
+  var hg = c.createLinearGradient(0, hitY - 90, 0, hitY);
+  hg.addColorStop(0, 'rgba(62,211,174,0)'); hg.addColorStop(0.7, 'rgba(62,211,174,.05)'); hg.addColorStop(1, 'rgba(62,211,174,.13)');
+  c.fillStyle = hg; c.fillRect(0, hitY - 90, W, 90);
+  var sg = c.createLinearGradient(0, hitY - 14, 0, hitY);
+  sg.addColorStop(0, 'rgba(0,0,0,0)'); sg.addColorStop(1, 'rgba(0,0,0,.35)');
+  c.fillStyle = sg; c.fillRect(0, hitY - 14, W, 14);
+  return o.cv;
+}
+
+/* 顶部 30px 渐隐（颜色 = 背景最上沿色） */
+function wfBuildTopFade(){
+  var o = wfOff(wf.W, 30, wf.dpr), c = o.c;
+  if (!c) return null;
+  var g2 = c.createLinearGradient(0, 0, 0, 30);
+  g2.addColorStop(0, 'rgba(15,32,56,1)'); g2.addColorStop(1, 'rgba(15,32,56,0)');
+  c.fillStyle = g2; c.fillRect(0, 0, wf.W, 30);
+  return o.cv;
+}
+
+/* 点亮的琴键 4 张：右/左 × 白/黑 */
+function wfBuildLit(){
+  var kh = wf.keyH, dpr = wf.dpr, g = wf.geom, out = {};
+  var ww = g.ww, bw = g.ww * 0.62, bh = kh * 0.62;
+  function mk(w, h, col, rad){
+    var o = wfOff(w, h, dpr), c = o.c;
+    if (!c) return null;
+    var gr = c.createLinearGradient(0, 0, 0, h);
+    gr.addColorStop(0, col[0]); gr.addColorStop(0.5, col[1]); gr.addColorStop(1, col[2]);
+    c.fillStyle = gr; wfRR(c, 0, 0, w, h, rad); c.fill();
+    c.fillStyle = 'rgba(255,255,255,.42)';
+    wfRR(c, 1.2, 1.2, w - 2.4, Math.min(4, h * 0.12), 2); c.fill();
+    return o.cv;
+  }
+  out.Rw = mk(ww, kh, ['#C6FFF4', '#5FE9CB', '#2AB495'], 3);
+  out.Lw = mk(ww, kh, ['#E0EEFF', '#7FB3FF', '#3C78DE'], 3);
+  out.Rb = mk(bw, bh, ['#63E6C9', '#2DBB9D', '#17836C'], 2);
+  out.Lb = mk(bw, bh, ['#8BB9FF', '#4A86E8', '#2E62BE'], 2);
+  return out;
+}
+
+/* 音符条贴图（52px 高，画时 9 宫格纵向拉伸）+ 柔光晕 */
+function wfBuildSprites(){
+  var dpr = wf.dpr, g = wf.geom;
+  var ww = g.ww, bw = g.ww * 0.62;
+  var wW = Math.max(4, ww - ww * 0.08), wB = Math.max(4, bw);
+  var sp = { R: {}, L: {} };
+  function note(w, col, active){
+    var r = Math.min(6, w * 0.32), sh = 52;
+    var o = wfOff(w, sh, dpr), c = o.c;
+    if (!c) return null;
+    var gr = c.createLinearGradient(0, 0, 0, sh);
+    gr.addColorStop(0, col.top); gr.addColorStop(0.45, col.mid); gr.addColorStop(1, col.bot);
+    c.fillStyle = gr; wfRR(c, 0, 0, w, sh, r); c.fill();
+    c.fillStyle = active ? 'rgba(255,255,255,.5)' : 'rgba(255,255,255,.32)';
+    wfRR(c, 1.5, 1.5, w - 3, Math.min(3.5, sh * 0.08), 2); c.fill();
+    return { cv: o.cv, w: w, h: sh, r: r };
+  }
+  ['R', 'L'].forEach(function(h){
+    var C = WF_COL[h];
+    var aC = { top: C.aTop, mid: C.aMid, bot: C.aBot };
+    sp[h].w0 = note(wW, C, false); sp[h].w1 = note(wW, aC, true);
+    sp[h].b0 = note(wB, C, false); sp[h].b1 = note(wB, aC, true);
+  });
+  wf.sprites = sp;
+  var glow = {};
+  ['R', 'L'].forEach(function(h){
+    var s = 96, o = wfOff(s, s, dpr), c = o.c;
+    if (!c) return;
+    var col = h === 'R' ? '62,211,174' : '106,166,255';
+    var rg = c.createRadialGradient(s / 2, s / 2, 2, s / 2, s / 2, s / 2);
+    rg.addColorStop(0, 'rgba(' + col + ',.55)'); rg.addColorStop(0.55, 'rgba(' + col + ',.18)'); rg.addColorStop(1, 'rgba(' + col + ',0)');
+    c.fillStyle = rg; c.fillRect(0, 0, s, s);
+    glow[h] = o.cv;
+  });
+  wf.glow = glow;
+}
+
+function wfMakeHitGrad(){
+  var c = wf.ctx;
+  if (!c) return null;
+  var gr = c.createLinearGradient(0, 0, wf.W, 0);
+  gr.addColorStop(0, 'rgba(140,240,215,0)');
+  gr.addColorStop(0.08, 'rgba(140,240,215,.12)');
+  gr.addColorStop(0.5, 'rgba(175,248,230,.9)');
+  gr.addColorStop(0.92, 'rgba(140,240,215,.12)');
+  gr.addColorStop(1, 'rgba(140,240,215,0)');
+  return gr;
+}
+
+/* 9 宫格纵向贴图：上下圆角帽 + 中间拉伸（spr 是 dpr 倍像素的离屏画布，r 为圆角 CSS px） */
+function wfDrawSpr(c, spr, x, y, w, h, dpr){
+  var r = spr.r, sw = spr.cv.width, sh = spr.cv.height;
+  var capPx = Math.round(r * dpr), midPx = sh - capPx * 2;
+  if (h >= r * 2 + 2 && midPx > 0){
+    c.drawImage(spr.cv, 0, 0, sw, capPx, x, y, w, r);
+    c.drawImage(spr.cv, 0, capPx, sw, midPx, x, y + r, w, h - r * 2);
+    c.drawImage(spr.cv, 0, sh - capPx, sw, capPx, x, y + h - r, w, r);
+  } else {
+    c.drawImage(spr.cv, 0, 0, sw, sh, x, y, w, h);
+  }
+}
+
+/* 按画布当前尺寸重算几何 / 离屏资源；隐藏（量不到宽）时返回 false */
 function wfResize(){
   var cv = document.getElementById('wfCv');
   if (!cv) return false;
@@ -4427,79 +4610,76 @@ function wfResize(){
   if (!W || !H) return false;
   var dpr = Math.min(2, window.devicePixelRatio || 1);
   if (wf.W !== W || wf.H !== H || wf.dpr !== dpr){
-    cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
-    wf.W = W; wf.H = H; wf.dpr = dpr;
+    if (wf.W !== W || wf.H !== H) cv.width = Math.round(W * dpr), cv.height = Math.round(H * dpr);
+    wf.W = W; wf.H = H; wf.dpr = dpr; wf.cv = cv; wf.ctx = cv.getContext('2d');
     wf.geom = wfKeyGeom(W);
-    wf.keyH = W < 640 ? 34 : 44;
+    wf.keyH = H >= 320 ? 64 : 40;
+    wf.speed = H >= 320 ? WF_SPEED : 130;
     wf.look = (H - wf.keyH) / wf.speed;
     wf.strip = wfBuildStrip();
+    wf.bg = wfBuildBg();
+    wf.topFade = wfBuildTopFade();
+    wf.lit = wfBuildLit();
+    wfBuildSprites();
+    wf.hitGrad = wfMakeHitGrad();
   }
   return true;
 }
 
-/* 画一帧：preview=true 时画静态预览（不点亮琴键、不发光）；否则按当前时间 rel 画下落音符 + 命中 */
+/* 画一帧：preview=true 时画静态预览（不点亮琴键、不发光）；否则按当前时间 rel 画下落音符 + 命中。
+   每帧只做 drawImage / fillRect：不建渐变、不用 shadowBlur、不碰 DOM（cv/ctx 在 wfResize 缓存）。 */
 function wfDraw(rel, preview){
-  var cv = document.getElementById('wfCv');
+  var cv = wf.cv || (wf.cv = document.getElementById('wfCv'));
   if (!cv || !wf.geom) return;
-  var c = cv.getContext('2d');
+  var c = wf.ctx || (wf.ctx = cv.getContext('2d'));
   if (!c) return;
   var W = wf.W, H = wf.H, dpr = wf.dpr, g = wf.geom, kh = wf.keyH, hitY = H - kh, sp = wf.speed;
-  c.setTransform(dpr, 0, 0, dpr, 0, 0);
-  c.save();
   c.setTransform(1, 0, 0, 1, 0, 0);
-  c.clearRect(0, 0, cv.width, cv.height);
-  c.restore();
-  var bg = c.createLinearGradient(0, 0, 0, H);
-  bg.addColorStop(0, '#0C1728'); bg.addColorStop(1, '#08101C');
-  c.fillStyle = bg; c.fillRect(0, 0, W, H);
-  /* 八度竖线：每个 C 左缘 */
-  c.fillStyle = 'rgba(255,255,255,.045)';
-  for (var m = VKB_LO; m <= VKB_HI; m++){
-    if (m % 12 !== 0) continue;
-    var kc = g.keys[m];
-    if (kc) c.fillRect(kc.x, 0, 1, hitY);
-  }
+  c.globalAlpha = 1; c.globalCompositeOperation = 'source-over';
+  if (wf.bg) c.drawImage(wf.bg, 0, 0);
+  else { c.fillStyle = '#0A1526'; c.fillRect(0, 0, cv.width, cv.height) }
+  c.setTransform(dpr, 0, 0, dpr, 0, 0);
   var evs = preview ? (wf.previewEvs || []) : (wf.act || []);
   var hl = handLevels();
-  var i, ev, r, kk, gr, isR;
-  /* 先白键上的音、后黑键上的音（黑键条压在相邻白键之上） */
-  for (var pass = 0; pass < 2; pass++){
+  var sps = wf.sprites, i, ev, r, kk, isR, hk, spr;
+  /* 在响音：先在命中线上方铺一层柔光（预渲染径向渐变贴图便宜，替代 shadowBlur） */
+  if (!preview && wf.glow){
     for (i = 0; i < evs.length; i++){
       ev = evs[i];
       if (ev.hand === 1 && hl.R <= 0.001) continue;
       if (ev.hand === 2 && hl.L <= 0.001) continue;
-      kk = g.keys[ev.midi];
-      if (!kk || (kk.white ? 1 : 0) !== pass) continue;
       r = wfNoteRect(ev, rel, hitY, sp, g);
-      if (!r) continue;
-      isR = (ev.hand !== 2);
-      c.globalAlpha = preview ? 0.42 : 1;
-      if (r.active && !preview){
-        c.shadowColor = isR ? 'rgba(62,211,174,.85)' : 'rgba(106,166,255,.85)';
-        c.shadowBlur = 14;
-      } else c.shadowBlur = 0;
-      gr = c.createLinearGradient(0, r.y, 0, r.y + r.h);
-      if (isR){
-        gr.addColorStop(0, r.active ? '#B4FFEC' : '#7BF0D2');
-        gr.addColorStop(1, r.active ? '#3ED3AE' : '#2BB795');
-      } else {
-        gr.addColorStop(0, r.active ? '#CBE0FF' : '#A9CCFF');
-        gr.addColorStop(1, r.active ? '#6AA6FF' : '#4B8BE8');
+      if (!r || !r.active) continue;
+      kk = g.keys[ev.midi];
+      hk = ev.hand === 2 ? 'L' : 'R';
+      var gw = Math.max(56, r.w * 3.2), gh = Math.min(76, hitY * 0.5);
+      c.drawImage(wf.glow[hk], kk.x + kk.w / 2 - gw / 2, hitY - gh * 0.6, gw, gh);
+    }
+  }
+  /* 音符条：先白键后黑键（黑键条压在相邻白键之上）；贴 9 宫格精灵 */
+  if (sps){
+    for (var pass = 0; pass < 2; pass++){
+      for (i = 0; i < evs.length; i++){
+        ev = evs[i];
+        if (ev.hand === 1 && hl.R <= 0.001) continue;
+        if (ev.hand === 2 && hl.L <= 0.001) continue;
+        kk = g.keys[ev.midi];
+        if (!kk || (kk.white ? 1 : 0) !== pass) continue;
+        r = wfNoteRect(ev, rel, hitY, sp, g);
+        if (!r) continue;
+        isR = (ev.hand === 2) ? false : true;
+        hk = isR ? 'R' : 'L';
+        spr = sps[hk][(kk.white ? 'w' : 'b') + (r.active && !preview ? 1 : 0)];
+        if (!spr) continue;
+        c.globalAlpha = preview ? 0.42 : 1;
+        wfDrawSpr(c, spr, r.x, r.y, r.w, r.h, dpr);
+        c.globalAlpha = 1;
       }
-      c.fillStyle = gr;
-      wfRR(c, r.x, r.y, r.w, r.h, Math.min(4, r.w * 0.3));
-      c.fill();
-      c.shadowBlur = 0;
-      /* 顶部高光边 */
-      c.fillStyle = 'rgba(255,255,255,' + (preview ? '.18' : '.34') + ')';
-      wfRR(c, r.x + 1, r.y + 1, Math.max(0, r.w - 2), Math.min(3, r.h - 2), 1.5);
-      c.fill();
-      c.globalAlpha = 1;
     }
   }
   /* 琴键条盖在音符落点上方：音符沉到命中线以下就被琴键「吃掉」 */
   if (wf.strip) c.drawImage(wf.strip, 0, hitY, W, kh);
-  /* 正在发声的音：琴键条上对应键点亮（右手薄荷绿 / 左手天蓝） */
+  /* 正在发声的音：琴键条上对应键点亮 + 击键 0.16 s 闪光 */
   if (!preview){
     for (i = 0; i < evs.length; i++){
       ev = evs[i];
@@ -4509,20 +4689,25 @@ function wfDraw(rel, preview){
       var ak = g.keys[ev.midi];
       if (!ak) continue;
       var ah = ak.white ? kh : kh * 0.62;
-      var ag = c.createLinearGradient(0, hitY, 0, hitY + ah);
-      if (ev.hand === 2){
-        ag.addColorStop(0, ak.white ? '#A9CCFF' : '#5E9BF5'); ag.addColorStop(1, ak.white ? '#5E9BFF' : '#3A74DC');
-      } else {
-        ag.addColorStop(0, ak.white ? '#7BF0D2' : '#3ED3AE'); ag.addColorStop(1, ak.white ? '#2FC7A5' : '#1C9C80');
+      var ls = wf.lit && wf.lit[(ev.hand === 2 ? 'L' : 'R') + (ak.white ? 'w' : 'b')];
+      if (ls) c.drawImage(ls, ak.x, hitY, ak.w, ah);
+      else {
+        c.fillStyle = ev.hand === 2 ? (ak.white ? '#7FB1FF' : '#4A86E8') : (ak.white ? '#5CE8C8' : '#2BB89A');
+        if (ak.white) c.fillRect(ak.x + 1, hitY, ak.w - 2, ah - 1);
+        else c.fillRect(ak.x, hitY, ak.w, ah);
       }
-      c.fillStyle = ag;
-      if (ak.white) c.fillRect(ak.x + 1, hitY, ak.w - 2, ah - 1);
-      else c.fillRect(ak.x, hitY, ak.w, ah);
+      var age = rel - ev.t;
+      if (age >= 0 && age < 0.16){
+        var fa = 1 - age / 0.16;
+        c.fillStyle = 'rgba(255,255,255,' + (0.5 * fa).toFixed(3) + ')';
+        wfRR(c, ak.x + 1, hitY + 1, ak.w - 2, ah - 2, 3); c.fill();
+      }
     }
   }
-  /* 命中线 */
-  c.fillStyle = 'rgba(111,227,196,.55)';
-  c.fillRect(0, hitY - 1, W, 1.5);
+  /* 命中线（横向渐变缓存） */
+  if (wf.hitGrad){ c.fillStyle = wf.hitGrad; c.fillRect(0, hitY - 1.2, W, 2.2) }
+  /* 顶部渐隐：音符从暗处浮出，不在上沿硬切 */
+  if (!preview && wf.topFade) c.drawImage(wf.topFade, 0, 0, W, 30);
   /* 无谱提示 */
   if (preview && !evs.length){
     c.fillStyle = '#5D6A84';
@@ -4589,13 +4774,10 @@ function wfTick(rel){
   }
   wf.idleShot = false;
   if (rel === wf.lastRel) return;          /* 暂停：音频时钟不走，画面也冻住 */
-  var evs = wf.evs, i;
+  var evs = wf.evs, i, n = 0;
   while (wf.idx < evs.length && evs[wf.idx].t <= rel + wf.look + 0.05) wf.act.push(evs[wf.idx++]);
-  if (wf.act.length){
-    var keep = [];
-    for (i = 0; i < wf.act.length; i++) if (wf.act[i].e > rel) keep.push(wf.act[i]);
-    wf.act = keep;
-  }
+  for (i = 0; i < wf.act.length; i++) if (wf.act[i].e > rel) wf.act[n++] = wf.act[i];
+  wf.act.length = n;
   wf.lastRel = rel;
   wfDraw(rel, false);
 }
