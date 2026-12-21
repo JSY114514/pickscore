@@ -4371,18 +4371,18 @@ var wf = { on: true, W: 0, H: 0, dpr: 1, keyH: 64, speed: WF_SPEED, look: 1.8,
 
 /* v0.32.0 瀑布流 2.0：所有逐帧昂贵操作（shadowBlur、每个音现建渐变、整幅渐变背景）都挪到
    wfResize 时预渲染成离屏画布，每帧只做 drawImage + 几次 fillRect —— 密集谱（月光三）也不掉帧、不卡顿：
-   · wf.bg      背景：深蓝渐变 + 黑键列暗轨道 + 白键分隔 + C 八度线 + 命中区上方辉光 + 琴条上沿暗影
-   · wf.strip   底部 88 键琴条（白键立体渐变 + 顶部受光、黑键高光边 + 底影、带描边八度字）
-   · wf.lit     点亮的键 4 张（右/左 × 白/黑）：渐变键面 + 顶部高光，贴进键位
+   · wf.bg      背景：深蓝渐变 + 白键分隔 + C 八度线 + 命中区上方辉光 + 琴条上沿暗影（v0.33.1 去掉黑键列暗条）
+   · wf.strip   底部 88 键琴条（v0.33.1 照搬试听键盘 .vkb 配色 / 描边 / 底部圆角 + C 八度字）
+   · wf.lit     点亮的键 4 张（右/左 × 白/黑）：试听键盘 .on.hr/.hl 同款渐变 + 描边 + 外发光
    · wf.sprites 音符条 9 宫格 8 张（右/左 × 常态/在响 × 白/黑）：圆角 + 立体渐变 + 顶部高光
    · wf.glow    在响音的落点柔光（预渲染径向渐变）
    · wf.topFade 顶部 30px 渐隐：音符从暗处浮出，不在画布上沿硬切
    · wf.hitGrad 命中线横向渐变（中间亮两端淡） */
 var WF_COL = {
-  R: { top: '#9BF7E2', mid: '#45D9B6', bot: '#1F9E82',
-       aTop: '#E2FFF8', aMid: '#6FF2D3', aBot: '#2CC7A6' },
-  L: { top: '#C2DBFF', mid: '#6FA9FF', bot: '#3A72D8',
-       aTop: '#EEF5FF', aMid: '#93BEFF', aBot: '#4C8CEA' }
+  R: { top: '#9BF7E2', mid: '#45D9B6', bot: '#1F9E82', edge: 'rgba(8,66,54,.55)',
+       aTop: '#E2FFF8', aMid: '#6FF2D3', aBot: '#2CC7A6', aEdge: 'rgba(8,84,70,.55)' },
+  L: { top: '#C2DBFF', mid: '#6FA9FF', bot: '#3A72D8', edge: 'rgba(16,44,96,.55)',
+       aTop: '#EEF5FF', aMid: '#93BEFF', aBot: '#4C8CEA', aEdge: 'rgba(18,54,120,.55)' }
 };
 function wfOff(W, H, dpr){
   var oc = document.createElement('canvas');
@@ -4423,7 +4423,9 @@ function wfNoteRect(ev, rel, hitY, speed, geom){
   var yBot = hitY - (ev.t - rel) * speed;      // 起音时刻 → 底边
   var yTop = hitY - (ev.e - rel) * speed;      // 结束时刻 → 顶边
   if (yTop >= hitY || yBot <= 0) return null;  // 已沉到命中线以下 / 还在画布上方
-  var pad = k.white ? k.w * 0.04 : 0;
+  /* v0.33.1：音符条只在自己的键位里居中收窄（左右各留 7%）——不越界到相邻键列，
+     尤其不再压到黑键那一列上；黑键音条与黑键同宽对齐。 */
+  var pad = k.white ? k.w * 0.07 : 0;
   var h = yBot - yTop;
   if (h < 6) h = 6;                            // 极短音也留 6px 可见高度（底边仍对齐起音）
   return { x: k.x + pad, y: yBot - h, w: k.w - pad * 2, h: h, active: (ev.t <= rel && ev.e > rel) };
@@ -4442,45 +4444,95 @@ function wfRR(c, x, y, w, h, r){
   c.closePath();
 }
 
-/* 底部 88 键琴键条：离屏缓存，只在尺寸变化时重画一次 */
+/* 只圆底部两个角的键帽路径（琴键贴纸用：顶部平、底部圆，和 .vkb .wk/.bk 一致） */
+function wfKeyPath(c, x, y, w, h, r){
+  if (r > w / 2) r = w / 2;
+  if (r > h / 2) r = h / 2;
+  if (r < 0) r = 0;
+  c.beginPath();
+  c.moveTo(x, y);
+  c.lineTo(x + w, y);
+  c.lineTo(x + w, y + h - r);
+  c.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  c.lineTo(x + r, y + h);
+  c.quadraticCurveTo(x, y + h, x, y + h - r);
+  c.closePath();
+}
+
+/* 底部 88 键琴键条：离屏缓存，只在尺寸变化时重画一次。
+   v0.33.1：整套配色 / 描边 / 圆角直接照搬试听键盘（.vkb .wk / .bk）——
+   白键 #F5F8FC→#E2E8F0 渐变 + 1px #93A1B1 描边 + 底部圆角、黑键 #2A3646→#141B26 + 1px #05090F 描边、
+   高 62%、底部圆角；键缝 1px，C 八度字 9px #6C7A8B。不再是上一版自造的「亮面塑料」渐变。 */
 function wfBuildStrip(){
   var W = wf.W, kh = wf.keyH, dpr = wf.dpr, g = wf.geom;
   var o = wfOff(W, kh, dpr), c = o.c;
   if (!c) return null;
   var m, k, gr;
-  for (m in g.keys){
+  var wr = Math.max(2, Math.min(5, kh * 0.078));   // 白键底部圆角（桌面 64 高 → 5）
+  var br = Math.max(2, Math.min(4, kh * 0.062));   // 黑键底部圆角（桌面 64 高 → 4）
+  c.fillStyle = '#0B1422'; c.fillRect(0, 0, W, kh);
+  /* 白键 */
+  for (m = VKB_LO; m <= VKB_HI; m++){
     k = g.keys[m];
-    if (!k.white) continue;
+    if (!k || !k.white) continue;
+    var gap = 1;
+    var x = k.x + gap * 0.5, w = k.w - gap;
     gr = c.createLinearGradient(0, 0, 0, kh);
-    gr.addColorStop(0, '#FAFCFF'); gr.addColorStop(0.55, '#E6ECF3'); gr.addColorStop(1, '#C9D3E0');
-    c.fillStyle = gr; c.fillRect(k.x, 0, k.w, kh);
-    c.fillStyle = 'rgba(255,255,255,.7)'; c.fillRect(k.x + 1, 1, Math.max(0, k.w - 2), 2.5);
-    c.fillStyle = 'rgba(120,140,165,.55)'; c.fillRect(k.x + k.w - 1, 0, 1, kh);
+    gr.addColorStop(0, '#F5F8FC'); gr.addColorStop(1, '#E2E8F0');
+    c.fillStyle = gr;
+    wfKeyPath(c, x, 0, w, kh, wr); c.fill();
+    c.lineWidth = 1; c.strokeStyle = '#93A1B1';
+    wfKeyPath(c, x + 0.5, 0.5, w - 1, kh - 0.5, Math.max(1, wr - 0.5)); c.stroke();
+    /* 键面靠上很淡的一道受光（和 DOM 键面的清爽感对齐，不做重高光） */
+    c.fillStyle = 'rgba(255,255,255,.42)';
+    c.fillRect(x + 1.5, 1, Math.max(0, w - 3), 1);
   }
+  /* 黑键 */
   var bh = kh * 0.62;
-  for (m in g.keys){
+  for (m = VKB_LO; m <= VKB_HI; m++){
     k = g.keys[m];
-    if (k.white) continue;
+    if (!k || k.white) continue;
     gr = c.createLinearGradient(0, 0, 0, bh);
-    gr.addColorStop(0, '#3C4A5C'); gr.addColorStop(0.5, '#1D2735'); gr.addColorStop(1, '#0C121B');
-    c.fillStyle = gr; c.fillRect(k.x, 0, k.w, bh);
-    c.fillStyle = 'rgba(255,255,255,.22)'; c.fillRect(k.x + 1.5, 1, Math.max(0, k.w - 3), 1.6);
-    c.fillStyle = 'rgba(0,0,0,.35)'; c.fillRect(k.x, bh - 2, k.w, 2);
+    gr.addColorStop(0, '#2A3646'); gr.addColorStop(1, '#141B26');
+    c.fillStyle = gr;
+    wfKeyPath(c, k.x, 0, k.w, bh, br); c.fill();
+    c.lineWidth = 1; c.strokeStyle = '#05090F';
+    wfKeyPath(c, k.x + 0.5, 0.5, k.w - 1, bh - 0.5, Math.max(1, br - 0.5)); c.stroke();
+    c.fillStyle = 'rgba(255,255,255,.08)';
+    c.fillRect(k.x + 1.5, 1, Math.max(0, k.w - 3), 1);
   }
-  c.font = '600 ' + (kh >= 56 ? 10 : 9) + 'px system-ui, -apple-system, sans-serif';
+  /* C 八度字（.pk-lab 同款）先烘进琴条；点亮键盖住时由 wfDraw 末尾的 cLabels 重画（对应 DOM 的 .on .pk-lab 深色加粗） */
+  c.font = wfLabelFont();
   c.textAlign = 'center';
   for (m = VKB_LO; m <= VKB_HI; m++){
     if (m % 12 !== 0) continue;
     k = g.keys[m];
     if (!k) continue;
-    c.fillStyle = 'rgba(255,255,255,.55)'; c.fillText('C' + (Math.floor(m / 12) - 1), k.x + k.w / 2 + 0.5, kh - 5.5);
-    c.fillStyle = '#4E5E73'; c.fillText('C' + (Math.floor(m / 12) - 1), k.x + k.w / 2, kh - 6);
+    c.fillStyle = '#6C7A8B';
+    c.fillText('C' + (Math.floor(m / 12) - 1), k.x + k.w / 2, kh - (kh >= 56 ? 4.5 : 3.5));
   }
-  c.fillStyle = 'rgba(255,255,255,.16)'; c.fillRect(0, 0, W, 1);
   return o.cv;
 }
 
-/* 背景（含琴轨 / 八度线 / 命中区辉光）：整幅一次性预渲染 */
+function wfLabelFont(){
+  return '600 ' + (wf.keyH >= 56 ? 9.5 : 8) + 'px system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif';
+}
+function wfBuildLabels(){
+  var out = [], g = wf.geom;
+  if (!g) return out;
+  var y = wf.keyH - (wf.keyH >= 56 ? 4.5 : 3.5);
+  for (var m = VKB_LO; m <= VKB_HI; m++){
+    if (m % 12 !== 0) continue;
+    var k = g.keys[m];
+    if (!k) continue;
+    out.push({ midi: m, x: k.x + k.w / 2, y: y, text: 'C' + (Math.floor(m / 12) - 1) });
+  }
+  return out;
+}
+
+/* 背景（含八度线 / 命中区辉光）：整幅一次性预渲染。
+   v0.33.1：去掉黑键列的通高暗条（白键音符落到那里会像「占了黑键一部分」）——
+   下落区只留白键列的细分隔线和 C 八度线，干净不打架。 */
 function wfBuildBg(){
   var W = wf.W, H = wf.H, dpr = wf.dpr, g = wf.geom, hitY = H - wf.keyH;
   var o = wfOff(W, H, dpr), c = o.c;
@@ -4496,11 +4548,6 @@ function wfBuildBg(){
   for (m = VKB_LO; m <= VKB_HI; m++){
     k = g.keys[m];
     if (k && k.white) c.fillRect(k.x, 0, 1, hitY);
-  }
-  c.fillStyle = 'rgba(0,0,0,.26)';
-  for (m = VKB_LO; m <= VKB_HI; m++){
-    k = g.keys[m];
-    if (k && !k.white) c.fillRect(k.x, 0, k.w, hitY);
   }
   c.fillStyle = 'rgba(111,227,196,.16)';
   for (m = VKB_LO; m <= VKB_HI; m++){
@@ -4527,24 +4574,38 @@ function wfBuildTopFade(){
   return o.cv;
 }
 
-/* 点亮的琴键 4 张：右/左 × 白/黑 */
+/* 点亮的琴键 4 张（右/左 × 白/黑）：v0.33.1 照搬试听键盘 .vkb .on.hr / .on.hl 的渐变、描边、底部内阴影，
+   外加一圈外发光（预渲染时用一次 shadowBlur，不进每帧）。每张四周留 pad px 给光晕，
+   cv._pad 记着，wfDraw 里按 pad 偏移贴回键位。 */
 function wfBuildLit(){
   var kh = wf.keyH, dpr = wf.dpr, g = wf.geom, out = {};
   var ww = g.ww, bw = g.ww * 0.62, bh = kh * 0.62;
-  function mk(w, h, col, rad){
-    var o = wfOff(w, h, dpr), c = o.c;
+  var pad = 12;
+  var wr = Math.max(2, Math.min(5, kh * 0.078)), br = Math.max(2, Math.min(4, kh * 0.062));
+  function mk(w, h, top, bot, edge, shade, glowCol, rad){
+    var o = wfOff(w + pad * 2, h + pad * 2, dpr), c = o.c;
     if (!c) return null;
-    var gr = c.createLinearGradient(0, 0, 0, h);
-    gr.addColorStop(0, col[0]); gr.addColorStop(0.5, col[1]); gr.addColorStop(1, col[2]);
-    c.fillStyle = gr; wfRR(c, 0, 0, w, h, rad); c.fill();
-    c.fillStyle = 'rgba(255,255,255,.42)';
-    wfRR(c, 1.2, 1.2, w - 2.4, Math.min(4, h * 0.12), 2); c.fill();
-    return o.cv;
+    var x = pad, y = pad;
+    var gr = c.createLinearGradient(0, y, 0, y + h);
+    gr.addColorStop(0, top); gr.addColorStop(1, bot);
+    c.save();
+    c.shadowColor = glowCol; c.shadowBlur = 12;
+    c.fillStyle = gr; wfKeyPath(c, x, y, w, h, rad); c.fill();
+    c.restore();
+    c.save(); wfKeyPath(c, x, y, w, h, rad); c.clip();
+    var ig = c.createLinearGradient(0, y + h - 3.5, 0, y + h);
+    ig.addColorStop(0, 'rgba(0,0,0,0)'); ig.addColorStop(1, shade);
+    c.fillStyle = ig; c.fillRect(x, y + h - 3.5, w, 3.5);
+    c.restore();
+    c.lineWidth = 1; c.strokeStyle = edge;
+    wfKeyPath(c, x + 0.5, y + 0.5, w - 1, h - 1, Math.max(1, rad - 0.5)); c.stroke();
+    var cv = o.cv; cv._pad = pad;
+    return cv;
   }
-  out.Rw = mk(ww, kh, ['#C6FFF4', '#5FE9CB', '#2AB495'], 3);
-  out.Lw = mk(ww, kh, ['#E0EEFF', '#7FB3FF', '#3C78DE'], 3);
-  out.Rb = mk(bw, bh, ['#63E6C9', '#2DBB9D', '#17836C'], 2);
-  out.Lb = mk(bw, bh, ['#8BB9FF', '#4A86E8', '#2E62BE'], 2);
+  out.Rw = mk(ww - 1, kh, '#7BF0D2', '#3ED3AE', '#2CB594', 'rgba(6,60,48,.22)', 'rgba(62,211,174,.85)', wr);
+  out.Lw = mk(ww - 1, kh, '#A9CCFF', '#6AA6FF', '#4E8CE8', 'rgba(10,40,90,.22)', 'rgba(106,166,255,.85)', wr);
+  out.Rb = mk(bw, bh, '#45E0BC', '#1F9E83', '#7BF0D2', 'rgba(4,44,36,.26)', 'rgba(62,211,174,.9)', br);
+  out.Lb = mk(bw, bh, '#7FB6FF', '#3F7EE6', '#A9CCFF', 'rgba(8,30,70,.26)', 'rgba(106,166,255,.9)', br);
   return out;
 }
 
@@ -4552,7 +4613,7 @@ function wfBuildLit(){
 function wfBuildSprites(){
   var dpr = wf.dpr, g = wf.geom;
   var ww = g.ww, bw = g.ww * 0.62;
-  var wW = Math.max(4, ww - ww * 0.08), wB = Math.max(4, bw);
+  var wW = Math.max(4, ww * 0.86), wB = Math.max(4, bw);   /* 与 wfNoteRect 对齐：白键音左右各留 7% */
   var sp = { R: {}, L: {} };
   function note(w, col, active){
     var r = Math.min(6, w * 0.32), sh = 52;
@@ -4561,13 +4622,16 @@ function wfBuildSprites(){
     var gr = c.createLinearGradient(0, 0, 0, sh);
     gr.addColorStop(0, col.top); gr.addColorStop(0.45, col.mid); gr.addColorStop(1, col.bot);
     c.fillStyle = gr; wfRR(c, 0, 0, w, sh, r); c.fill();
-    c.fillStyle = active ? 'rgba(255,255,255,.5)' : 'rgba(255,255,255,.32)';
+    c.fillStyle = active ? 'rgba(255,255,255,.46)' : 'rgba(255,255,255,.28)';
     wfRR(c, 1.5, 1.5, w - 3, Math.min(3.5, sh * 0.08), 2); c.fill();
+    /* 1px 深色描边：黑键音压在相邻白键音上时边界分明，不糊成一片 */
+    c.lineWidth = 1; c.strokeStyle = col.edge || 'rgba(6,18,32,.45)';
+    wfRR(c, 0.5, 0.5, w - 1, sh - 1, Math.max(1, r - 0.5)); c.stroke();
     return { cv: o.cv, w: w, h: sh, r: r };
   }
   ['R', 'L'].forEach(function(h){
     var C = WF_COL[h];
-    var aC = { top: C.aTop, mid: C.aMid, bot: C.aBot };
+    var aC = { top: C.aTop, mid: C.aMid, bot: C.aBot, edge: C.aEdge };
     sp[h].w0 = note(wW, C, false); sp[h].w1 = note(wW, aC, true);
     sp[h].b0 = note(wB, C, false); sp[h].b1 = note(wB, aC, true);
   });
@@ -4625,6 +4689,7 @@ function wfResize(){
     wf.speed = H >= 320 ? WF_SPEED : 130;
     wf.look = (H - wf.keyH) / wf.speed;
     wf.strip = wfBuildStrip();
+    wf.cLabels = wfBuildLabels();
     wf.bg = wfBuildBg();
     wf.topFade = wfBuildTopFade();
     wf.lit = wfBuildLit();
@@ -4687,29 +4752,47 @@ function wfDraw(rel, preview){
   }
   /* 琴键条盖在音符落点上方：音符沉到命中线以下就被琴键「吃掉」 */
   if (wf.strip) c.drawImage(wf.strip, 0, hitY, W, kh);
-  /* 正在发声的音：琴键条上对应键点亮 + 击键 0.16 s 闪光 */
+  /* 正在发声的音：琴键条上对应键点亮 + 击键 0.16 s 闪光。
+     v0.33.1：先白键后黑键（黑键压在白键上，和琴键条画法一致）；点亮键贴图四周带宽留白（外发光），按 _pad 贴回键位 */
   if (!preview){
-    for (i = 0; i < evs.length; i++){
-      ev = evs[i];
-      if (ev.t > rel || ev.e <= rel) continue;
-      if (ev.hand === 1 && hl.R <= 0.001) continue;
-      if (ev.hand === 2 && hl.L <= 0.001) continue;
-      var ak = g.keys[ev.midi];
-      if (!ak) continue;
-      var ah = ak.white ? kh : kh * 0.62;
-      var ls = wf.lit && wf.lit[(ev.hand === 2 ? 'L' : 'R') + (ak.white ? 'w' : 'b')];
-      if (ls) c.drawImage(ls, ak.x, hitY, ak.w, ah);
-      else {
-        c.fillStyle = ev.hand === 2 ? (ak.white ? '#7FB1FF' : '#4A86E8') : (ak.white ? '#5CE8C8' : '#2BB89A');
-        if (ak.white) c.fillRect(ak.x + 1, hitY, ak.w - 2, ah - 1);
-        else c.fillRect(ak.x, hitY, ak.w, ah);
+    var litKeys = {};
+    for (var lpass = 0; lpass < 2; lpass++){
+      for (i = 0; i < evs.length; i++){
+        ev = evs[i];
+        if (ev.t > rel || ev.e <= rel) continue;
+        if (ev.hand === 1 && hl.R <= 0.001) continue;
+        if (ev.hand === 2 && hl.L <= 0.001) continue;
+        var ak = g.keys[ev.midi];
+        if (!ak) continue;
+        if ((ak.white ? 0 : 1) !== lpass) continue;
+        litKeys[ev.midi] = 1;
+        var ah = ak.white ? kh : kh * 0.62;
+        var ls = wf.lit && wf.lit[(ev.hand === 2 ? 'L' : 'R') + (ak.white ? 'w' : 'b')];
+        if (ls){
+          var lsP = ls._pad || 0;
+          c.drawImage(ls, ak.x - lsP, hitY - lsP, ak.w + lsP * 2, ah + lsP * 2);
+        } else {
+          c.fillStyle = ev.hand === 2 ? (ak.white ? '#7FB1FF' : '#4A86E8') : (ak.white ? '#5CE8C8' : '#2BB89A');
+          if (ak.white) c.fillRect(ak.x + 1, hitY, ak.w - 2, ah - 1);
+          else c.fillRect(ak.x, hitY, ak.w, ah);
+        }
+        var age = rel - ev.t;
+        if (age >= 0 && age < 0.16){
+          var fa = 1 - age / 0.16;
+          c.fillStyle = 'rgba(255,255,255,' + (0.42 * fa).toFixed(3) + ')';
+          wfKeyPath(c, ak.x + 1, hitY + 1, ak.w - 2, ah - 2, 3); c.fill();
+        }
       }
-      var age = rel - ev.t;
-      if (age >= 0 && age < 0.16){
-        var fa = 1 - age / 0.16;
-        c.fillStyle = 'rgba(255,255,255,' + (0.5 * fa).toFixed(3) + ')';
-        wfRR(c, ak.x + 1, hitY + 1, ak.w - 2, ah - 2, 3); c.fill();
-      }
+    }
+  }
+  /* C 八度字重画在点亮键之上：未亮 #6C7A8B、亮起 #083026 加粗（和试听键盘 .pk-lab / .on .pk-lab 一致） */
+  if (!preview && wf.cLabels && wf.cLabels.length){
+    c.textAlign = 'center';
+    for (i = 0; i < wf.cLabels.length; i++){
+      var lb = wf.cLabels[i];
+      if (litKeys[lb.midi]){ c.fillStyle = '#083026'; c.font = '700 ' + (kh >= 56 ? 9.5 : 8) + 'px system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif' }
+      else { c.fillStyle = '#6C7A8B'; c.font = wfLabelFont() }
+      c.fillText(lb.text, lb.x, lb.y);
     }
   }
   /* 命中线（横向渐变缓存） */
