@@ -4040,33 +4040,20 @@ function seekPlaybackBar(bar){
   playNoteSequence({ fromBar: Math.max(0, bar || 0) });
 }
 
-/* ---------- 7.6 试听键盘（v0.30.0 · 虫虫钢琴式按键可视化） ----------
+/* ---------- 7.6 试听键盘（v0.30.0 · 虫虫钢琴式按键可视化；v0.30.1 全 88 键 + 重复音重击闪动） ----------
    试听时正在发声的音，对应琴键跟着亮：右手薄荷绿、左手天蓝。
    亮键数据直接取自 playNoteSequence 排程用的同一份 evs（已按起播点 / A–B 段 / 分谱裁过），
    所以亮键和耳朵听到的完全同步；暂停时 AudioContext 冻住，亮键也一起停住。
+   同一个键被再次弹响（重复音）时打一次 hit 脉冲动画，肉眼能分清「重新按了一下」和「一直按着」。
    点琴键可以用当前音色试音（不参与排程）。 */
 var VKB_WHITE = [1,0,1,0,1,1,0,1,0,1,0,1];   // 0=C 起：C D E F G A B 是白键
+var VKB_LO = 21, VKB_HI = 108;               // 标准 88 键：A0(21) – C8(108) → 52 白 + 36 黑
 var vkb = { on: true, lo: 0, hi: 0, el: {}, painted: {}, idx: 0, cur: [] };
 
-/* 琴键音域：覆盖曲子里所有音，两端各留 ≤1 个八度余量，对齐到 C–C；至少 3 个八度。
-   纯函数（只吃 notes），Node 单测可直接抽出去跑。 */
+/* 琴键音域：固定 88 键（A0–C8），不再按曲目收缩 —— 窄了就横向滚动。
+   保留函数形态（纯函数），Node 单测可直接抽出去跑。 */
 function vkbRangeOf(notes){
-  var mn = 127, mx = -1, i, m;
-  notes = notes || [];
-  for (i = 0; i < notes.length; i++){
-    m = notes[i] && notes[i].midi;
-    if (typeof m !== 'number' || !isFinite(m)) continue;
-    if (m < mn) mn = m;
-    if (m > mx) mx = m;
-  }
-  if (mn > mx) return { lo: 36, hi: 96 };        // 没音符：C2–C7 兜底
-  var lo = Math.floor((mn - 3) / 12) * 12;
-  var hi = Math.ceil((mx + 3) / 12) * 12;
-  if (hi - lo < 48) hi = lo + 48;                // 至少 3 个八度
-  if (lo < 12){ lo = 12; if (hi - lo < 48) hi = lo + 48 }   // 再低就不摆 C0 以下了
-  if (hi > 108) hi = 108;                        // C8 封顶（88 键钢琴）
-  if (hi - lo < 48) lo = Math.max(12, hi - 48);
-  return { lo: lo, hi: hi };
+  return { lo: VKB_LO, hi: VKB_HI };
 }
 
 function vkbSetKey(midi, hand){
@@ -4092,7 +4079,7 @@ function vkbArm(){
   vkbClear();
 }
 
-/* 按谱面音域重画键盘（音域没变就什么都不动，不会打断正在亮的键）。 */
+/* 画一次 88 键键盘（固定 A0–C8，只画一次，不会因为换谱重画打断正在亮的键）。 */
 function vkbRender(){
   var box = document.getElementById('vkb');
   if (!box) return;
@@ -4113,7 +4100,7 @@ function vkbRender(){
     if (VKB_WHITE[pc]){ wIdx[m] = whites.length; whites.push(m) }
   }
   var nW = whites.length, ww = 100 / nW;
-  var html = '';
+  var html = '<div class="vkb-in">';
   for (i = 0; i < nW; i++){
     m = whites[i];
     var lab = (m % 12 === 0) ? ('C' + (Math.floor(m / 12) - 1)) : '';
@@ -4130,14 +4117,25 @@ function vkbRender(){
     html += '<div class="pk bk" data-m="' + m + '" style="left:' + ((ix + 1) * ww - bw / 2).toFixed(4) +
             '%;width:' + bw.toFixed(4) + '%"></div>';
   }
+  html += '</div>';
   box.innerHTML = html;
   vkb.lo = lo; vkb.hi = hi; vkb.el = {}; vkb.painted = {};
   Array.prototype.forEach.call(box.querySelectorAll('.pk'), function(el){
     var mm = +el.getAttribute('data-m');
     (vkb.el[mm] = vkb.el[mm] || []).push(el);
   });
-  if (rl){
-    rl.textContent = 'C' + (Math.floor(lo / 12) - 1) + ' – C' + (Math.floor(hi / 12) - 1) + ' · ' + nW + ' 白键';
+  if (rl) rl.textContent = '88 键 · A0 – C8';
+}
+
+/* 重击脉冲（v0.30.1）：同一个键每被弹响一次都重播 hit 动画，重复音不再是「一直亮着」。 */
+function vkbPulse(midi){
+  var els = vkb.el && vkb.el[midi];
+  if (!els) return;
+  for (var i = 0; i < els.length; i++){
+    var el = els[i];
+    el.classList.remove('hit');
+    void el.offsetWidth;          /* 强制回流，动画从头播 */
+    el.classList.add('hit');
   }
 }
 
@@ -4149,8 +4147,12 @@ function pianoTick(rel){
     if (vkb.painted && Object.keys(vkb.painted).length) vkbClear();
     return;
   }
+  var started = null, ev0;
   while (vkb.idx < ke.length && ke[vkb.idx].t <= rel){
-    vkb.cur.push(ke[vkb.idx]); vkb.idx++;
+    ev0 = ke[vkb.idx];
+    vkb.cur.push(ev0); vkb.idx++;
+    if (!started) started = {};
+    started[ev0.midi] = (started[ev0.midi] || 0) + 1;    /* 这一帧新起音（重复音也算） */
   }
   if (vkb.cur.length){
     var keep = [];
@@ -4176,6 +4178,11 @@ function pianoTick(rel){
     if (next.hasOwnProperty(k) && old[k] !== next[k]) vkbSetKey(+k, next[k]);
   }
   vkb.painted = next;
+  if (started){
+    for (k in started){
+      if (started.hasOwnProperty(k) && next[k] != null) vkbPulse(+k);
+    }
+  }
 }
 
 /* 点琴键试音：用当前音色（真实音色优先）短促弹一下，不参与排程。 */
