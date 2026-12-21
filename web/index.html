@@ -6,14 +6,14 @@
 <meta name="theme-color" content="#070A12">
 <title>拾谱 · 把声音变成谱子</title>
 <link rel="stylesheet" href="https://miaoda.feishu.cn/fonts/css2?family=Noto+Serif+SC:wght@500;700;900&family=Noto+Sans+SC:wght@300;400;500;700&display=swap">
-<link rel="stylesheet" href="./style.css?v=0.38.0">
+<link rel="stylesheet" href="./style.css?v=0.39.0">
 </head>
 
 <body>
 <header class="nav">
   <div class="wrap nav-in">
     <div class="brand"><span class="dot"></span>拾谱 <em>PICKSCORE</em></div>
-    <div class="nav-links"><span>把声音变成谱子</span><span id="verTag">v0.38.0</span></div>
+    <div class="nav-links"><span>把声音变成谱子</span><span id="verTag">v0.39.0</span></div>
   </div>
 </header>
 
@@ -151,7 +151,7 @@
           </div>
           <button class="btn ghost" id="histRefresh">刷新</button>
         </div>
-        <!-- v0.38.0 曲谱库搜索 + 日期筛选 -->
+        <!-- v0.39.0 曲谱库搜索 + 日期筛选 -->
         <div class="hist-tools">
           <div class="hs-wrap">
             <input id="histSearch" class="hist-search" type="search" placeholder="搜索曲名…（空格分隔多个词）" autocomplete="off" spellcheck="false">
@@ -250,7 +250,7 @@
           <div class="propaper" id="proPaper"></div>
         </div>
       </div>
-      <!-- 瀑布流试听（v0.38.0）：音符自上而下落到 88 键上；和「试听键盘」是两个独立功能，两个都保留、可同时开 -->
+      <!-- 瀑布流试听（v0.39.0）：音符自上而下落到 88 键上；和「试听键盘」是两个独立功能，两个都保留、可同时开 -->
       <div class="vkbwrap" id="wfWrap">
         <div class="vkbhead">
           <span class="tlab">瀑布流试听</span>
@@ -261,7 +261,7 @@
         </div>
         <canvas class="wfcv" id="wfCv"></canvas>
       </div>
-      <!-- 试听键盘（v0.38.0）：和虫虫钢琴一样，试听播到哪个音就亮哪个键 -->
+      <!-- 试听键盘（v0.39.0）：和虫虫钢琴一样，试听播到哪个音就亮哪个键 -->
       <div class="vkbwrap" id="vkbWrap">
         <div class="vkbhead">
           <span class="tlab">试听键盘</span>
@@ -326,6 +326,7 @@
             <option value="8">每行 8 小节</option>
           </select></label>
           <label class="chip" title="指法标注：简谱每个数字上方标 1–5 指（右手 1 拇指 → 5 小指，左手反过来），按左右手归属、手型跨度和 1·3·5 指法自动配指——三和弦自然得到 1·3·5；关掉就是纯谱面"><input type="checkbox" id="fingerChk" checked><span>指法</span></label>
+          <button class="btn ghost" id="btnJpPub" type="button" title="歌词 · 反复 / 跳房子 / 跳转记号（出版级简谱）：歌词一字一音对齐到旋律下方；反复小节线、1./2. 跳房子括号、Segno / Coda / D.S. / D.C. / Fine 标在系统上方">歌词·反复</button>
         </div>
         <div class="tgroup">
           <span class="tlab">移调</span>
@@ -385,12 +386,12 @@
   </section>
 
   <div class="wrap foot">
-    <span>拾谱 PICKSCORE · v0.38.0</span>
+    <span>拾谱 PICKSCORE · v0.39.0</span>
     <span>Transkun 转录（音符 F1 0.988）· 自研简谱渲染 · 双手大谱表与踏板</span>
   </div>
 </main>
 
-<!-- v0.38.0 曲谱分享弹窗 -->
+<!-- v0.39.0 曲谱分享弹窗 -->
 <div class="share-mask" id="shareMask" hidden>
   <div class="share-dlg" role="dialog" aria-modal="true" aria-labelledby="shareDlgTitle">
     <div class="share-hd">
@@ -417,6 +418,38 @@
   </div>
 </div>
 
-<script src="./app.js?v=0.38.0"></script>
+<!-- v0.39.0 歌词 · 反复 / 跳房子 / 跳转记号 面板 -->
+<div class="share-mask" id="jpPubMask" hidden>
+  <div class="share-dlg jppub-dlg" role="dialog" aria-modal="true" aria-labelledby="jpPubTitle">
+    <div class="share-hd">
+      <b id="jpPubTitle">歌词 · 反复 / 跳房子 / 跳转记号</b>
+      <button class="share-x" id="jpPubClose" type="button" title="关闭" aria-label="关闭">×</button>
+    </div>
+    <div class="share-body">
+      <div class="share-lab">歌词（空白分词，一字一音；<b>-</b> 延音，<b>_</b> 跳过这个音，<b>|</b> 后面的字从下一小节重新对齐）</div>
+      <textarea id="jpLyrics" class="jppub-ta" rows="3" placeholder="夜 空 中 最 亮 的 星 - - 星 请 指 引 我 前 进 的 方 向" aria-label="歌词"></textarea>
+
+      <div class="share-lab">反复段（小节号从 1 开始：起 = 反复开始线画在这一小节左边，止 = 反复结束线画在这一小节右边）</div>
+      <div id="jpRepList" class="jppub-list"></div>
+      <button class="btn ghost jppub-add" id="btnJpRepAdd" type="button">＋ 反复段</button>
+
+      <div class="share-lab">跳房子（第 1. / 2. 遍：括号画在系统上方，编号默认按顺序 1. 2.）</div>
+      <div id="jpVoltaList" class="jppub-list"></div>
+      <button class="btn ghost jppub-add" id="btnJpVoltaAdd" type="button">＋ 跳房子</button>
+
+      <div class="share-lab">跳转记号（Segno / Coda / To Coda / D.S. / D.C. / Fine，标在所在小节上方）</div>
+      <div id="jpJumpList" class="jppub-list"></div>
+      <button class="btn ghost jppub-add" id="btnJpJumpAdd" type="button">＋ 跳转记号</button>
+
+      <div class="share-tip">提示：D.S. al Coda 一般写在第一遍结尾（跳回 Segno 的小节），并在旁边标 To Coda；Coda 记号写在跳过去的那一小节开头。改完点「应用到简谱」立即重排，并同步到曲谱库与已分享的公网页。</div>
+      <div class="share-foot jppub-foot">
+        <button class="btn ghost" id="btnJpPubClear" type="button">清空全部</button>
+        <button class="btn" id="btnJpPubApply" type="button">应用到简谱</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script src="./app.js?v=0.39.0"></script>
 </body>
 </html>
