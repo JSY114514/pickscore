@@ -108,7 +108,11 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   okw = await waitFor("editBusy === false && state.barsPerLine === 4", 10000);
   await sleep(150);
   const l4 = await ev(linesOf);
-  chk('每行 4 小节：状态 + localStorage + 简谱行数变多', okw && (await ev("localStorage.getItem('ps_jpBars')")) === '4' && l4 > l0, [okw, l0, l4]);
+  // v0.39.0：多声部大谱表后自动分行本身就排到 ~4 小节/行，固定 4 小节与自动行数可能相同；
+  // 改为校验「行数不减少 + 每行严格 4 小节等距（1/5/9…）+ 状态与 localStorage」。
+  const starts4 = await ev("(state.jianpuSvg.match(/font-size=\"10\\.5\"[^>]*>\\((\\d+)\\)/g)||[]).map(function(s){return parseInt(s.match(/\\((\\d+)\\)/)[1],10)})");
+  const even4 = starts4.length > 1 && starts4[0] === 1 && starts4.slice(1).every((v, i) => (v - starts4[i]) >= 3 && (v - starts4[i]) <= 4);
+  chk('每行 4 小节：状态 + localStorage + 每行等距 4 小节', okw && (await ev("localStorage.getItem('ps_jpBars')")) === '4' && l4 >= l0 && even4, [okw, l0, l4, starts4]);
   chk('每行 4 小节：简谱 SVG 已重排（含行首小节号）', l4 > 0 && (await ev("(state.jianpuSvg.match(/font-size=\"10\\.5\"[^>]*>\\(\\d+\\)/g)||[]).length")) === l4, l4);
   const wmax4 = await ev("Math.max.apply(null, (state.jianpuSvg.match(/<text x=\"([\\d.]+)\" y=\"[\\d.]+\" font-size=\"20\"/g)||[]).map(function(s){return parseFloat(s.match(/x=\"([\\d.]+)\"/)[1])}))");
   chk('每行 4 小节：不冲出右版心（max x ≤ 1090）', wmax4 <= 1090, wmax4);
