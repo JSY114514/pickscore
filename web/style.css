@@ -204,6 +204,7 @@ input[type=text]::placeholder{color:var(--faint)}
 .pipe.legend.on{opacity:.28}
 
 /* ===================== 结果 ===================== */
+.result-card{padding:22px}
 .result{display:none;margin-top:26px}
 .result.on{display:block;animation:fade .35s ease}
 .result-head{display:flex;align-items:baseline;justify-content:space-between;gap:14px;flex-wrap:wrap;margin-bottom:14px;padding:0 4px}
@@ -390,7 +391,7 @@ input[type=text]::placeholder{color:var(--faint)}
 .enginerow select option{background:#111621;color:#E9EEF9}
 
 /* ===================== 边界说明 ===================== */
-.limits{margin:64px 0 80px}
+.limits{margin:64px auto 80px}
 .limits h2{font-size:22px;margin-bottom:6px}
 .limits .lead{color:var(--muted);font-size:14px;margin-bottom:22px}
 .grid3{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px}
@@ -791,3 +792,131 @@ input[type=text]::placeholder{color:var(--faint)}
 #jpView svg text[data-n]{cursor:pointer;transition:fill .12s}
 #jpView svg text[data-n]:hover{fill:#7A93E0}
 #jpView svg text.jp-sel{fill:#2F5BD0;font-weight:800}
+
+
+/* ===================== v0.38.0 手机排版 =====================
+   390 / 430 宽真机重点：
+   - 标签栏不再折成两行；
+   - 结果卡两侧留白收窄，谱面/键盘更宽；
+   - 简谱整张 1120 宽 SVG 在手机上缩得只有 5px 字 —— 改成 720 宽可横滑；
+   - 专业谱面 A4 页同样放大到 640 宽可横滑；
+   - 试听键盘 / 瀑布流标题栏一行放下，工具栏分组改网格，导出按钮两列；
+   - 曲谱库日期、行内按钮放大到不小于 36px 的点击区。 */
+@media(max-width:640px){
+  .wrap{width:calc(100% - 28px)}
+  .nav{background:rgba(7,10,18,.92)}
+  .nav-in{height:56px}
+  .brand{font-size:18px}
+  .hero{padding:40px 0 26px}
+  .hero .tag{margin-bottom:16px;font-size:11.5px;padding:5px 12px}
+  .hero .sub{margin-top:14px;font-size:14px;line-height:1.7}
+
+  /* 标签栏：一行四个，不换行 */
+  .tabs{gap:4px;padding:6px}
+  .tab{padding:10px 2px;font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .panel{padding:16px 14px 22px}
+  .drop{padding:30px 14px}
+  .drop .t1{font-size:14.5px}
+  .enginerow{padding:12px;gap:10px;grid-template-columns:1fr}
+  .note{font-size:12.5px;padding:12px 13px}
+
+  /* 结果头 */
+  .result{margin-top:20px}
+  .result-head{gap:8px;margin-bottom:12px;padding:0 2px}
+  .result-head h2{font-size:19px}
+  .meta{gap:6px;font-size:12px}
+  .meta span{padding:3px 9px}
+  .result-card{padding:12px 10px 14px}
+  .viewseg{display:flex;width:100%;margin-bottom:10px}
+  .viewseg button{flex:1;padding:10px 4px;font-size:13px}
+  .edithint{font-size:11.5px;padding:7px 9px;line-height:1.65}
+
+  /* 谱面纸：外框收窄，内容区更宽 */
+  .paper{padding:12px 6px;border-radius:12px;-webkit-overflow-scrolling:touch}
+  /* 简谱：整张 1120 宽 SVG，手机上横滑看，字才看得清 */
+  #jpView{overflow-x:auto;overflow-y:hidden;-webkit-overflow-scrolling:touch}
+  #jpView svg{width:720px !important;max-width:none !important;height:auto !important}
+  /* 专业谱面 */
+  .probar{gap:6px;padding-bottom:10px}
+  .probar .pbtn{min-width:34px;height:34px;padding:0 8px;font-size:14px}
+  .probar .pbtn.wide{padding:0 12px;font-size:12.5px;margin-left:auto}
+  .probar .ppage{min-width:0;font-size:12px}
+  .probar .psep,.probar .pnote{display:none}
+  .propaper{justify-content:flex-start;padding:4px 0 2px}
+  .propaper .pro-page{min-width:640px}
+  .pro-empty,.pro-loading{padding:30px 10px;font-size:13px}
+
+  /* 曲谱库 */
+  .hist-head{padding:16px 14px 8px;align-items:flex-start;flex-wrap:nowrap;gap:10px}
+  .hist-head .hx{flex:1;min-width:0}
+  .hist-head .btn{flex:none;padding:8px 13px;font-size:12.5px;border-radius:11px}
+  .hist-head .t1{font-size:14.5px}
+  .hist-head .t2{font-size:11.5px;margin-top:4px}
+  .hist-tools{padding:0 14px 10px;gap:8px}
+  .hs-wrap{flex:1 1 100%;max-width:none;min-width:0}
+  .hist-search{font-size:13.5px;padding:9px 30px 9px 12px}
+  .hist-daterow{width:100%;gap:6px}
+  .hist-date{flex:1 1 40%;min-width:0;height:36px;padding:4px 8px}
+  .hist-chip{padding:7px 10px;min-height:32px;font-size:11.5px}
+  .hist-count{margin-left:0;flex:1 1 100%;text-align:right}
+  .hist-list{padding:0 14px 6px;gap:9px}
+  .hist-row{padding:11px 12px;row-gap:9px;gap:10px}
+  .hist-row .hr-title{font-size:14px}
+  .hist-row .hr-act{width:100%;justify-content:stretch;gap:6px}
+  .hist-row .hb{flex:1;height:36px;padding:0 4px;font-size:12.5px;border-radius:9px}
+
+  /* 试听键盘 / 瀑布流 */
+  .vkbwrap{margin:12px 0 0;padding:10px 10px 12px;border-radius:14px}
+  .vkbhead{gap:6px 8px;margin-bottom:8px}
+  .vkbhead .tlab{font-size:12px}
+  .vkb-range{font-size:10.5px}
+  .vkb-legend{font-size:10.5px;gap:4px}
+  .vkb-chk{padding:4px 9px;margin-left:auto;min-height:32px}
+  .vkb{height:92px}
+  .vkb-in{min-width:760px}
+  .wfcv{height:250px}
+
+  /* 工具栏：组名独占一行；左右手两列网格；导出两列按钮 */
+  .tools{gap:10px;margin-top:16px}
+  .tgroup{gap:8px;padding-top:12px}
+  .tgroup>.tlab{flex:0 0 100%;margin-bottom:-2px;min-width:0}
+  .tools .btn{padding:10px 14px;font-size:13px}
+  .tools select,.tools .speedbox{padding:9px 11px;font-size:13px}
+  .tools .tgroup:nth-child(2){display:grid;grid-template-columns:1fr 1fr;gap:8px;align-items:center}
+  .tools .tgroup:nth-child(2)>.tlab{grid-column:1/-1}
+  .tools .tgroup:nth-child(2)>.volbox{min-width:0}
+  .tools .tgroup:nth-child(2)>.volbox input[type=range]{flex:1 1 auto;width:auto;min-width:0}
+  .tools .tgroup:nth-child(2)>.volbox:has(#handSpanSel){grid-column:1/-1}
+  .tools .tgroup:nth-child(2)>.volbox select{flex:1;min-width:0}
+  .tools .tgroup:nth-child(2)>.chip{justify-content:center;min-height:38px}
+  .tools .tgroup:last-child{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+  .tools .tgroup:last-child>.tlab{grid-column:1/-1}
+  .tools .tgroup:last-child>.btn{width:100%;text-align:center}
+  .seekbar{padding-top:6px}
+  .playpos{font-size:11.5px}
+
+  /* 边界卡片 & 页脚 */
+  .limits{margin:40px auto 52px}
+  .limits h2{font-size:21px}
+  .limits .lead{font-size:13px;margin-bottom:16px}
+  .grid3{gap:10px}
+  .mini{padding:16px 16px 18px}
+  .foot{padding:22px 0 36px;font-size:11.5px;flex-direction:column;gap:6px}
+
+  /* 吸底键盘 / 分享弹窗避开 iPhone 底部安全区 */
+  .vkbwrap.sticky{bottom:calc(10px + env(safe-area-inset-bottom, 0px))}
+  .share-mask{padding-bottom:calc(10px + env(safe-area-inset-bottom, 0px))}
+
+  /* 改谱面板：手机上好点、不超出屏幕 */
+  .note-edit{width:min(360px, calc(100vw - 16px));max-height:calc(100vh - 16px);overflow-y:auto}
+}
+@media(max-width:380px){
+  .tab{font-size:12px}
+  .tools .tgroup:nth-child(2){grid-template-columns:1fr}
+}
+/* iOS 上输入框字号小于 16px 会触发页面自动放大，只对 iOS 生效 */
+@supports (-webkit-touch-callout:none){
+  @media(max-width:640px){
+    input[type=text],input[type=search],input[type=date],input[type=number],select,textarea{font-size:16px !important}
+  }
+}
