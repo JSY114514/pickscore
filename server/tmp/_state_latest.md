@@ -1,9 +1,18 @@
-# 拾谱 PICKSCORE · 上下文检查点（v0.36.0 当前）
+# 拾谱 PICKSCORE · 上下文检查点（v0.37.0 当前）
 
 > 用途：上下文被压缩 / 换会话时，先读这一份就能接着干。
 > 更新时间：2026-12-21（v0.32.0 瀑布流 2.0：预渲染贴图渲染器 + 跟播提前排页，纯前端；文档 / PDF / 推送已同步）
 
-## 最新 · 2026-12-21 · v0.36.0 简谱直接点谱改音
+## 最新 · 2026-12-21 · v0.37.0 公网分享页（GitHub Pages）+ 分享页内嵌 abcjs
+
+- **公网**：`server/gh_pages.py`（新建，181 行）——GitHub Pages 站点 `https://jsy114514.github.io/pickscore/`，`gh-pages` 分支只有根 `index.html` 落地页 + 分享时写入的 `s/<token>/index.html`；`server/.gh_token`（`ghp_…`，**不推仓库**）或 env `GITHUB_TOKEN`/`GH_TOKEN`。分享链接：`https://jsy114514.github.io/pickscore/s/<12位hex>/`。CDN 生效约 10–30 秒。
+- **后端**：`main.py` `import gh_pages as GHP`；`_share_gh_unpublish` / `_share_publish_blob`；`api_score_share` async 锁外 `run_in_threadpool` 发布，返回 `url / publicUrl / published / publishError`；`api_rebuild`（已分享时重发）、`api_score_rename`（同步重发）、`_share_drop_token`/`_share_drop_sid`（unpublish）；`GET /api/share/{token}` 带 `publicUrl`。失败不抛异常，回退本机 `/s/<token>`。
+- **离线自包含**：`server/vendor/abcjs-basic-min.js`（483,091 字符，abcjs 6.4.4 MIT）；`share_page.py` `_abcjs_inline()` 整段内嵌（**不要**全局 `</`→`<\/`，会把 abcjs 正则 `/<\/g` 弄成语法错误；只在出现 `</script` 时打断）；分享页五线谱不再依赖 CDN。
+- **前端**：`web/app.js` `openShareModal(sid,token,title,pubUrl,pubErr)` 优先公网链接、`#shareTip`/`#shareState` 文案更新（含「首次开启约 10–30 秒生效」）、复制 / 新窗口用 `url`；`requestShare` 传 `j.publicUrl||j.url`、`j.publishError`；`web/index.html` `#shareTip` 默认文案、`#shareDl` title。
+- **测试**：`_v37_pages_test.py` 17/17（真发真删：建临时谱→分享→公网 200 含简谱/播放器/内嵌 abcjs/无本机地址→改名同步→改回→改谱 SVG 哈希一致→取消分享本机 404+公网 404→清理）；`_v35_live_test.js` 25/25（适配公网链接、CDN 轮询、内嵌 abcjs 断言、取消分享等 30s）；`_v35_share_page_test.js` 10/10（五线谱必须真渲染）；`_v36_live_test.js` 18/18；后端 `_test_jp_overlap` 16/0、`_test_hand_span`、`_test_v29_hands`、`_test_hand_collide`、`_test_hand_mode`、`_test_jp_left`、`_test_print_pages`、`_test_ornaments`、`_test_rebuild12`、`_v35_api_test` 47/47、`_v35_finger_collide` 全 0；Node 单测 10 套（21/19/31/25/32/15/11/30/28/42）；真页面 `_v34_rename` 12/12、`_v34_search` 15/15、`_v33_scroll` 7/7、`_v29_features` 45/45。
+- **版本**：`_bump.py 0.37.0`（main.py 36 处 / index.html 8 处；脚本末尾 print 报编码错但文件已写完，已核 index.html app.js?v=0.37.0、main.py CACHE_VERSION/version 0.37.0）；行数 app.js 6,663 / index.html 422 / style.css 794 = 7,879；后端 9 模块 7,545；`_doc_v37.py` 同步文档 + PDF；`_push_v37.py` 推送。
+
+## 上一版 · 2026-12-21 · v0.36.0 简谱直接点谱改音
 
 - **后端**：`server/jianpu.py` `_Item.nids`；`render_jianpu` 入口 `notes=dict(n,_nid=i)`；`_layout` slots 7 元组 `(midi, seg_end, vel, trip, orn, finger, nid)`（续段 nid=-1）；`_draw_item` 主数字输出 `data-n`（休止 / 续段不带）。其余排版不变。
 - **前端**：`web/app.js` 新增 `jpBarOf / paintJpSel / jpSelect / bindJpEdit / bindEditKeys`；点击简谱数字 → 同刻整列选中（Shift 多选）→ `#noteEdit`；播放中点击=跳小节续放；键盘 `↑↓` 半音、`Shift+↑↓` 八度、`1–6` 时值、`Delete` 删音、`Esc` 收起；高亮 `.jp-sel` 在重排 / 刷新 / 撤销 / 重做 / 关面板时同步；`applyBackendResult` 补重排条件加 `_dnoNid`（老谱无 data-n 自动升级）；`web/style.css` 末尾追加 `text[data-n]` hover / `.jp-sel`。
