@@ -4366,7 +4366,7 @@ function vkbInit(){
    停止 / 没在播时画静态预览（当前谱面开头将要落的音）；没谱时给提示文字。 */
 var WF_SPEED = 170;              // 下落速度 px/s（桌面画布 380 高时）；矮画布（手机 240）用 130
 var wf = { on: true, W: 0, H: 0, dpr: 1, keyH: 64, speed: WF_SPEED, look: 1.8,
-           geom: null, strip: null, bg: null, topFade: null, lit: null, sprites: null, glow: null, hitGrad: null,
+           geom: null, strip: null, blacks: null, cLabels: null, bg: null, topFade: null, lit: null, sprites: null, glow: null, hitGrad: null,
            cv: null, ctx: null, evs: [], previewEvs: [], idx: 0, act: [], lastRel: null, dirty: true };
 
 /* v0.32.0 瀑布流 2.0：所有逐帧昂贵操作（shadowBlur、每个音现建渐变、整幅渐变背景）都挪到
@@ -4487,20 +4487,8 @@ function wfBuildStrip(){
     c.fillStyle = 'rgba(255,255,255,.42)';
     c.fillRect(x + 1.5, 1, Math.max(0, w - 3), 1);
   }
-  /* 黑键 */
-  var bh = kh * 0.62;
-  for (m = VKB_LO; m <= VKB_HI; m++){
-    k = g.keys[m];
-    if (!k || k.white) continue;
-    gr = c.createLinearGradient(0, 0, 0, bh);
-    gr.addColorStop(0, '#2A3646'); gr.addColorStop(1, '#141B26');
-    c.fillStyle = gr;
-    wfKeyPath(c, k.x, 0, k.w, bh, br); c.fill();
-    c.lineWidth = 1; c.strokeStyle = '#05090F';
-    wfKeyPath(c, k.x + 0.5, 0.5, k.w - 1, bh - 0.5, Math.max(1, br - 0.5)); c.stroke();
-    c.fillStyle = 'rgba(255,255,255,.08)';
-    c.fillRect(k.x + 1.5, 1, Math.max(0, k.w - 3), 1);
-  }
+  /* 黑键（抽成 wfPaintBlacks：琴条与「黑键盖回层」共用同一套画法） */
+  wfPaintBlacks(c, g, kh);
   /* C 八度字（.pk-lab 同款）先烘进琴条；点亮键盖住时由 wfDraw 末尾的 cLabels 重画（对应 DOM 的 .on .pk-lab 深色加粗） */
   c.font = wfLabelFont();
   c.textAlign = 'center';
@@ -4511,6 +4499,32 @@ function wfBuildStrip(){
     c.fillStyle = '#6C7A8B';
     c.fillText('C' + (Math.floor(m / 12) - 1), k.x + k.w / 2, kh - (kh >= 56 ? 4.5 : 3.5));
   }
+  return o.cv;
+}
+
+/* 在 c 上（坐标从 (0,0) 起）只画黑键。琴条烘一次，另烘一张透明的「黑键层」wf.blacks：
+   v0.33.2——白键点亮时必须先垫在黑键下面，再把黑键层盖回去（试听键盘 .wk z-index:1 / .bk z-index:2 的 canvas 等价） */
+function wfPaintBlacks(c, g, kh){
+  var bh = kh * 0.62;
+  var br = Math.max(2, Math.min(4, kh * 0.062));
+  for (var m = VKB_LO; m <= VKB_HI; m++){
+    var k = g.keys[m];
+    if (!k || k.white) continue;
+    var gr = c.createLinearGradient(0, 0, 0, bh);
+    gr.addColorStop(0, '#2A3646'); gr.addColorStop(1, '#141B26');
+    c.fillStyle = gr;
+    wfKeyPath(c, k.x, 0, k.w, bh, br); c.fill();
+    c.lineWidth = 1; c.strokeStyle = '#05090F';
+    wfKeyPath(c, k.x + 0.5, 0.5, k.w - 1, bh - 0.5, Math.max(1, br - 0.5)); c.stroke();
+    c.fillStyle = 'rgba(255,255,255,.08)';
+    c.fillRect(k.x + 1.5, 1, Math.max(0, k.w - 3), 1);
+  }
+}
+function wfBuildBlacks(){
+  var W = wf.W, kh = wf.keyH, dpr = wf.dpr, g = wf.geom;
+  var o = wfOff(W, kh, dpr), c = o.c;
+  if (!c) return null;
+  wfPaintBlacks(c, g, kh);
   return o.cv;
 }
 
@@ -4689,6 +4703,7 @@ function wfResize(){
     wf.speed = H >= 320 ? WF_SPEED : 130;
     wf.look = (H - wf.keyH) / wf.speed;
     wf.strip = wfBuildStrip();
+    wf.blacks = wfBuildBlacks();
     wf.cLabels = wfBuildLabels();
     wf.bg = wfBuildBg();
     wf.topFade = wfBuildTopFade();
@@ -4753,10 +4768,13 @@ function wfDraw(rel, preview){
   /* 琴键条盖在音符落点上方：音符沉到命中线以下就被琴键「吃掉」 */
   if (wf.strip) c.drawImage(wf.strip, 0, hitY, W, kh);
   /* 正在发声的音：琴键条上对应键点亮 + 击键 0.16 s 闪光。
-     v0.33.1：先白键后黑键（黑键压在白键上，和琴键条画法一致）；点亮键贴图四周带宽留白（外发光），按 _pad 贴回键位 */
+     v0.33.2：白键点亮垫在黑键层下面——先把白键点亮 + 闪光画上去，再把 wf.blacks（整排静态黑键）盖回来，
+     最后才画黑键点亮。这样白键亮的是整块白键（和下面试听键盘 .wk/.bk 的 z-index 层级完全一致），
+     相邻黑键不会被白键的亮色盖住半边、看起来像「黑键也亮了」；同时下落的音符块到琴键顶边就被琴条吃掉。 */
   if (!preview){
     var litKeys = {};
     for (var lpass = 0; lpass < 2; lpass++){
+      if (lpass === 1 && wf.blacks) c.drawImage(wf.blacks, 0, hitY, W, kh);
       for (i = 0; i < evs.length; i++){
         ev = evs[i];
         if (ev.t > rel || ev.e <= rel) continue;
