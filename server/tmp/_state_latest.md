@@ -1,9 +1,18 @@
-# 拾谱 PICKSCORE · 上下文检查点（v0.38.0 当前）
+# 拾谱 PICKSCORE · 上下文检查点（v0.39.0 当前）
 
 > 用途：上下文被压缩 / 换会话时，先读这一份就能接着干。
 > 更新时间：2026-12-21（v0.32.0 瀑布流 2.0：预渲染贴图渲染器 + 跟播提前排页，纯前端；文档 / PDF / 推送已同步）
 
-## 最新 · 2026-12-21 · v0.38.0 手机排版优化（390 / 430 宽）
+## 最新 · 2026-12-21 · v0.39.0 简谱出版级排版（歌词 / 反复跳房子 / 同行多声部 / 跨行连音弧）
+
+- **渲染器 `server/jianpu.py`（1,662 行）**：`_layout` 重写（按小节线切段 → 同起同止聚和弦簇 → 排序键 `(st, 延续簇 0/1, -hi, -en)`，`prev_voice` 取各声部最后非休止项，`VOICE_MAX=3`）；`_voice_offsets/_lyric_w/_norm_marks/_lane_specs/_segno/_coda_sym/_repeat_sign`；`render_jianpu(..., lyrics="", marks={})`：歌词（空白分词、CJK 按字拆、拉丁 `-` 拆音节、`-`→`—`、`_` 跳过、`|` 跳下一小节）对 voice 0 非休止列；`tie_carry` 跨行/跨页延音弧；反复粗线 3.4 + 两点；volta 括号；Segno/To Coda/Coda/D.S. al Coda/D.C./Fine。
+- **后端 `server/main.py`**：`PrintIn/RebuildIn` 加 `lyrics/marks`；`api_jianpu_print/api_rebuild/_score_rename` 透传；`api_rebuild` 曲库更新与 `autoSave` 写入并回传；`api_transcribe` 返回默认值；新增 `_share_publish_bg` 与后台线程版 `_share_gh_unpublish`（重排/改名/取消分享不等 GitHub 网络）。
+- **前端**：`web/app.js` `state.lyrics/marks`、`normMarks`、payload 带 `lyrics/marks`、`applyBackendResult`/本地结果/`loadDemo` 清空、`openJpPub/closeJpPub/_jpPubRead/applyJpPub/initJpPubUI`，启动在 `initShareUI()` 后调 `initJpPubUI()`；`web/index.html` `#btnJpPub` + `#jpPubMask`；`web/style.css` `.jppub-*` + 560/640 宽媒体查询。
+- **测试**：`_v39_jianpu_test.py` 60/60、`_v39_api_test.py` 24/24、`_v39_live_test.js` 21/21（桌面 + 390 宽）；`_test_jp_overlap` 16/16；Python `_test_jp_left/_test_jianpu_tempo 12/12/_test_print_pages/_test_hand_mode/_test_hand_collide/_test_hand_span/_test_tuplets/_test_ornaments/_test_midi_vel_jianpu/_v35_finger_collide/_test_edit_consistency/_test_scores/_test_autosave` 全过、`_v35_api_test` 47/47；Node `_v36_live` 18/18、`_v35_live` 25/25、`_v35_share_page` 10/10、`_v34_search` 15/15、`_v34_rename` 12/12、`_v33_scroll` 7/7、`_v32_wf2` 20/20、`_v32_pedal` 17/17、`_v30_vkb` 35/35、`_v29_features` 45/45、`_v27` 23/23（断言改为每行 ≤4 小节等距）、`_v26_edit` 40/40、`_v24_live_regress` 16/16、`_m1_mobile_audit` 无异常；截图 `_v39_live_desktop.png` / `_v39_live_mobile_panel.png` / `_v39_real_top.png` / `_v39_real_mid.png`。
+- **恢复**：回归时 `_v35`/dedupe 按 audioSha1 误匹配删除 `20261218-123020-ba20ba`（抖音20261217-019185，155 音）→ 已从 `cache/b40a0f4415a5146e5ee4f037.json` 按原 id/createdAt/audioSha1 恢复并重渲染；曲谱库备份 `server/tmp/_scores_bak_v39/`。
+- **版本**：`_bump.py 0.39.0`；行数 app.js 6,899 / index.html 455 / style.css 969 = 8,323；后端 9 模块 8,040；`_doc_v39.py` + `_md2html.py` + PDF；`_push_v39.py`。
+
+## 上一版 · 2026-12-21 · v0.38.0 手机排版优化（390 / 430 宽） 手机排版优化（390 / 430 宽）
 
 - **五线谱**：`web/vendor/abcjs-basic-min.js`（自 `server/vendor/` 复制，483,417 字节）；`web/app.js` `loadAbcjs()` 先加载 `./vendor/abcjs-basic-min.js`，失败回退 CDN；新增 `fitAbcSvg(el)`（`paintPage` 的 `ABCJS.renderAbc` 后）：把 `style transform:scale()` 折进 width/height、清 transform、补 `viewBox="0 0 W H"` + `preserveAspectRatio="xMidYMin meet"`，并把 abcjs 写死的外框 inline `height` 放开 `auto`、`overflow:visible`（否则每页底部空 ~114px）。`staffWidth()` 下限仍 520（4 小节/行）。
 - **CSS**：`web/style.css` `.limits{margin:64px auto 80px}`（修左贴边）；`.result-card{padding:22px}`；末尾「v0.38.0 手机排版」`@media(max-width:640px)` 整块：`.wrap{calc(100% - 28px)}`、`.tab` 不换行 12.5px、结果卡 / `.paper` 收 padding、`#jpView{overflow-x:auto}` + `#jpView svg{width:720px !important;height:auto !important}`、`.propaper{justify-content:flex-start}` + `.pro-page{min-width:640px}` + probar 紧凑（34px 按钮、隐藏 psep/pnote、打印 margin-left:auto）、曲谱库紧凑（刷新右上、搜索整行、日期两列 36px、芯片 32px、行内按钮 flex:1 36px 高）、`vkb` 高 92 / `.vkb-in{min-width:760px}` / `wfcv` 高 250、工具栏 `.tgroup>.tlab` 独占行 + 左右手组两列 grid（手型 `:has(#handSpanSel)` 占满）+ 导出两列 grid、`.note-edit` / `.share-mask` 避 safe-area 可滚、`@supports(-webkit-touch-callout:none)` 输入框 16px；`@media(max-width:380px)` 再收一档。
