@@ -19,6 +19,7 @@ v0.16 的主线是**拍号**：上一版 15 首压测里拍号只对 6/15，是�
 
 ## 版本记录
 
+- **v0.33.2**：瀑布流白键点亮垫到黑键层下面。抽出 `wfPaintBlacks`，新增透明离屏 `wf.blacks`（整排静态黑键）；`wfDraw` 点亮段改为「白键点亮+闪光 → 贴黑键层盖回 → 黑键点亮+闪光」（对齐试听键盘 `.wk z-index:1 / .bk z-index:2`），白键亮整块白键、相邻黑键完好压在上面不再像黑键亮了；下落音符在 `hitY` 被琴条吃掉。`_test_wf.js` 28/28、`_v31_wf_test.js` 29/29、`_v32_wf2_test.js` 20/20。
 - **v0.33.1**：瀑布流视觉对齐试听键盘。`wfBuildStrip` 照搬 `.vkb` 配色/描边/底部圆角（`wfKeyPath`），`wfBuildLit` 同款蓝绿/蓝渐变 + `edge` 描边 + 预渲染外发光 `_pad`（先白后黑两遍绘制）；`wfNoteRect` 白键音条宽 = 白键×0.86（pad 7%）不再压黑键列，`wfBuildBg` 去黑键列通高暗条；音符贴图加 1px 描边；`wf.cLabels` 点亮键上重画 C 八度字。`_test_wf.js` 28/28、`_v31_wf_test.js` 29/29、`_v32_wf2_test.js` 20/20。
 - **v0.33.0**：踏板延音重做。撤掉循环拼接（嗡嗡声来源）：合成钢琴按需生成更长自然衰减采样（`|D<n>` ≤6.5 s / 32 kHz，音量逐级下降）；`voiceEnvPlan(peak,hold,rel,real,durPlay)` 真实样本末尾前按音高阻尼收干净；`voiceLoopPlan` 只有弦乐等非真实自带循环点才循环（循环缝谐波量化对齐）。`_test_pedal.js` 42/42、`_v32_pedal_test.js` 17/17。
 - **v0.32.1**：修「关了之后找不到打开的按键」。`.vkbwrap.off` 只隐藏 `.wfcv/.vkb/.vkb-tip/.vkb-legend/.vkb-range`，标题栏 + `#wfChk/#vkbChk` 常驻；`vkbSetOn(false)` 去 `.sticky`、`playNoteSequence` 吸底加 `&& vkb.on`；`_v32_wf2_test.js` 20/20。
