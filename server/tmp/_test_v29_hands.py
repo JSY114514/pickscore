@@ -25,9 +25,11 @@ ns = notes_of([(0, 8, 38), (0, 8, 54)])       # 跨 16 半音：任何合法手�
 ck("默认 span=12：16 半音双音拆手", HM.split_hands(ns) == [2, 1], HM.split_hands(ns))
 ck("span=16 / 18 被上限夹回 12：仍然拆手", HM.split_hands(ns, 16) == [2, 1] and HM.split_hands(ns, 18) == [2, 1],
    (HM.split_hands(ns, 16), HM.split_hands(ns, 18)))
-ns12 = notes_of([(0, 8, 38), (0, 8, 50)])     # 跨 12 半音（一个八度）：默认同手，span=10 拆
-ck("12 半音默认同左手", HM.split_hands(ns12) == [2, 2], HM.split_hands(ns12))
-ck("span=10：12 半音双音拆手", HM.split_hands(ns12, 10) == [2, 1], HM.split_hands(ns12, 10))
+ns12 = notes_of([(0, 8, 38), (0, 8, 50)])     # 跨 12 半音（一个八度）：v0.41.0 舒服跨度 8 半音，默认拆手
+ck("12 半音八度双音默认拆手（舒服跨度 8）", HM.split_hands(ns12) == [2, 1], HM.split_hands(ns12))
+ck("span=10：12 半音双音仍拆手", HM.split_hands(ns12, 10) == [2, 1], HM.split_hands(ns12, 10))
+ns8 = notes_of([(0, 4, 62), (0, 4, 70)])      # 6 度（8 半音）：span=12 同手，span=8 拆
+ck("span 参数生效：8 半音双音 span=12 同手 / span=8 拆手", HM.split_hands(ns8, 12) == [1, 1] and HM.split_hands(ns8, 8) == [2, 1], (HM.split_hands(ns8, 12), HM.split_hands(ns8, 8)))
 ck("span 空 / 0 / 非法 → 12", HM.norm_span(0) == 12 and HM.norm_span("") == 12 and HM.norm_span("x") == 12)
 ck("span 越界夹到 8..12", HM.norm_span(2) == 8 and HM.norm_span(99) == 12)
 # 默认 14 的四曲谱库输出不变（与已有 _test_hand_span.py 同口径）
@@ -83,8 +85,8 @@ try:
     ck("fixHand 改变 MusicXML", bool(x1) and bool(x2) and x1 != x2)
 except Exception as e:
     ck("fixHand 改变 MusicXML", False, repr(e))
-a8, _ = M.build_abc(notes_of([(0, 8, 38), (0, 8, 50)]), title="t", trace=True, hand_span=8)
-a12, _ = M.build_abc(notes_of([(0, 8, 38), (0, 8, 50)]), title="t", trace=True, hand_span=12)
+a8, _ = M.build_abc(notes_of([(0, 4, 62), (0, 4, 70)]), title="t", trace=True, hand_span=8)
+a12, _ = M.build_abc(notes_of([(0, 4, 62), (0, 4, 70)]), title="t", trace=True, hand_span=12)
 ck("hand_span 传到 ABC（8 / 12 结果不同）", a8 != a12)
 
 print("\n结果：" + ("全部通过" if not FAIL else ("失败 " + str(len(FAIL)) + " 项")))
