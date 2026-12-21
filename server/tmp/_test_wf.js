@@ -60,7 +60,7 @@ const G = new Function(
   ck('时值 1s → 高度 = speed×1 = 150', r && Math.abs(r.h - 150) < 1e-9, r && r.h);
   r = G.rect({ t: 1, e: 2, midi: 60, hand: 1 }, 0, hitY, sp, g);
   ck('未来 1s 的音：底边 = hitY − 150，还在上方下落', r && Math.abs((r.y + r.h) - (hitY - sp * 1)) < 1e-9 && r.active === false, r);
-  ck('白键音条宽 = 白键宽 × 0.92（左右各留 4% 边）', Math.abs(r.w - ww * 0.92) < 1e-9 && Math.abs(r.x - (g.keys[60].x + ww * 0.04)) < 1e-9, { w: r.w, ww });
+  ck('白键音条宽 = 白键宽 × 0.86（左右各留 7% 边，不越界到黑键列）', Math.abs(r.w - ww * 0.86) < 1e-9 && Math.abs(r.x - (g.keys[60].x + ww * 0.07)) < 1e-9, { w: r.w, ww });
   const rb = G.rect({ t: 0, e: 1, midi: 61, hand: 2 }, 0, hitY, sp, g);
   ck('黑键音条 = 黑键列宽（0.62×白键，不留边）', rb && Math.abs(rb.w - ww * 0.62) < 1e-9 && Math.abs(rb.x - g.keys[61].x) < 1e-9, rb);
   // 可见范围
