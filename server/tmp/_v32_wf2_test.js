@@ -150,6 +150,29 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   chk('长谱多页（≥ 4 页）', after.pages >= 4, { before: before.pages, after: after.pages });
   chk('followWarmPages(0)：前 3 页（0/1/2）都被提前排好（_done）', after.done.indexOf(0) >= 0 && after.done.indexOf(1) >= 0 && after.done.indexOf(2) >= 0, after);
 
+  // ============ 7. v0.32.1：关掉后入口不能消失 —— 标题栏和勾选框留着，能再点开 ============
+  s = await ev(`(function(){
+    var wfChk=document.getElementById('wfChk'), wfCv=document.getElementById('wfCv');
+    wfChk.checked=false; wfChk.dispatchEvent(new Event('change',{bubbles:true}));
+    var r=wfChk.getBoundingClientRect(), lab=wfChk.closest('label').getBoundingClientRect();
+    var s1={ on:wf.on, off:document.getElementById('wfWrap').classList.contains('off'), cvDisp:getComputedStyle(wfCv).display, chkW:Math.round(r.width), chkH:Math.round(r.height), labW:Math.round(lab.width), ls:localStorage.getItem('ps_wfOn') };
+    wfChk.click();
+    var s2={ on:wf.on, off:document.getElementById('wfWrap').classList.contains('off'), cvDisp:getComputedStyle(wfCv).display, cvH:wfCv.clientHeight, ls:localStorage.getItem('ps_wfOn') };
+    var vkbChk=document.getElementById('vkbChk'), vkbBox=document.getElementById('vkb');
+    vkbChk.checked=false; vkbChk.dispatchEvent(new Event('change',{bubbles:true}));
+    var vr=vkbChk.getBoundingClientRect(), vlab=vkbChk.closest('label').getBoundingClientRect();
+    var s3={ on:vkb.on, off:document.getElementById('vkbWrap').classList.contains('off'), boxDisp:getComputedStyle(vkbBox).display, chkW:Math.round(vr.width), chkH:Math.round(vr.height), labW:Math.round(vlab.width), ls:localStorage.getItem('ps_vkbOn') };
+    vkbChk.click();
+    var s4={ on:vkb.on, off:document.getElementById('vkbWrap').classList.contains('off'), boxDisp:getComputedStyle(vkbBox).display, keys:document.querySelectorAll('#vkb .pk').length };
+    var w=document.getElementById('vkbWrap'); w.classList.add('sticky'); vkbSetOn(false,false); var s5={ sticky:w.classList.contains('sticky') }; vkbSetOn(true,false);
+    return { s1:s1, s2:s2, s3:s3, s4:s4, s5:s5 };
+  })()`);
+  chk('取消勾选瀑布流：画布收掉但「显示瀑布流」勾选框仍可见（标签 >60px、勾选框 ≥10×10px）', s.s1.on === false && s.s1.off === true && s.s1.cvDisp === 'none' && s.s1.chkW >= 10 && s.s1.chkH >= 10 && s.s1.labW > 60 && s.s1.ls === '0', s.s1);
+  chk('再点勾选框就能开回瀑布流（不用刷新）', s.s2.on === true && s.s2.off === false && s.s2.cvDisp === 'block' && s.s2.cvH > 0 && s.s2.ls === '1', s.s2);
+  chk('取消勾选试听键盘：键盘收掉但「显示键盘」勾选框仍可见（标签 >60px）', s.s3.on === false && s.s3.off === true && s.s3.boxDisp === 'none' && s.s3.chkW >= 10 && s.s3.chkH >= 10 && s.s3.labW > 60 && s.s3.ls === '0', s.s3);
+  chk('再点勾选框就能开回试听键盘（88 键仍在）', s.s4.on === true && s.s4.off === false && s.s4.boxDisp === 'block' && s.s4.keys === 88, s.s4);
+  chk('关掉试听键盘会取消吸底（标题栏不悬在屏幕底部）', s.s5.sticky === false, s.s5);
+
   chk('全程无页面异常', exceptions.length === 0, exceptions.slice(0, 3));
   console.log('\n==== v0.32 瀑布流 2.0 ' + pass + '/' + (pass + fail) + ' 通过 ====');
   try { ws.close(); proc.kill(); } catch (e) {}
