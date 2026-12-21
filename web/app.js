@@ -1773,6 +1773,7 @@ function renderScore(abc){
 
   if (!('IntersectionObserver' in window)){
     pageMeta.forEach(function(_p, i){ paintPage(host.children[i]) });
+    if (typeof vkbRender === 'function'){ try { vkbRender() } catch(e){} }   /* v0.30.0：试听键盘按新谱音频域重画 */
     return;
   }
   scoreObserver = new IntersectionObserver(function(list){
@@ -1782,6 +1783,7 @@ function renderScore(abc){
   }, { rootMargin: '700px 0px' });
   for (var i = 0; i < host.children.length; i++) scoreObserver.observe(host.children[i]);
   paintPage(host.children[0]);
+  if (typeof vkbRender === 'function'){ try { vkbRender() } catch(e){} }
 }
 
 /* ---------- 5.1 识谱跟播：放的时候谱面自己往前走 ----------
@@ -1999,6 +2001,7 @@ function followStart(ctx, t0, base){
     followPaint(bar, frac);
     setPlayPos(bar, t);
     proHighlight(t);
+    if (typeof pianoTick === 'function') pianoTick(ctx.currentTime - t0);   /* v0.30.0：试听键盘亮键 */
     follow.raf = raf(tick);
   }
   tick();
@@ -2997,7 +3000,8 @@ var TIMBRES = {
 var synth = {
   playing:false, pending:false, paused:false, loadToken:0, timer:null, master:null,
   t0:0, base:0,                  // 本次起播的音频基准时钟与起播秒（暂停后恢复跟播要复用）
-  timbre:'piano', speed:1, metronome:false, loop:false, loopPass:0
+  timbre:'piano', speed:1, metronome:false, loop:false, loopPass:0,
+  keyEvs:null                    // v0.30.0：本次试听亮键排程 [{t, e, midi, hand}]（相对 t0）
 };
 
 /* ---------- 7.1 真实音源：Salamander 钢琴 + MIDI.js GM 音色库 ----------
@@ -3299,6 +3303,10 @@ function stopAudio(){
   var ctx = audioCtx, m = synth.master;
   synth.playing = false;
   synth.master = null;
+  synth.keyEvs = null;
+  var vw = document.getElementById('vkbWrap');
+  if (vw) vw.classList.remove('sticky');
+  if (typeof vkbClear === 'function'){ try { vkbClear() } catch(e){} }
   try { followStop() } catch(e){}
   syncPlayBtn();
   if (!ctx || !m) return;
@@ -3961,10 +3969,19 @@ function playNoteSequence(opt){
     src.stop(Math.min(st + 9.0, st + hold + rel + 0.06));
   }
 
+  /* v0.30.0：试听键盘的亮键排程 —— 和发声用同一份 evs（已按起播点 / AB 段 / 分谱裁过），
+     时间相对 t0；短音至少亮 0.14 s，不然十六分音符在 60 帧下几乎看不见。 */
+  synth.keyEvs = evs.map(function(e){
+    return { t: e.t, e: e.t + Math.max(0.14, e.dur), midi: e.midi, hand: evHand(e) };
+  });
+  if (typeof vkbArm === 'function') vkbArm();
+
   synth.master = master;
   synth.playing = true;
   synth.paused = false;
   synth.t0 = t0; synth.base = base;
+  var vw = document.getElementById('vkbWrap');
+  if (vw && state.notes && state.notes.length) vw.classList.add('sticky');   /* 播放中键盘吸底，翻页也看得见 */
   syncPlayBtn();
   followStart(ctx, t0, base);          /* 谱面跟着走 */
 
@@ -4021,6 +4038,201 @@ function seekPlaybackBar(bar){
   if (!state.notes || !state.notes.length) return;
   stopAudio();
   playNoteSequence({ fromBar: Math.max(0, bar || 0) });
+}
+
+/* ---------- 7.6 试听键盘（v0.30.0 · 虫虫钢琴式按键可视化） ----------
+   试听时正在发声的音，对应琴键跟着亮：右手薄荷绿、左手天蓝。
+   亮键数据直接取自 playNoteSequence 排程用的同一份 evs（已按起播点 / A–B 段 / 分谱裁过），
+   所以亮键和耳朵听到的完全同步；暂停时 AudioContext 冻住，亮键也一起停住。
+   点琴键可以用当前音色试音（不参与排程）。 */
+var VKB_WHITE = [1,0,1,0,1,1,0,1,0,1,0,1];   // 0=C 起：C D E F G A B 是白键
+var vkb = { on: true, lo: 0, hi: 0, el: {}, painted: {}, idx: 0, cur: [] };
+
+/* 琴键音域：覆盖曲子里所有音，两端各留 ≤1 个八度余量，对齐到 C–C；至少 3 个八度。
+   纯函数（只吃 notes），Node 单测可直接抽出去跑。 */
+function vkbRangeOf(notes){
+  var mn = 127, mx = -1, i, m;
+  notes = notes || [];
+  for (i = 0; i < notes.length; i++){
+    m = notes[i] && notes[i].midi;
+    if (typeof m !== 'number' || !isFinite(m)) continue;
+    if (m < mn) mn = m;
+    if (m > mx) mx = m;
+  }
+  if (mn > mx) return { lo: 36, hi: 96 };        // 没音符：C2–C7 兜底
+  var lo = Math.floor((mn - 3) / 12) * 12;
+  var hi = Math.ceil((mx + 3) / 12) * 12;
+  if (hi - lo < 48) hi = lo + 48;                // 至少 3 个八度
+  if (lo < 12){ lo = 12; if (hi - lo < 48) hi = lo + 48 }   // 再低就不摆 C0 以下了
+  if (hi > 108) hi = 108;                        // C8 封顶（88 键钢琴）
+  if (hi - lo < 48) lo = Math.max(12, hi - 48);
+  return { lo: lo, hi: hi };
+}
+
+function vkbSetKey(midi, hand){
+  var els = vkb.el && vkb.el[midi];
+  if (!els) return;
+  for (var i = 0; i < els.length; i++){
+    var c = els[i].classList;
+    c.toggle('on', hand > 0);
+    c.toggle('hr', hand === 1 || hand === 3);
+    c.toggle('hl', hand === 2 || hand === 3);
+  }
+}
+
+function vkbClear(){
+  var p = vkb.painted || {};
+  for (var k in p){ if (p.hasOwnProperty(k)) vkbSetKey(+k, 0) }
+  vkb.painted = {};
+}
+
+/* 新一次试听排程开始时调用：亮键指针归零。 */
+function vkbArm(){
+  vkb.idx = 0; vkb.cur = [];
+  vkbClear();
+}
+
+/* 按谱面音域重画键盘（音域没变就什么都不动，不会打断正在亮的键）。 */
+function vkbRender(){
+  var box = document.getElementById('vkb');
+  if (!box) return;
+  var rl = document.getElementById('vkbRange');
+  var notes = state.notes || [];
+  if (!notes.length){
+    vkb.lo = 0; vkb.hi = 0; vkb.el = {}; vkb.painted = {}; vkb.idx = 0; vkb.cur = [];
+    box.innerHTML = '<div class="vkb-empty">有了谱面，这里会显示琴键</div>';
+    if (rl) rl.textContent = '';
+    return;
+  }
+  var rg = vkbRangeOf(notes);
+  if (vkb.lo === rg.lo && vkb.hi === rg.hi && box.querySelector('.pk')) return;
+  var lo = rg.lo, hi = rg.hi, m, i, pc;
+  var whites = [], wIdx = {};
+  for (m = lo; m <= hi; m++){
+    pc = ((m % 12) + 12) % 12;
+    if (VKB_WHITE[pc]){ wIdx[m] = whites.length; whites.push(m) }
+  }
+  var nW = whites.length, ww = 100 / nW;
+  var html = '';
+  for (i = 0; i < nW; i++){
+    m = whites[i];
+    var lab = (m % 12 === 0) ? ('C' + (Math.floor(m / 12) - 1)) : '';
+    html += '<div class="pk wk" data-m="' + m + '" style="left:' + (i * ww).toFixed(4) +
+            '%;width:' + ww.toFixed(4) + '%">' +
+            (lab ? '<span class="pk-lab">' + lab + '</span>' : '') + '</div>';
+  }
+  for (m = lo + 1; m < hi; m++){
+    pc = ((m % 12) + 12) % 12;
+    if (VKB_WHITE[pc]) continue;
+    var ix = wIdx[m - 1];
+    if (ix == null) continue;
+    var bw = ww * 0.62;
+    html += '<div class="pk bk" data-m="' + m + '" style="left:' + ((ix + 1) * ww - bw / 2).toFixed(4) +
+            '%;width:' + bw.toFixed(4) + '%"></div>';
+  }
+  box.innerHTML = html;
+  vkb.lo = lo; vkb.hi = hi; vkb.el = {}; vkb.painted = {};
+  Array.prototype.forEach.call(box.querySelectorAll('.pk'), function(el){
+    var mm = +el.getAttribute('data-m');
+    (vkb.el[mm] = vkb.el[mm] || []).push(el);
+  });
+  if (rl){
+    rl.textContent = 'C' + (Math.floor(lo / 12) - 1) + ' – C' + (Math.floor(hi / 12) - 1) + ' · ' + nW + ' 白键';
+  }
+}
+
+/* 每帧（跟播 rAF）调用：rel = 本次时间轴上已经走过的秒数（ctx.currentTime - t0，可为负）。 */
+function pianoTick(rel){
+  if (!vkb.on) return;
+  var ke = synth.keyEvs;
+  if (!ke || !ke.length){
+    if (vkb.painted && Object.keys(vkb.painted).length) vkbClear();
+    return;
+  }
+  while (vkb.idx < ke.length && ke[vkb.idx].t <= rel){
+    vkb.cur.push(ke[vkb.idx]); vkb.idx++;
+  }
+  if (vkb.cur.length){
+    var keep = [];
+    for (var i = 0; i < vkb.cur.length; i++) if (vkb.cur[i].e > rel) keep.push(vkb.cur[i]);
+    vkb.cur = keep;
+  }
+  /* 当前亮哪些键：同一音高两手都在按 → 3（两色都上）；
+     独奏 / 音量拖到 0 的那只手不亮（耳朵听不见的不亮） */
+  var hl = handLevels();
+  var next = {}, j, ev, k, h;
+  for (j = 0; j < vkb.cur.length; j++){
+    ev = vkb.cur[j]; k = ev.midi; h = ev.hand;
+    if (h === 1 && hl.R <= 0.001) continue;
+    if (h === 2 && hl.L <= 0.001) continue;
+    if (next[k] == null) next[k] = h;
+    else if (next[k] !== h) next[k] = 3;
+  }
+  var old = vkb.painted || {};
+  for (k in old){
+    if (old.hasOwnProperty(k) && next[k] !== old[k]) vkbSetKey(+k, next[k] || 0);
+  }
+  for (k in next){
+    if (next.hasOwnProperty(k) && old[k] !== next[k]) vkbSetKey(+k, next[k]);
+  }
+  vkb.painted = next;
+}
+
+/* 点琴键试音：用当前音色（真实音色优先）短促弹一下，不参与排程。 */
+function pianoTap(midi){
+  var ctx = ensureCtx();
+  if (!ctx) return;
+  var tb = synth.timbre || 'piano';
+  var T = TIMBRES[tb] || TIMBRES.piano;
+  var pick = pickSample(ctx, T, tb, midi);
+  var buf = pick.buf, rate = pick.rate || 1;
+  if (!buf) return;
+  var src = ctx.createBufferSource();
+  src.buffer = buf;
+  if (rate !== 1) src.playbackRate.value = rate;
+  var g = ctx.createGain();
+  var now = ctx.currentTime;
+  var dur = (buf.duration || 1.2) / rate;
+  var hold = Math.max(0.12, Math.min(1.0, dur * 0.85)), rel = 0.22;
+  g.gain.setValueAtTime(0.0001, now);
+  g.gain.linearRampToValueAtTime(0.32, now + 0.005);
+  g.gain.setValueAtTime(0.32, now + hold);
+  g.gain.exponentialRampToValueAtTime(0.0001, now + hold + rel);
+  src.connect(g); g.connect(ctx.destination);
+  src.start(now);
+  src.stop(now + hold + rel + 0.03);
+}
+
+function vkbTapFlash(el){
+  el.classList.add('press');
+  setTimeout(function(){ try { el.classList.remove('press') } catch(e){} }, 180);
+}
+
+function vkbSetOn(on, persist){
+  vkb.on = !!on;
+  var wrap = document.getElementById('vkbWrap'), chk = document.getElementById('vkbChk');
+  if (wrap) wrap.classList.toggle('off', !vkb.on);
+  if (chk && chk.checked !== vkb.on) chk.checked = vkb.on;
+  if (!vkb.on) vkbClear();
+  if (persist){ try { localStorage.setItem('ps_vkbOn', vkb.on ? '1' : '0') } catch(e){} }
+}
+
+function vkbInit(){
+  var on0 = true;
+  try { on0 = localStorage.getItem('ps_vkbOn') !== '0' } catch(e){}
+  vkbSetOn(on0, false);
+  var chk = document.getElementById('vkbChk');
+  if (chk) chk.addEventListener('change', function(){ vkbSetOn(chk.checked, true) });
+  var box = document.getElementById('vkb');
+  if (box) box.addEventListener('pointerdown', function(ev){
+    var el = ev.target;
+    while (el && el !== box && !(el.classList && el.classList.contains('pk'))) el = el.parentNode;
+    if (!el || el === box) return;
+    var m = +el.getAttribute('data-m');
+    if (!(m > 0)) return;
+    vkbTapFlash(el);
+    pianoTap(m);
+  });
 }
 
 /* ---------- 8. 波形绘制 ---------- */
@@ -5090,6 +5302,7 @@ function initUI(){
     download((state.title || 'score') + '.abc', new Blob([state.abc], {type:'text/plain'}));
   });
   document.getElementById('btnDemo').addEventListener('click', loadDemo);
+  if (typeof vkbInit === 'function') vkbInit();      /* v0.30.0：试听键盘开关 + 点键试音 */
 }
 
 var DEMO_ABC = [
