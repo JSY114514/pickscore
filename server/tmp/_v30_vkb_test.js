@@ -62,13 +62,14 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   chk('页面加载完成 + #vkb 存在', await ev("!!(document.getElementById('vkb') && document.getElementById('vkbChk'))"));
   await waitFor("document.querySelectorAll('#vkb .pk').length > 10", 4000);
 
-  // ============ 1. 键盘渲染 ============
-  let s = await ev("(function(){ var w=document.querySelectorAll('#vkb .wk').length, b=document.querySelectorAll('#vkb .bk').length; return { w:w, b:b, lo:vkb.lo, hi:vkb.hi, range:document.getElementById('vkbRange').textContent }; })()");
-  chk('示例曲（C4–A4）音域 48–96（C3–C7）：29 白键 + 20 黑键', s.lo === 48 && s.hi === 96 && s.w === 29 && s.b === 20, s);
-  chk('音域文字显示 C3 – C7 · 29 白键', /C3\s*–\s*C7/.test(s.range) && /29/.test(s.range), s.range);
-  chk('C 白键有标注（C3–C7）', JSON.stringify(await ev("Array.from(document.querySelectorAll('#vkb .pk-lab')).map(function(e){return e.textContent})")) === JSON.stringify(['C3', 'C4', 'C5', 'C6', 'C7']));
+  // ============ 1. 键盘渲染（固定 88 键 A0–C8） ============
+  let s = await ev("(function(){ var w=document.querySelectorAll('#vkb .wk').length, b=document.querySelectorAll('#vkb .bk').length, all=document.querySelectorAll('#vkb .pk').length; return { w:w, b:b, all:all, lo:vkb.lo, hi:vkb.hi, range:document.getElementById('vkbRange').textContent, first:document.querySelector('#vkb .pk[data-m=\"21\"]')?1:0, last:document.querySelector('#vkb .pk[data-m=\"108\"]')?1:0 }; })()");
+  chk('固定 88 键：21–108，52 白键 + 36 黑键 = 88', s.lo === 21 && s.hi === 108 && s.w === 52 && s.b === 36 && s.all === 88 && s.first === 1 && s.last === 1, s);
+  chk('音域文字显示 88 键 · A0 – C8', /88\s*键/.test(s.range) && /A0\s*–\s*C8/.test(s.range), s.range);
+  chk('白键标注 C1–C8 共 8 个', JSON.stringify(await ev("Array.from(document.querySelectorAll('#vkb .pk-lab')).map(function(e){return e.textContent})")) === JSON.stringify(['C1', 'C2', 'C3', 'C4', 'C5', 'C6', 'C7', 'C8']));
   chk('全部音符 midi 都有对应琴键', await ev("state.notes.every(function(n){ return !!document.querySelector('#vkb .pk[data-m=\"'+n.midi+'\"]') })"));
   chk('黑键位置在白键交界处（校验 61 号键 left 落在 60 与 62 白键之间）', await ev("(function(){ function L(m){ return parseFloat(document.querySelector('#vkb .pk[data-m=\"'+m+'\"]').style.left) } return L(61) > L(60) && L(61) < L(62); })()"));
+  chk('88 键在容器内不溢出（.vkb-in 宽度 = 容器宽，桌面 1400px 无需横向滚动）', await ev("(function(){ var box=document.getElementById('vkb'), inn=box.querySelector('.vkb-in'); return !!inn && box.scrollWidth <= box.clientWidth + 1; })()"));
 
   // ============ 2. 真播放亮键（bpm120 四音 → 约 2.0 s 播完）============
   await setScore([{ start: 0, dur: 4, midi: 64, vel: 80 }, { start: 4, dur: 4, midi: 67, vel: 80 }, { start: 8, dur: 4, midi: 69, vel: 80 }, { start: 12, dur: 4, midi: 72, vel: 80 }], 120);
@@ -89,6 +90,28 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   chk('自然播完后停止（synth.playing=false）', await waitFor("!synth.playing && !synth.pending", 6000));
   await sleep(80);
   chk('停止后没有亮键 + sticky 取消', await ev("document.querySelectorAll('#vkb .pk.on').length === 0 && !document.getElementById('vkbWrap').classList.contains('sticky')"));
+
+  // ============ 2b. 重复音：同一个键连弹两次 → 键一直亮，但每次重新起音都重新触发 hit 动画 ============
+  await setScore([{ start: 0, dur: 4, midi: 64, vel: 80 }, { start: 4, dur: 4, midi: 64, vel: 80 }], 120);
+  await ev("(function(){ window._hits=[]; window._mo=new MutationObserver(function(ms){ ms.forEach(function(m){ var el=m.target; if(el && el.classList && el.classList.contains('hit') && m.oldValue && m.oldValue.indexOf('hit')<0) window._hits.push(+el.getAttribute('data-m')); }); }); window._mo.observe(document.getElementById('vkb'), {subtree:true, attributes:true, attributeFilter:['class'], attributeOldValue:true}); })(); 'ok'");
+  await sleep(60);
+  await ev("playNoteSequence(); 'ok'");
+  chk('重复音起播成功', await waitFor("synth.playing === true", 5000));
+  let midOn = false;
+  for (let i = 0; i < 70; i++) {
+    await sleep(25);
+    const x = await ev("(function(){ var el=document.querySelector('#vkb .pk[data-m=\"64\"]'); return { on:el.classList.contains('on'), play:synth.playing }; })()");
+    if (x.on) midOn = true;
+    if (!x.play && i > 3) break;
+  }
+  await waitFor("!synth.playing && !synth.pending", 6000);
+  await sleep(80);
+  const rep = await ev("(function(){ window._mo.disconnect(); var el=document.querySelector('#vkb .pk[data-m=\"64\"]'); return { hits: window._hits.filter(function(m){return m===64}).length, on: el.classList.contains('on') }; })()");
+  chk('重复音 64,64：播放途中键保持亮着', midOn);
+  chk('重复音 64,64：被重新触发 2 次 hit 脉冲（分得清「重新按」和「一直按着」）', rep.hits === 2, rep);
+  chk('播完后 64 熄灭', rep.on === false);
+  chk('页面样式里定义了 vkbHit 动画（≥3 个关键帧）', await ev("Array.from(document.styleSheets).some(function(ss){ try { return Array.from(ss.cssRules).some(function(r){ return r.type === 7 && r.name === 'vkbHit' && r.cssRules && r.cssRules.length >= 3; }); } catch(e){ return false; } })"));
+  chk('重复音测试后残留 hit 类不影响熄灭态（无 on 同位）', await ev("!document.querySelector('#vkb .pk[data-m=\"64\"]').classList.contains('on')"));
 
   // ============ 3. 左右手配色：同刻双音一右一左 ============
   await setScore([{ start: 0, dur: 4, midi: 72, vel: 80 }, { start: 0, dur: 4, midi: 48, vel: 80 }], 60);
@@ -127,11 +150,11 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   await ev("document.getElementById('vkbChk').click(); 'ok'");
   chk('重新勾选：键盘显示 + vkb.on=true + localStorage 记 1', await ev("!document.getElementById('vkbWrap').classList.contains('off') && vkb.on === true && localStorage.getItem('ps_vkbOn') === '1'"));
 
-  // ============ 7. 音域变化后重画 ============
-  s = await ev("(function(){ state.notes=[{start:0,dur:4,midi:24,vel:80},{start:0,dur:4,midi:96,vel:80}]; vkbRender(); return { lo:vkb.lo, hi:vkb.hi, w:document.querySelectorAll('#vkb .wk').length, has24:!!document.querySelector('#vkb .pk[data-m=\"24\"]'), has96:!!document.querySelector('#vkb .pk[data-m=\"96\"]') }; })()");
-  chk('含 C1(24) 与 C7(96) 的新音域重画：对齐 C–C、至少 3 个八度、两端都有键', s.has24 && s.has96 && s.lo <= 24 && s.hi >= 96 && s.hi - s.lo >= 48 && s.lo % 12 === 0 && s.hi % 12 === 0, s);
+  // ============ 7. 88 键固定不缩：换含极低/极高音的谱仍是同一套 88 键 ============
+  s = await ev("(function(){ state.notes=[{start:0,dur:4,midi:24,vel:80},{start:0,dur:4,midi:96,vel:80}]; vkbRender(); return { lo:vkb.lo, hi:vkb.hi, w:document.querySelectorAll('#vkb .wk').length, b:document.querySelectorAll('#vkb .bk').length, has24:!!document.querySelector('#vkb .pk[data-m=\"24\"]'), has96:!!document.querySelector('#vkb .pk[data-m=\"96\"]'), has21:!!document.querySelector('#vkb .pk[data-m=\"21\"]'), has108:!!document.querySelector('#vkb .pk[data-m=\"108\"]') }; })()");
+  chk('换含 C1(24)/C7(96) 的谱：仍是 88 键（21–108，52 白 36 黑），A0/C8 都在', s.lo === 21 && s.hi === 108 && s.w === 52 && s.b === 36 && s.has24 && s.has96 && s.has21 && s.has108, s);
   await ev("loadDemo(); 'ok'");
-  chk('loadDemo 后恢复示例音域 48–96', await waitFor("vkb.lo === 48 && vkb.hi === 96", 4000));
+  chk('loadDemo 后仍是 88 键 21–108', await waitFor("vkb.lo === 21 && vkb.hi === 108", 4000));
 
   chk('全程无页面异常', exceptions.length === 0, exceptions.slice(0, 3));
   console.log('\n==== ' + pass + '/' + (pass + fail) + ' 通过 ====');
