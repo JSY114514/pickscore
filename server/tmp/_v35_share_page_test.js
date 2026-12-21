@@ -84,7 +84,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     await ev("(function(){ document.querySelector('.tabs button[data-v=\"staff\"]').click(); return 'ok' })()");
     await waitFor("!!document.querySelector('#staff svg') || !document.getElementById('staffMsg').classList.contains('hide')", 10000, 150);
     const st = await ev("(function(){ return { jpHide:document.getElementById('vJp').classList.contains('hide'), staffSvg:!!document.querySelector('#staff svg'), msgHide:document.getElementById('staffMsg').classList.contains('hide'), msg:document.getElementById('staffMsg').textContent||'' } })()");
-    chk('切到五线谱：简谱隐藏，五线谱渲染或给出离线提示', st.jpHide && (st.staffSvg || !st.msgHide), st);
+    chk('切到五线谱：简谱隐藏，五线谱真的渲染出来（内嵌 abcjs，不靠外网）', st.jpHide && st.staffSvg, st);
     await ev("(function(){ document.querySelector('.tabs button[data-v=\"jp\"]').click(); return 'ok' })()");
     await sleep(150);
     chk('切回简谱', await ev("!document.getElementById('vJp').classList.contains('hide') && document.getElementById('vStaff').classList.contains('hide')"));
