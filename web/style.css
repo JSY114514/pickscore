@@ -590,11 +590,19 @@ input[type=text]::placeholder{color:var(--faint)}
   content:"✓"; position:absolute; left:1px; top:-2.5px; font-size:10.5px; color:#06111A; font-weight:700;
 }
 .vkb{
-  position:relative; height:108px; border-radius:10px; overflow:hidden;
+  position:relative; height:108px; border-radius:10px; overflow-x:auto; overflow-y:hidden;
   background:#0B1422; box-shadow:inset 0 0 0 1px rgba(255,255,255,.07), 0 12px 26px -18px rgba(0,0,0,.9);
-  user-select:none; -webkit-user-select:none;
+  user-select:none; -webkit-user-select:none; scrollbar-width:thin;
 }
-.vkb .pk{ position:absolute; top:0; box-sizing:border-box; cursor:pointer }
+.vkb-in{ position:relative; height:100%; min-width:780px }
+.vkb .pk{ position:absolute; top:0; box-sizing:border-box; cursor:pointer; transform-origin:50% 0 }
+/* 重复音重击（v0.30.1）：每弹一次键闪一下 + 下沉回弹，分得清「重新按」和「一直按着」 */
+@keyframes vkbHit{
+  0%{ transform:translateY(2.5px) scaleY(.955); filter:brightness(2.05) }
+  55%{ transform:translateY(0) scaleY(1.02); filter:brightness(1.3) }
+  100%{ transform:none; filter:brightness(1) }
+}
+.vkb .pk.hit{ animation:vkbHit .19s ease-out both }
 .vkb .wk{
   height:100%; z-index:1; border:1px solid #93A1B1; border-top:none;
   border-radius:0 0 5px 5px; background:linear-gradient(#F5F8FC 0%,#E2E8F0 100%);
