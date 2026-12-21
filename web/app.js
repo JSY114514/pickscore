@@ -3353,22 +3353,25 @@ function stopAudio(){
    每个谐波用复数递推代替 Math.sin（快好几倍），采样做一次缓存；
    播放时一个音只要 BufferSource + Gain 两个节点。
    原来每个音六个节点、密集十六分每秒十几个音，弱机器上必然卡。 */
-function buildSample(ctx, T, midi, forceLoop){
+function buildSample(ctx, T, midi, secs){
   var sr = ctx.sampleRate;
+  var longBuf = secs && secs > 1.3;
+  if (longBuf) sr = Math.min(sr, 32000);   /* v0.33.0 长衰减采样：32 kHz 对钢琴泛音够用，省一半内存和算力 */
   var f0 = 440 * Math.pow(2, (midi - 69) / 12) * Math.pow(2, (T.oct || 0) / 12);
-  var secs = 1.25;
+  secs = Math.max(0.2, secs || 1.25);
   var len = Math.max(512, Math.floor(sr * secs));
   var buf = ctx.createBuffer(1, len, sr);
   var d = buf.getChannelData(0);
   var spec = T.spec || [1];
 
   var B = 0.00018;                    // 弦的非谐性：高次谐波被拉高一点点，钢琴味来自这里
-  var wr = [], wi = [], ap = [], dp = [];
+  var wr = [], wi = [], ap = [], dp = [], fr = [];
   for (var h = 1; h <= spec.length; h++){
     if (spec[h - 1] < 0.035) break;   // 幅度小到听不出来的谐波直接不做
     var fh = f0 * h * Math.sqrt(1 + B * h * h);
     if (fh > sr * 0.45) break;
     var w = 2 * Math.PI * fh / sr;
+    fr.push(fh);
     wr.push(Math.cos(w)); wi.push(Math.sin(w));
     ap.push(spec[h - 1]);
     var tau = Math.max(0.03, (T.decay || .4) * Math.pow(h, -0.62) * 1.7);
@@ -3377,17 +3380,24 @@ function buildSample(ctx, T, midi, forceLoop){
   var nh = wr.length;
   if (!nh){ d[0] = 0; return buf }
 
-  /* 弦乐/电钢这类长音音色：在平段做整周期循环，长音不会半路没声。
-     forceLoop（v0.31.1）：钢琴等短衰减音色只有被踏板踩住时才会取一份「带循环点」的变体（缓存键加 |L），
-     循环段里冻结谐波衰减 → 稳态周期波，延音靠增益包络慢慢衰减，像真钢琴那样自然耗散，
-     不会放到 1.25 s 采样末尾就突然没声。 */
-  var flatA = 0, flatB = 0;
-  if ((T.sustain || 0) >= 0.6 || forceLoop){
-    var period = 1 / f0;
-    var loops = Math.max(1, Math.round(0.45 / period));
+  /* 弦乐这类本身是长音的音色：在平段做整周期循环（v0.33.0 修成真正无缝）。
+     v0.31.1 的钢琴「冻结谐波 + 循环」已经撤掉：非谐泛音在循环缝上相位对不上 → 每圈咔一下 + 音量不降，
+     听着就是嗡嗡嗡。钢琴/电钢/古筝/八音盒这类自然衰减音色改为直接生成够长的衰减采样（secs 参数，见 voice()）。 */
+  var flatA = 0, flatB = 0, wrH = null, wiH = null;
+  if ((T.sustain || 0) >= 0.6){
+    var loops = Math.max(1, Math.round(0.45 * f0));
     flatA = Math.floor(sr * 0.42);
-    flatB = flatA + Math.floor(loops * period * sr);
-    if (flatB > len - Math.floor(sr * 0.25)) flatB = 0;
+    /* 循环段长取整数采样 N；循环段内每个谐波每 N 个采样正好转整数圈（频率量化到 m_k·sr/N）→ 首尾逐样本相等 */
+    var N = Math.max(64, Math.round(loops * sr / f0));
+    flatB = flatA + N;
+    if (flatB <= len - Math.floor(sr * 0.1)){
+      wrH = []; wiH = [];
+      for (var kk = 0; kk < nh; kk++){
+        var cyc = Math.max(1, Math.round(fr[kk] * N / sr));
+        var w2 = 2 * Math.PI * cyc / N;
+        wrH.push(Math.cos(w2)); wiH.push(Math.sin(w2));
+      }
+    } else { flatA = 0; flatB = 0 }
   }
 
   var ak = ap.slice();
@@ -3398,11 +3408,12 @@ function buildSample(ctx, T, midi, forceLoop){
   var peak = 0;
   for (var i = 0; i < len; i++){
     var hold = (flatB > flatA && i >= flatA && i < flatB);
+    var rw = hold ? wrH : wr, iw = hold ? wiH : wi;
     var s = 0;
     for (var k = 0; k < nh; k++){
       s += ak[k] * ci[k];
-      var nr = cr[k] * wr[k] - ci[k] * wi[k];
-      ci[k] = cr[k] * wi[k] + ci[k] * wr[k];
+      var nr = cr[k] * rw[k] - ci[k] * iw[k];
+      ci[k] = cr[k] * iw[k] + ci[k] * rw[k];
       cr[k] = nr;
       if (!hold) ak[k] *= dp[k];
     }
@@ -3428,12 +3439,13 @@ function buildSample(ctx, T, midi, forceLoop){
   return buf;
 }
 
-function getSample(ctx, T, midi, forceLoop){
+function getSample(ctx, T, midi, secs){
   var sig = (T.label || 'x') + '|' + ctx.sampleRate;
   if (sig !== bankSig){ bank = {}; bankSig = sig }
-  var key = sig + '|' + midi + (forceLoop ? '|L' : '');
+  secs = secs || 1.25;
+  var key = sig + '|' + midi + (secs > 1.3 ? '|D' + Math.round(secs * 10) : '');
   var b = bank[key];
-  if (!b){ b = buildSample(ctx, T, midi, forceLoop); bank[key] = b }
+  if (!b){ b = buildSample(ctx, T, midi, secs); bank[key] = b }
   return b;
 }
 
@@ -3786,42 +3798,33 @@ function pedalReleaseOf(midi){
   return Math.min(0.75, 0.12 + Math.max(0, 84 - midi) * 0.009);
 }
 /* 单个音的增益包络计划：[[kind, value, tOffsetFromSt], ...]，kind = 'set' | 'lin' | 'exp'。
-   踏板循环延音（pedSus && looped）：踩住期间就按指数慢慢衰减到 ~0.34×peak（长段再降一档到 ~0.13×），
-   抬脚后再指数收到 0（rel 由 pedalReleaseOf 按音高给）——模拟真钢琴弦的能量耗散 + 阻尼收尾。
-   其他情况维持原样：峰值保持到 hold，再 rel 秒指数掉到 0。 */
-function voiceEnvPlan(peak, pedSus, looped, hs, pe, hold, rel){
+   v0.33.0：撤掉「冻结循环 + 人工踩住期衰减」（循环缝 + 音量不降 = 嗡嗡声）。现在：
+   - 合成音色的自然衰减写在更长的派生采样波形里（buildSample 的 secs，指数逐级衰减）；
+   - 增益起音 6 ms 到 peak 后保持到松键 / 抬踏板（hold），再 rel 秒指数收尾到 0（rel 由 pedalReleaseOf 按音高给）；
+   - 真实样本只有 ~2 s：踏板要撑得比采样长（hold > 0.9×durPlay）时，让阻尼收尾必须在采样放完前结束：
+     收尾终点 z = min(hold+rel, 0.97×durPlay)，收尾时长 r = min(rel, 0.6×z)，保持到 z−r 再按指数收到 0.0001 ——
+     顺着采样自己的自然余振，末尾像正常抬踏板那样阻尼收干净，不硬切、不循环。 */
+function voiceEnvPlan(peak, hold, rel, real, durPlay){
   var ev = [['set', 0.0001, 0], ['lin', peak, 0.006]];
-  if (pedSus && looped){
-    var spanL = Math.max(0.05, pe - hs);
-    var decT = Math.max(0.12, Math.min(hold, 0.35 + spanL * 0.85));
-    ev.push(['exp', Math.max(0.0002, peak * 0.34), decT]);
-    if (hold > decT + 0.02) ev.push(['exp', Math.max(0.0001, peak * 0.13), hold]);
-    ev.push(['exp', 0.0001, hold + rel]);
-  } else {
-    ev.push(['set', peak, hold]);
-    ev.push(['exp', 0.0001, hold + rel]);
+  var h = hold, r = rel;
+  if (real && durPlay && hold > durPlay * 0.9){
+    var z = Math.min(hold + rel, durPlay * 0.97);
+    r = Math.min(rel, Math.max(0.05, z * 0.6));
+    h = Math.max(0.006, z - r);
   }
+  if (h > 0.006) ev.push(['set', peak, h]);
+  ev.push(['exp', 0.0001, h + r]);
   return ev;
 }
-/* 单个音要不要循环延音（纯函数）：
-   durPlay = 采样按当前播放速率算的响的秒数，durBuf = 缓冲本身秒数（真实样本用了锚点变速时两者不同）；
-   need = 记谱时值或踏板延音要响得比采样还长（0.85×durPlay）；
-   有预置循环点（合成音色 |L 变体 / 弦乐长音音色）→ 用它（loopA/loopB 为缓冲秒）；
-   真实样本没预置点 → 在缓冲 45% 处按缓冲内基频（输出频率 / 播放速率）整周期取 ~0.2 s 循环；
-   注意 src.loopStart/loopEnd 是「缓冲秒」，不是播放秒 —— 变速锚点样本必须按缓冲算。
-   都没有 → 不循环（后面 hold 会被截到 0.98×durPlay）。 */
-function voiceLoopPlan(durPlay, durBuf, noteLen, hold, pedSus, hasLoop, real, f, rate, loopA, loopB){
-  var need = noteLen > durPlay * 0.85 || (pedSus && hold > durPlay * 0.85);
-  if (!need) return { need: false, loop: false, ls: 0, le: 0 };
-  if (hasLoop) return { need: true, loop: true, ls: loopA, le: loopB };
-  if (real){
-    var period = 1 / Math.max(20, f / Math.max(0.01, rate));
-    var ls = durBuf * 0.45;
-    var nPer = Math.max(1, Math.round(0.2 / period));
-    var le = ls + nPer * period;
-    if (ls > 0.02 && le < durBuf - 0.03) return { need: true, loop: true, ls: ls, le: le };
-  }
-  return { need: true, loop: false, ls: 0, le: 0 };
+/* 单个音要不要循环（纯函数）：
+   need = 记谱时值或踏板延音要响得比采样还长（0.85×durPlay）。
+   v0.33.0：只有「非真实 + 采样自带无缝循环点」的长音合成音色（弦乐）才循环；
+   真实样本、钢琴等自然衰减音色一律不循环（钢琴用更长的衰减采样，真实样本用包络淡出收尾）。 */
+function voiceLoopPlan(durPlay, noteLen, hold, hasLoop, real){
+  var need = noteLen > durPlay * 0.85 || hold > durPlay * 0.85;
+  if (!need) return { need: false, loop: false };
+  if (!real && hasLoop) return { need: true, loop: true };
+  return { need: true, loop: false };
 }
 
 function playNoteSequence(opt){
@@ -4033,39 +4036,42 @@ function playNoteSequence(opt){
     if (hold > 18) hold = 18;              /* 给阻尼收尾留余地，最晚 ~19 s 一定收干净 */
 
     var dur = (buf.duration || 1.2) / rate;
-    /* v0.31.1：采样只有 1.25–2 s，要响得比它久（踏板延音 / 长音）就得循环：
-       合成音色按需取一份「带循环点」的变体（稳态段整周期循环，缓存键 |L）；
-       真实样本没有预置循环点，下面用基频周期在 45% 处现算循环段。 */
+    /* v0.33.0：需要响得比 1.25 s 合成采样更久（踏板延音 / 长音）→ 直接按需生成更长的「自然衰减」采样
+       （缓存键 |D<秒数>，32 kHz）。不再用 v0.31.1 的冻结循环：那个循环缝对不上相位、音量也不降，
+       听感就是嗡嗡嗡。真实样本不循环（见 voiceEnvPlan 的淡出）。 */
     var needLong = noteLen > dur * 0.85 || (pedSus && hold > dur * 0.85);
+    var relPed = pedSus ? pedalReleaseOf(e.midi) : 0.18;
     if (needLong && !pick.real && (T.sustain || 0) < 0.55){
-      var lb = getSample(ctx, T, e.midi, true);
-      if (lb && lb._loopB > lb._loopA){ buf = lb; dur = buf.duration }
+      var want = Math.min(6.5, Math.ceil((Math.min(hold, 18) + relPed + 0.35) * 2) / 2);
+      if (want > buf.duration + 0.05){
+        var lb = getSample(ctx, T, e.midi, want);
+        if (lb && lb.duration > buf.duration){ buf = lb; dur = buf.duration / rate }
+      }
     }
     var g = ctx.createGain();
     var src = ctx.createBufferSource();
     src.buffer = buf;
     if (rate !== 1) src.playbackRate.value = rate;
 
-    /* 长音音色（弦乐/电钢）与踏板延音走整周期循环，长音不会半路没声 */
-    var lp = voiceLoopPlan(dur, buf.duration || dur, noteLen, hold, pedSus,
-      buf._loopB > buf._loopA, pick.real, f, rate,
-      (buf._loopA || 0) / ctx.sampleRate, (buf._loopB || 0) / ctx.sampleRate);
+    /* 长音合成音色（弦乐）走采样内置的无缝整周期循环；其余一律不循环 */
+    var lp = voiceLoopPlan(dur, noteLen, hold, buf._loopB > buf._loopA, pick.real);
     var looped = !!lp.loop;
-    if (looped){ src.loop = true; src.loopStart = lp.ls; src.loopEnd = lp.le }
+    if (looped){
+      src.loop = true;
+      src.loopStart = (buf._loopA || 0) / buf.sampleRate;
+      src.loopEnd = (buf._loopB || 0) / buf.sampleRate;
+    }
+    if (!looped && !pick.real && hold > dur - 0.03) hold = Math.max(0.18, dur - 0.03);
 
-    /* 有阻尼的收尾：按记谱时值保持，再指数衰减。
-       硬切会把 90 ms 的十六分掐成一串"嗒嗒"点击——那就是"卡卡的"来源。
-       v0.31.1 修三处踏板不自然：
-       ① 循环延音的踏板音，踩住期间增益就按指数慢慢衰减（模拟真钢琴弦能量耗散：抬脚前已衰减到 ~1/3），
-          不再顶在峰值直到抬脚那刻才 0.32 s 掉到 0（以前听着像被拔电源）；
-       ② 抬脚后的阻尼收尾按音高给：低音 0.4–0.75 s、高音 0.12 s（pedalReleaseOf），不再一刀切 0.32 s；
-       ③ 踏板比采样长时不再截断在 0.98×采样长再硬接释放，改循环延音（见上）。 */
-    if (!looped) hold = Math.min(hold, dur * 0.98);
+    /* 有阻尼的收尾：按记谱时值 / 踏板保持（hold），再指数衰减。
+       v0.33.0：音量逐级减弱来自「采样自身的指数衰减」（钢琴谐波各有衰减时间常数，高次泛音衰减更快），
+       增益只在最后松键 / 抬踏板时按音高收尾（低音余振长、高音短）；真实样本撑过头时按包络淡出。 */
     var rel;
     if (pedSus) rel = pedalReleaseOf(e.midi);
     else rel = ((dur - hold) > 0.12) ? 0.28 : 0.12;
 
-    voiceEnvPlan(peak, pedSus, looped, hs, pe, hold, rel).forEach(function(ev){
+    var envPlan = voiceEnvPlan(peak, hold, rel, pick.real, dur);
+    envPlan.forEach(function(ev){
       var tt = st + ev[2];
       if (ev[0] === 'set') g.gain.setValueAtTime(ev[1], tt);
       else if (ev[0] === 'lin') g.gain.linearRampToValueAtTime(ev[1], tt);
@@ -4074,7 +4080,8 @@ function playNoteSequence(opt){
 
     src.connect(g); g.connect(e.hand === 2 ? gL : (e.hand === 1 ? gR : (e.midi >= HAND_SPLIT ? gR : gL)));
     src.start(st);
-    src.stop(Math.min(st + 20, st + hold + rel + 0.06));
+    var envEnd = envPlan[envPlan.length - 1][2];
+    src.stop(st + Math.min(20, Math.max(envEnd, 0.2) + 0.06));
   }
 
   /* v0.30.0：试听键盘的亮键排程 —— 和发声用同一份 evs（已按起播点 / AB 段 / 分谱裁过），
