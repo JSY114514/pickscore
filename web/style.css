@@ -568,7 +568,12 @@ input[type=text]::placeholder{color:var(--faint)}
   margin:14px 4px 0; padding:11px 14px 14px; border-radius:16px;
   border:1px solid var(--line); background:rgba(255,255,255,.028);
 }
-.vkbwrap.off{ display:none }
+/* v0.32.1：隐藏时只收掉画布 / 键盘本体，标题栏与「显示瀑布流 / 显示键盘」勾选框必须留着——
+   否则关掉后连重新打开的入口都一起没了（之前正是 .vkbwrap.off{display:none} 把勾选框藏了） */
+.vkbwrap.off{ padding-bottom:11px }
+.vkbwrap.off .vkbhead{ margin-bottom:0 }
+.vkbwrap.off .wfcv, .vkbwrap.off .vkb,
+.vkbwrap.off .vkb-tip, .vkbwrap.off .vkb-legend, .vkbwrap.off .vkb-range{ display:none }
 .vkbhead{ display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:9px }
 .vkb-range{ font-size:11.5px; color:var(--muted); font-variant-numeric:tabular-nums; letter-spacing:.02em }
 .vkb-legend{ display:inline-flex; align-items:center; gap:5px; font-size:11.5px; color:var(--muted) }
