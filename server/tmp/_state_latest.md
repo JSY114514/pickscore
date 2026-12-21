@@ -1,9 +1,18 @@
-# 拾谱 PICKSCORE · 上下文检查点（v0.37.0 当前）
+# 拾谱 PICKSCORE · 上下文检查点（v0.38.0 当前）
 
 > 用途：上下文被压缩 / 换会话时，先读这一份就能接着干。
 > 更新时间：2026-12-21（v0.32.0 瀑布流 2.0：预渲染贴图渲染器 + 跟播提前排页，纯前端；文档 / PDF / 推送已同步）
 
-## 最新 · 2026-12-21 · v0.37.0 公网分享页（GitHub Pages）+ 分享页内嵌 abcjs
+## 最新 · 2026-12-21 · v0.38.0 手机排版优化（390 / 430 宽）
+
+- **五线谱**：`web/vendor/abcjs-basic-min.js`（自 `server/vendor/` 复制，483,417 字节）；`web/app.js` `loadAbcjs()` 先加载 `./vendor/abcjs-basic-min.js`，失败回退 CDN；新增 `fitAbcSvg(el)`（`paintPage` 的 `ABCJS.renderAbc` 后）：把 `style transform:scale()` 折进 width/height、清 transform、补 `viewBox="0 0 W H"` + `preserveAspectRatio="xMidYMin meet"`，并把 abcjs 写死的外框 inline `height` 放开 `auto`、`overflow:visible`（否则每页底部空 ~114px）。`staffWidth()` 下限仍 520（4 小节/行）。
+- **CSS**：`web/style.css` `.limits{margin:64px auto 80px}`（修左贴边）；`.result-card{padding:22px}`；末尾「v0.38.0 手机排版」`@media(max-width:640px)` 整块：`.wrap{calc(100% - 28px)}`、`.tab` 不换行 12.5px、结果卡 / `.paper` 收 padding、`#jpView{overflow-x:auto}` + `#jpView svg{width:720px !important;height:auto !important}`、`.propaper{justify-content:flex-start}` + `.pro-page{min-width:640px}` + probar 紧凑（34px 按钮、隐藏 psep/pnote、打印 margin-left:auto）、曲谱库紧凑（刷新右上、搜索整行、日期两列 36px、芯片 32px、行内按钮 flex:1 36px 高）、`vkb` 高 92 / `.vkb-in{min-width:760px}` / `wfcv` 高 250、工具栏 `.tgroup>.tlab` 独占行 + 左右手组两列 grid（手型 `:has(#handSpanSel)` 占满）+ 导出两列 grid、`.note-edit` / `.share-mask` 避 safe-area 可滚、`@supports(-webkit-touch-callout:none)` 输入框 16px；`@media(max-width:380px)` 再收一档。
+- **HTML**：`web/index.html` viewport 加 `viewport-fit=cover`、`theme-color=#070A12`；结果卡 inline `padding:22px` → `.result-card` 类。
+- **体检**：`server/tmp/_m1_mobile_audit.js`（Edge CDP 端口 9381，390×844 dpr2）截图 `_m1_*.png` 12 张 + 诊断；改后 `docW=390 over:[] small:[] exceptions=[]`，docH：首页 4610 / 曲谱库 4918 / 结果页 7228 / 工具区 5378。探针 `_m1_probe*.js`（9382）。`#proZoomIn` 点击 100%→111% 验证缩放正常（`setZoom` 是闭包，早前探针直接调不到，不是 bug）。
+- **回归**：Node 单测 10 套（21/19/31/25/32/15/11/30/28/42）；真页面 `_v29_features` 45/45、`_v33_scroll` 7/7、`_v34_search` 15/15、`_v34_rename` 12/12、`_v36_live` 18/18、`_v35_share_page` 10/10、`_v35_live` 25/25、`_v24_export` 16/16、`_v26_edit` 40/40、`_v27` 23/23、`_v30_vkb` 35/35；后端 `_test_jp_overlap` 16/0、`_test_hand_span`、`_test_v29_hands`、`_test_hand_collide`、`_test_hand_mode`、`_test_jp_left`、`_test_print_pages`、`_test_ornaments`、`_test_rebuild12`、`_v35_finger_collide` 全 0、`_v35_api_test` 47/47。`_v35_live_test.js` / `_v36_live_test.js` 版本正则放宽为 `0\.(3[5-9])` / `0\.(3[6-9])`。
+- **版本**：`_bump.py 0.38.0`（main.py 42 处 / index.html 8 处）；行数 app.js 6,693 / index.html 422 / style.css 922 = 8,037；后端 9 模块 7,540；`_doc_v38.py` 同步文档 + `_md2html.py` + PDF；`_push_v38.py` 推送。
+
+## 上一版 · 2026-12-21 · v0.37.0 公网分享页（GitHub Pages）+ 分享页内嵌 abcjs
 
 - **公网**：`server/gh_pages.py`（新建，181 行）——GitHub Pages 站点 `https://jsy114514.github.io/pickscore/`，`gh-pages` 分支只有根 `index.html` 落地页 + 分享时写入的 `s/<token>/index.html`；`server/.gh_token`（`ghp_…`，**不推仓库**）或 env `GITHUB_TOKEN`/`GH_TOKEN`。分享链接：`https://jsy114514.github.io/pickscore/s/<12位hex>/`。CDN 生效约 10–30 秒。
 - **后端**：`main.py` `import gh_pages as GHP`；`_share_gh_unpublish` / `_share_publish_blob`；`api_score_share` async 锁外 `run_in_threadpool` 发布，返回 `url / publicUrl / published / publishError`；`api_rebuild`（已分享时重发）、`api_score_rename`（同步重发）、`_share_drop_token`/`_share_drop_sid`（unpublish）；`GET /api/share/{token}` 带 `publicUrl`。失败不抛异常，回退本机 `/s/<token>`。
