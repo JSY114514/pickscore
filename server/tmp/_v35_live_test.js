@@ -53,7 +53,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   const ctl = await ev("(function(){ var f=document.getElementById('fingerChk'), s=document.getElementById('btnShare'), m=document.getElementById('shareMask'); return { f:!!f, fChecked:f&&f.checked, s:!!s, m:!!m, mHidden:m&&m.hidden, st:state.finger, hasUn:!!document.getElementById('shareUnshare'), hasDl:!!document.getElementById('shareDl'), hasOpen:!!document.getElementById('shareOpen') } })()");
   chk('控件齐全：指法勾选框(默认勾) / 分享按钮 / 分享弹窗(默认隐藏)', ctl.f && ctl.fChecked && ctl.s && ctl.m && ctl.mHidden && ctl.st === true && ctl.hasUn && ctl.hasDl && ctl.hasOpen, ctl);
   const verTxt = await ev("(document.getElementById('verTag')||{}).textContent||''");
-  chk('页面版本 v0.35.0+', /0\.(35|36)\.\d+/.test(verTxt), verTxt);
+  chk('页面版本 v0.35.0+', /0\.(35|36|37)\.\d+/.test(verTxt), verTxt);
 
   // ---------- 2. 曲谱库打开一条 → 指法标注 ----------
   await ev("(function(){ var t=document.querySelector('.tab[data-tab=\"hist\"]'); t.click(); return 'ok' })()");
@@ -97,11 +97,13 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 
   // ---------- 3. 工具条「分享」 ----------
   await ev("document.getElementById('btnShare').click(); 'ok'");
-  const modalOk = await waitFor("!document.getElementById('shareMask').hidden && /^https?:\\/\\/[^/]+\\/s\\/[0-9a-f]{12}$/.test(document.getElementById('shareUrl').value)", 8000, 120);
+  const modalOk = await waitFor("!document.getElementById('shareMask').hidden && /^https?:\\/\\/[^/]+(\\/[^/]+)*\\/s\\/[0-9a-f]{12}\\/?$/.test(document.getElementById('shareUrl').value)", 20000, 150);
   const sh1 = await ev("(function(){ var m=document.getElementById('shareMask'), u=document.getElementById('shareUrl').value; return { url:u, name:document.getElementById('shareName').textContent, dl:document.getElementById('shareDl').getAttribute('href'), state:document.getElementById('shareState').textContent, unHidden:!document.getElementById('shareUnshare').hidden, origin:location.origin } })()");
-  chk('点「分享」弹出弹窗、生成 /s/<12位> 链接、显示曲名', modalOk && sh1.url === sh1.origin + '/s/' + sh1.url.split('/s/')[1] && sh1.url.indexOf('/s/') > 0 && sh1.name === await ev("state.title"), sh1.url);
+  const tok1 = (sh1.url.split('/s/')[1] || '').replace(/\/+$/, '');
+  const isPublic = sh1.url === 'https://jsy114514.github.io/pickscore/s/' + tok1 + '/';
+  const isLocal = sh1.url === sh1.origin + '/s/' + tok1;
+  chk('点「分享」弹出弹窗、生成 /s/<12位> 链接、显示曲名', modalOk && /^[0-9a-f]{12}$/.test(tok1) && (isPublic || isLocal) && sh1.name === await ev("state.title"), sh1.url);
   chk('弹窗有下载离线页 / 取消分享，状态文字正确', sh1.dl.indexOf('/s/') === 0 && sh1.dl.indexOf('?dl=1') > 0 && sh1.unHidden && sh1.state.indexOf('已开启') >= 0, { dl: sh1.dl, st: sh1.state });
-  const tok1 = sh1.url.split('/s/')[1];
 
   // 复制链接（stub 掉剪贴板，避免无头环境权限问题）
   await ev("(function(){ window.__copied=''; try{ Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:function(t){ window.__copied=t; return Promise.resolve(); }}}); }catch(e){} document.getElementById('shareCopy').click(); return 'ok' })()");
@@ -110,12 +112,15 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   chk('复制链接：调用剪贴板写入同一链接，按钮变「已复制 ✓」', cpRes.copied === cpRes.url && cpRes.btn.indexOf('已复制') >= 0, cpRes);
 
   // 分享页内容 / 只读 / 离线下载
-  const shareFetch = await ev("fetch(" + JSON.stringify(sh1.url) + ", {cache:'no-store'}).then(function(r){ return r.text().then(function(t){ return { status:r.status, ct:r.headers.get('content-type')||'' } }) })");
-  chk('分享页 URL 可访问 (200)', shareFetch.status === 200 && shareFetch.ct.indexOf('text/html') >= 0, shareFetch);
+  const bust = (u) => u + (u.indexOf('?') > 0 ? '&' : '?') + 't=' + Date.now();
+  const pollShare = async (expr) => ev("(async function(){ var u=" + JSON.stringify(sh1.url) + "; for (var i=0;i<40;i++){ try { var r = await fetch(u + '?t=' + Date.now() + '&i=' + i, {cache:'no-store'}); if (r.status === 200){ var t = await r.text(); var res = (" + expr + ")(r, t); if (res) return res; } } catch(e){} await new Promise(function(z){setTimeout(z,3000)}); } return null })()");
+  const shareFetch = await pollShare("function(r,t){ return { status:r.status, ct:r.headers.get('content-type')||'' } }");
+  chk('分享页 URL 公网可访问 (200)（GitHub Pages 首次生效有延迟，轮询最长 120s）', !!shareFetch && shareFetch.status === 200 && shareFetch.ct.indexOf('text/html') >= 0, shareFetch);
   const dlFetch = await ev("fetch(document.getElementById('shareDl').getAttribute('href')).then(function(r){ return r.text().then(function(t){ var cd=r.headers.get('content-disposition')||''; return { status:r.status, cd:cd, hasT: t.indexOf('只读分享页')>=0, hasPlay: t.indexOf('id=\"playBtn\"')>=0, hasFinger: t.indexOf('fill-opacity=\".92\"')>=0, hasTitle: t.indexOf(state.title)>=0 } }) })");
   chk('离线分享页 (?dl=1) 是附件下载、自包含简谱(带指法)+播放器+曲名', dlFetch.status === 200 && dlFetch.cd.indexOf('attachment') >= 0 && dlFetch.hasT && dlFetch.hasPlay && dlFetch.hasFinger && dlFetch.hasTitle, { cd: dlFetch.cd.slice(0, 40), ...dlFetch });
-  const pageContent = await ev("fetch(" + JSON.stringify(sh1.url) + ").then(function(r){return r.text()}).then(function(t){ return { hasT:t.indexOf('只读分享页')>=0, hasPlay:t.indexOf('id=\"playBtn\"')>=0, hasFinger:t.indexOf('fill-opacity=\".92\"')>=0, hasTitle:t.indexOf(state.title)>=0, hasStaffTab:t.indexOf('data-v=\"staff\"')>=0, hasApiWrite: t.indexOf('/api/scores')>=0 } })");
-  chk('在线分享页：只读标记 / 简谱(带指法) / 播放器 / 五线谱页签 / 无写入接口', pageContent.hasT && pageContent.hasPlay && pageContent.hasFinger && pageContent.hasTitle && pageContent.hasStaffTab && !pageContent.hasApiWrite, pageContent);
+  const pageContent = await pollShare("function(r,t){ return { hasT:t.indexOf('只读分享页')>=0, hasPlay:t.indexOf('id=\"playBtn\"')>=0, hasFinger:t.indexOf('fill-opacity=\".92\"')>=0, hasTitle:t.indexOf(state.title)>=0, hasStaffTab:t.indexOf('data-v=\"staff\"')>=0, hasApiWrite: t.indexOf('/api/scores')>=0, inline:t.indexOf('abcjs_basic')>=0, local:t.indexOf('127.0.0.1')<0 && t.indexOf('localhost')<0 } }");
+  chk('在线分享页：只读标记 / 简谱(带指法) / 播放器 / 五线谱页签 / 无写入接口', !!pageContent && pageContent.hasT && pageContent.hasPlay && pageContent.hasFinger && pageContent.hasTitle && pageContent.hasStaffTab && !pageContent.hasApiWrite, pageContent);
+  chk('在线分享页内嵌五线谱库、不含本机地址（别人手机/电脑能直接看）', !!pageContent && pageContent.inline && pageContent.local, pageContent);
 
   // Esc 关闭弹窗
   await ev("document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true})); 'ok'");
@@ -130,18 +135,18 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 
   // 行内分享按钮点第一条 → 拿回同一个 token（幂等）
   await ev("document.querySelector('#histList .hist-row .hb.share').click(); 'ok'");
-  const rowModal = await waitFor("!document.getElementById('shareMask').hidden", 6000, 120);
-  const tok2 = rowModal ? await ev("document.getElementById('shareUrl').value.split('/s/')[1]") : '';
+  const rowModal = await waitFor("!document.getElementById('shareMask').hidden && document.getElementById('shareUrl').value.split('/s/').length > 1 && document.getElementById('shareUrl').value.split('/s/')[1].length >= 12", 40000, 150);
+  const tok2 = rowModal ? (await ev("document.getElementById('shareUrl').value.split('/s/')[1]")).replace(/\/+$/, '') : '';
   chk('行内「分享」也能打开弹窗，同一首谱拿到同一个 token', rowModal && tok2 === tok1, { tok1, tok2 });
 
   // 取消分享
   await ev("document.getElementById('shareUnshare').click(); 'ok'");
-  const unOk = await waitFor("document.getElementById('shareMask').hidden === true && _histCache.filter(function(x){return x.id===" + JSON.stringify(firstId) + "})[0].shared === false", 8000, 150);
+  const unOk = await waitFor("document.getElementById('shareMask').hidden === true && _histCache.filter(function(x){return x.id===" + JSON.stringify(firstId) + "})[0].shared === false", 30000, 200);
   await sleep(250);
   const afterUn = await ev("(function(){ var r=document.querySelector('#histList .hist-row'); return { badge:!!document.querySelector('#histList .hr-shared'), st:state.shareToken, anyShared:_histCache.some(function(x){return x.shared}) } })()");
   chk('取消分享：弹窗关闭、库里无「已分享」徽标、state.shareToken 清空', unOk && !afterUn.badge && afterUn.st === '' && !afterUn.anyShared, afterUn);
-  const dead = await ev("fetch(" + JSON.stringify(sh1.url) + ").then(function(r){ return r.status })");
-  chk('取消分享后旧链接 404', dead === 404, dead);
+  const dead = await ev("(async function(){ var u=" + JSON.stringify(sh1.url) + "; for (var i=0;i<40;i++){ try { var r = await fetch(u + '?t=' + Date.now() + '&i=' + i, {cache:'no-store'}); if (r.status === 404) return 404; } catch(e){} await new Promise(function(z){setTimeout(z,4000)}); } return 0 })()");
+  chk('取消分享后旧链接 404（公网/CDN 也删掉，最长等 160s）', dead === 404, dead);
 
   chk('全程无页面异常', exceptions.length === 0, exceptions.slice(0, 3));
   console.log('\n==== ' + pass + '/' + (pass + fail) + ' 通过 ====');
