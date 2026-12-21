@@ -5639,11 +5639,16 @@ function drawHist(){
     bOpen.className = 'hb';
     bOpen.textContent = '打开';
     bOpen.addEventListener('click', function(){ openHistScore(it.id) });
+    var bRen = document.createElement('button');
+    bRen.className = 'hb';
+    bRen.textContent = '改名';
+    bRen.addEventListener('click', function(){ startRenameHist(it, ti) });
     var bDel = document.createElement('button');
     bDel.className = 'hb del';
     bDel.textContent = '删除';
     bDel.addEventListener('click', function(){ delHistScore(it) });
     act.appendChild(bOpen);
+    act.appendChild(bRen);
     act.appendChild(bDel);
 
     row.appendChild(main);
@@ -5677,6 +5682,51 @@ function openHistScore(id){
       if (box) box.style.opacity = '';
       alert('这条谱打不开：' + e.message);
     });
+}
+
+/* v0.34.0：曲谱库改名——行内输入框（Enter / 失焦保存，Esc 取消），PATCH /api/scores/{id} 只改 title；
+   如果改的正好是当前打开的这首，页面上 resTitle 与导出用的 state.title 一起同步。 */
+function startRenameHist(it, ti){
+  if (!ti || ti.querySelector('input')) return;
+  var old = it.title || '';
+  ti.innerHTML = '';
+  var inp = document.createElement('input');
+  inp.className = 'hr-rename';
+  inp.type = 'text';
+  inp.value = (old === '未命名') ? '' : old;
+  inp.maxLength = 60;
+  inp.placeholder = '输入曲名，回车保存';
+  inp.setAttribute('aria-label', '曲名');
+  ti.appendChild(inp);
+  var done = false;
+  function finish(save){
+    if (done) return;
+    done = true;
+    var v = (inp.value || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+    if (!save || !v || v === old){ drawHist(); return }
+    fetch(API_BASE + '/api/scores/' + encodeURIComponent(it.id), {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: v })
+    }).then(function(r){
+      if (!r.ok) return r.text().then(function(t){ throw new Error(t || ('HTTP ' + r.status)) });
+      return r.json();
+    }).then(function(j){
+      it.title = j.title || v;
+      if (state.scoreId === it.id){
+        state.title = it.title;
+        var rt = document.getElementById('resTitle');
+        if (rt) rt.textContent = state.title;
+      }
+      drawHist();
+    }).catch(function(e){ alert('改名失败：' + (e && e.message ? e.message : e)); drawHist() });
+  }
+  inp.addEventListener('keydown', function(e){
+    if (e.key === 'Enter'){ e.preventDefault(); finish(true); inp.blur() }
+    else if (e.key === 'Escape'){ e.preventDefault(); finish(false); inp.blur() }
+  });
+  inp.addEventListener('click', function(e){ e.stopPropagation() });
+  inp.addEventListener('blur', function(){ finish(true) });
+  setTimeout(function(){ inp.focus(); inp.select() }, 0);
 }
 
 function delHistScore(it){
