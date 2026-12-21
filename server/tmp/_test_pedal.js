@@ -1,4 +1,4 @@
-// v0.31.1 踏板延音自然衰减：纯函数单测（从 web/app.js 抽函数）
+// v0.33.0 踏板延音自然衰减：纯函数单测（从 web/app.js 抽函数）
 // mergePedalSpans / pedalEndAt / pedalReleaseOf / voiceLoopPlan / voiceEnvPlan
 const fs = require('fs');
 const SRC = fs.readFileSync('D:/拾谱/web/app.js', 'utf8');
@@ -79,71 +79,56 @@ const G = new Function(
   ck('低音释放明显长于旧版 0.32s、高音更短', G.relOf(36) > 0.5 && G.relOf(84) < 0.32);
 })();
 
-// ---------- 4. voiceLoopPlan：什么时候循环 / 循环段在哪 ----------
+// ---------- 4. voiceLoopPlan：只有长音合成音色循环；钢琴 / 真实样本一律不循环 ----------
 (function(){
-  const f60 = 440 * Math.pow(2, (60 - 69) / 12);
-  const a = G.loopPlan(1.25, 1.25, 0.3, 0.3, false, false, false, f60, 1, 0, 0);
+  const a = G.loopPlan(1.25, 0.3, 0.3, false, false);
   ck('短音（0.3s < 1.25×0.85）不循环', a.need === false && a.loop === false);
-  const b = G.loopPlan(1.25, 1.25, 1.5, 1.5, false, false, false, f60, 1, 0, 0);
-  ck('合成钢琴长音（无循环点、非真实）→ 不循环（hold 会被截到 0.98×采样）', b.need === true && b.loop === false);
-  const c = G.loopPlan(1.25, 1.25, 0.3, 3.0, true, true, false, f60, 1, 0.5, 1.0);
-  ck('合成 |L 变体（hasLoop）→ 用预置循环点', c.loop === true && c.ls === 0.5 && c.le === 1.0);
-  const d = G.loopPlan(1.25, 1.25, 0.3, 1.2, true, false, false, f60, 1, 0, 0);
-  ck('合成样本无循环点（踏板踩 1.2s > 1.06）→ need 但 loop=false', d.loop === false && d.need === true);
-  const e = G.loopPlan(2.0, 2.0, 0.5, 3.0, true, false, true, f60, 1, 0, 0);
-  const nPer = Math.round(0.2 * f60);
-  ck('真实样本（rate=1、2s）踏板踩 3s → 循环，45% 起、整数周期', e.loop === true && Math.abs(e.ls - 0.9) < 1e-9 &&
-     Math.abs((e.le - e.ls) - nPer / f60) < 1e-9 && e.le < 1.97, e);
-  const rate = Math.pow(2, 3 / 12);
-  const g2 = G.loopPlan(2.0 / rate, 2.0, 0.5, 3.0, true, false, true, f60, rate, 0, 0);
-  const bufF = f60 / rate;
-  const per = g2.le - g2.ls, n2 = Math.round(per * bufF);
-  ck('真实锚点变速样本：循环点按缓冲秒算（45%×2.0=0.9），段长=整数个缓冲周期',
-     g2.loop === true && Math.abs(g2.ls - 0.9) < 1e-9 && n2 >= 1 && Math.abs(per - n2 / bufF) < 1e-9 && g2.le < 1.97, g2);
-  const low = G.loopPlan(2.0, 2.0, 0.5, 3.0, true, false, true, 27.5, 1, 0, 0);
-  ck('真实极低音 A0(27.5Hz)：取 6 个周期（~0.218s），仍在缓冲内', low.loop === true && Math.abs((low.le - low.ls) - Math.round(0.2 * 27.5) / 27.5) < 1e-9 && low.le < 1.97, low);
-  const e2 = G.loopPlan(2.0, 2.0, 1.0, 1.5, false, false, true, f60, 1, 0, 0);
-  ck('真实样本：短音 1.0s 无踏板（1.0 < 1.7）→ 不循环', e2.need === false && e2.loop === false);
-  const e3 = G.loopPlan(2.0, 2.0, 0.3, 1.8, true, false, true, f60, 1, 0, 0);
-  ck('真实样本：短音但踏板延音 1.8s > 1.7 → 循环', e3.need === true && e3.loop === true);
+  const b = G.loopPlan(1.25, 1.5, 1.5, false, false);
+  ck('合成钢琴长音（无循环点、非真实）→ need 但不循环（改用更长的自然衰减采样）', b.need === true && b.loop === false);
+  const c = G.loopPlan(1.25, 0.3, 3.0, true, false);
+  ck('长音合成音色（弦乐，自带无缝循环点）→ 用内置循环', c.need === true && c.loop === true);
+  const c2 = G.loopPlan(1.25, 0.3, 0.3, true, false);
+  ck('长音合成音色的短音 → 不需要循环', c2.need === false && c2.loop === false);
+  const e = G.loopPlan(2.0, 0.5, 3.0, false, true);
+  ck('真实样本踏板踩 3s → 绝不循环（靠包络淡出收尾，循环拼接会嗡嗡响）', e.need === true && e.loop === false);
+  const e2 = G.loopPlan(2.0, 1.0, 1.5, true, true);
+  ck('真实样本即使带循环点也不循环', e2.loop === false);
+  const e3 = G.loopPlan(2.0, 0.3, 0.3, false, true);
+  ck('真实样本短音 → 不循环', e3.need === false && e3.loop === false);
 })();
 
-// ---------- 5. voiceEnvPlan：踏板循环延音包络 ----------
+// ---------- 5. voiceEnvPlan：增益只在起音/收尾动，逐级衰减靠采样波形本身 ----------
 (function(){
   const pk = 0.4;
-  const a = G.env(pk, false, false, 0.0, -1, 0.5, 0.28);
-  ck('普通音：4 个事件（起 → 峰 → 保持到 hold → rel 收到 0）',
-     a.length === 4 && a[0][0] === 'set' && a[1][0] === 'lin' && a[2][0] === 'set' && a[3][0] === 'exp' &&
-     a[2][1] === pk && Math.abs(a[2][2] - 0.5) < 1e-9 && Math.abs(a[3][2] - 0.78) < 1e-9 && a[3][1] === 0.0001, a);
-  const b = G.env(pk, true, false, 0.0, 3.0, 3.04, 0.44);
-  ck('在踏板里但没循环（采样够长）→ 仍是峰值保持到抬脚再收', b.length === 4 && b[2][0] === 'set' && Math.abs(b[2][1] - pk) < 1e-9, b);
-  const c = G.env(pk, true, true, 0.0, 3.0, 3.04, 0.44);
-  const decT = 0.35 + 3.0 * 0.85;
-  ck('踏板循环延音（长段）：起 → 峰 → 踩住期间就指数衰减到 0.34×peak @decT(2.9)',
-     c.length === 5 && c[2][0] === 'exp' && Math.abs(c[2][1] - pk * 0.34) < 1e-9 && Math.abs(c[2][2] - decT) < 1e-9, c);
-  ck('  长段再降一档（0.13×peak @hold 3.04），抬脚后收到 0（@hold+rel 3.48）', Math.abs(c[3][1] - pk * 0.13) < 1e-9 &&
-     Math.abs(c[3][2] - 3.04) < 1e-9 && c[4][0] === 'exp' && c[4][1] === 0.0001 && Math.abs(c[4][2] - 3.48) < 1e-9, c);
-  ck('  事件时间严格递增、值都在 (0, peak]', (function(){
-    for (let i = 1; i < c.length; i++){ if (!(c[i][2] > c[i - 1][2])) return false; }
-    for (const ev of c) if (!(ev[1] > 0 && ev[1] <= pk + 1e-12)) return false;
+  const a = G.env(pk, 0.5, 0.28, false, 1.25);
+  ck('普通音 4 事件：set 0.0001 → lin peak@0.006 → set peak@hold → exp 0.0001@hold+rel',
+     a.length === 4 && a[0][0] === 'set' && a[0][1] === 0.0001 && a[1][0] === 'lin' && a[1][1] === pk &&
+     Math.abs(a[1][2] - 0.006) < 1e-9 && a[2][0] === 'set' && a[2][1] === pk && Math.abs(a[2][2] - 0.5) < 1e-9 &&
+     a[3][0] === 'exp' && a[3][1] === 0.0001 && Math.abs(a[3][2] - 0.78) < 1e-9, a);
+  const b = G.env(pk, 3.04, G.relOf(36), false, 6.5);
+  ck('合成钢琴踏板延音（长采样）：不再人为冻结衰减，保持到抬脚 3.04s，再按音高 rel 收尾到 0',
+     b.length === 4 && b[2][0] === 'set' && b[2][1] === pk && Math.abs(b[2][2] - 3.04) < 1e-9 &&
+     Math.abs(b[3][2] - (3.04 + G.relOf(36))) < 1e-9, b);
+  ck('  （v0.31.1 的 0.34×/0.13× 人工台阶包络已撤掉）', !b.some(ev => ev[0] === 'exp' && ev[1] > 0.001 && ev[2] < 3.0));
+  const s = G.env(pk, 0.5, 0.28, true, 2.0);
+  ck('真实样本没撑过采样（hold 0.5 ≤ 0.9×2.0）→ 普通 4 事件包络', s.length === 4 && s[2][0] === 'set' && Math.abs(s[2][2] - 0.5) < 1e-9, s);
+  const z = G.env(pk, 3.64, 0.444, true, 2.0);
+  ck('真实样本踏板撑 3.64s（> 2s 采样）：收尾必须赶在采样末尾前 —— 终点 z=0.97×2=1.94s，收尾长 r=rel=0.444s',
+     z.length === 4 && z[2][0] === 'set' && z[2][1] === pk && Math.abs(z[2][2] - (1.94 - 0.444)) < 1e-9 &&
+     z[3][0] === 'exp' && z[3][1] === 0.0001 && Math.abs(z[3][2] - 1.94) < 1e-9, z);
+  ck('  音量在保持期不动（靠采样自然衰减），只在末尾最后 0.444s 指数阻尼收到 0（不是硬切）', z[3][2] - z[2][2] === z[3][2] - z[2][2] && Math.abs((z[3][2] - z[2][2]) - 0.444) < 1e-9);
+  const d2 = 2.0 / Math.pow(2, -1/12);
+  const z2 = G.env(pk, 2.5, 0.3, true, d2);
+  ck('真实样本变速音（durPlay 2.118s）：终点 0.97×2.118 = 2.054s（按播放秒算），前 0.3s 保持', Math.abs(z2[3][2] - 0.97 * d2) < 1e-9 && Math.abs(z2[2][2] - (0.97 * d2 - 0.3)) < 1e-9, z2);
+  const z3 = G.env(pk, 1.85, 0.12, true, 2.0);
+  ck('真实样本抬脚早于采样末尾（hold 1.85 < 0.97×2）：终点仍封顶 1.94s', Math.abs(z3[3][2] - 1.94) < 1e-9 && Math.abs((z3[3][2] - z3[2][2]) - 0.12) < 1e-9, z3);
+  const z4 = G.env(pk, 3.0, 0.75, true, 1.0);
+  ck('真实样本很短（durPlay 1.0s）且 rel 0.75：收尾长被压到 ≤ 0.6×z，保持段不倒挂', z4[0][0] === 'set' && z4[1][0] === 'lin' && z4[2][2] >= 0.006 && z4[3][2] > z4[2][2] && z4[3][2] <= 0.97 + 1e-9 && (z4[3][2] - z4[2][2]) <= 0.6 * z4[3][2] + 1e-9, z4);
+  ck('所有事件时间严格递增、值在 (0, peak]', [a, b, z, z2, z3, z4].every(function(p){
+    for (let i = 1; i < p.length; i++) if (!(p[i][2] > p[i - 1][2])) return false;
+    for (const ev of p) if (!(ev[1] > 0 && ev[1] <= pk + 1e-12)) return false;
     return true;
-  })(), c);
-  // 中等踏板段：span 0.5s、短音 0.4s → hold = 0.54，decT 被 hold 封顶
-  const s = G.env(pk, true, true, 0.0, 0.5, 0.54, 0.44);
-  ck('中短踏板段：整个踩住期间指数衰减到 0.34×peak（@hold），抬脚后阻尼收尾到 0（@hold+rel）',
-     s.length === 4 && Math.abs(s[2][1] - pk * 0.34) < 1e-9 && Math.abs(s[2][2] - 0.54) < 1e-9 &&
-     s[3][1] === 0.0001 && Math.abs(s[3][2] - 0.98) < 1e-9, s);
-  ck('抬脚瞬间剩余响度 ≤ 0.34×peak（旧版是 1.0×peak）', c[3][1] / pk <= 0.34 + 1e-9 && s[2][1] / pk <= 0.34 + 1e-9);
-  // 中段插值：decT/2 处 ~ sqrt(0.34)×peak = 0.583×peak，平滑不是台阶
-  const half = pk * Math.pow(0.34, 0.5);
-  ck('衰减中段（decT/2）≈ 0.58×peak（指数平滑，不是台阶式骤降）', half > 0.5 * pk && half < 0.7 * pk);
-  // 抬脚后的收尾：低音 rel 长、高音 rel 短（和 pedalReleaseOf 配套）
-  const lo = G.env(pk, true, true, 0.0, 3.0, 3.04, G.relOf(36));
-  const hi = G.env(pk, true, true, 0.0, 3.0, 3.04, G.relOf(96));
-  const tailLo = lo[lo.length - 1][2] - lo[lo.length - 2][2];
-  const tailHi = hi[hi.length - 1][2] - hi[hi.length - 2][2];
-  ck('抬脚后收尾：低音 C2 尾长 0.552s > 高音 C7 尾长 0.12s', Math.abs(tailLo - 0.552) < 1e-9 && Math.abs(tailHi - 0.12) < 1e-9 && tailLo > tailHi * 4, { tailLo, tailHi });
+  }));
 })();
-
 console.log('\n测试结果：' + pass + '/' + (pass + fail) + ' 通过' + (fail ? '，' + fail + ' 失败' : ''));
 process.exit(fail ? 1 : 0);
