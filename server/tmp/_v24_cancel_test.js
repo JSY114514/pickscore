@@ -124,41 +124,26 @@ async function waitFor(fn, ms, step = 200) {
   const pfb = (await pg()).pf.filter(r => r.job === jobB);
   chk('B 的 postForm 无 409 报错', pfb.length >= 1 && pfb.every(r => r.err === null), pfb);
 
-  // ---------- 4) 转谱中直接拖新文件 → 旧的自动取消、开新任务 ----------
+  // ---------- 4) 转谱中拖新文件 → v0.41.0 改为进队列，不顶掉正在跑的；可单独取消排队项 ----------
   await sleep(500);
   await ev("window.__lbls=[]; window.__lblT=setInterval(function(){ __lbls.push(document.getElementById('progLabel').textContent); if(__lbls.length>600) __lbls.shift(); }, 120); 'ok'");
   await setFile(WAV_A);
-  const up3 = await waitFor(async () => { const s3 = await pg(); return (s3.cur && s3.cur !== jobB) ? s3 : null; }, 5000, 100);
-  chk('转谱中拖新文件：旧的自动作废、新任务 A2 立刻开始', !!up3, up3);
-  const jobA2 = up3 ? up3.cur : '';
+  const q4 = await waitFor(async () => { const q = await ev("({n:JOB.queue.length, cur:(JOB.cur&&JOB.cur.job)||null, rows:document.querySelectorAll('#jobQueue .qrow.queued').length, run:(JOB.running&&JOB.running.status)||''})"); return (q.n === 1 && q.cur === jobB && q.rows === 1) ? q : null; }, 8000, 120);
+  chk('转谱中拖新文件：不再顶掉旧的，B 继续转、A 进队列且任务可见', !!q4, q4);
   s = await pg();
   const rb = s.pf.find(r => r.job === jobB) || {};
-  chk('旧的 B：前端请求以「已取消」abort', rb.cancelled === true && rb.err === '已取消', rb);
+  chk('旧的 B：没有被取消，仍在跑', rb.cancelled !== true && rb.err === null, rb);
   chk('旧的 B：没有把「✕」抢写到进度区', s.label.indexOf('✕') < 0, s.label);
-  const trA2 = await waitFor(async () => (await stageOf(jobA2)) === 'transcribe', 60000, 250);
-  chk('新任务 A2 直接进入识别（不排队；文案不含「排队」）', !!trA2 && (await pg()).label.indexOf('排队') < 0, { st: await stageOf(jobA2), label: (await pg()).label });
-  const pB = await hget('/api/progress?job=' + encodeURIComponent(jobB));
-  chk('后端 B 的进度标明 cancelled=true（取消标记送达）', pB.cancelled === true, pB);
-  // A2 可能撞一次 409（B 还要跑完当前那段 ~若干秒推理才停、释放槽位），应自动按「正在停止上一份」等待后成功
-  await sleep(500);
-  const pfa2 = (await pg()).pf.filter(r => r.job === jobA2);
-  const lastA2 = pfa2[pfa2.length - 1] || {};
-  chk('A2 的 postForm：撞 409 后重试（≤2 次），最后一次被后端接收正在跑（err=null，无其它错误）',
-      pfa2.length >= 1 && lastA2.err === null && pfa2.slice(0, -1).every(r => /409/.test(r.err || '')) && pfa2.filter(r => r.err).length <= 2, pfa2);
-  const lbls = await ev("(function(){ clearInterval(window.__lblT); return window.__lbls; })()");
-  const hit409 = pfa2.some(r => r.err);
-  chk('若 A2 等了槽位：期间文案是「正在停止上一份（它已跑 N 秒）…（点「取消」可放弃）」、不出现 ✕',
-      !hit409 || (lbls.some(t => t.indexOf('正在停止上一份') >= 0 && t.indexOf('取消') >= 0) && !lbls.some(t => t.indexOf('✕') >= 0)), lbls.filter((t, i, a) => a.indexOf(t) === i).slice(-6));
-
-  // ---------- 5) 后端忙（外部占着任务）时拖文件 → 排队提示可取消 ----------
-  // 先取消 A2 让槽位空出来（同时验证第二次取消按钮一样好使）
+  await ev("document.querySelector('#jobQueue .qrow.queued .qcbtn').click(); 'ok'");
+  await sleep(200);
+  const q4b = await ev("({n:JOB.queue.length, cur:(JOB.cur&&JOB.cur.job)||null, rows:document.querySelectorAll('#jobQueue .qrow').length, queued:document.querySelectorAll('#jobQueue .qrow.queued').length})");
+  chk('精准取消排队项：队列清空、正在跑的 B 不受影响', q4b.n === 0 && q4b.queued === 0 && q4b.cur === jobB && q4b.rows === 1, q4b);
   await ev("document.getElementById('btnCancelJob').click(); 'ok'");
-  await sleep(300);
-  s = await pg();
-  chk('第二次点取消：文案「已取消」、按钮收起', s.label.indexOf('已取消') >= 0 && s.cancelOn === false && s.cur === null, s);
-  const freed2 = await waitFor(async () => (await busy()) === false, 30000, 300);
-  chk('A2 取消后 busy=false', !!freed2);
+  await waitFor(async () => (await busy()) === false, 30000, 300);
+  const lbls = await ev("(function(){ clearInterval(window.__lblT); return window.__lbls; })()");
+  chk('队列期间进度区不出现 ✕', !lbls.some(t => t.indexOf('✕') >= 0), lbls.filter((t, i, a) => a.indexOf(t) === i).slice(-6));
 
+  // ---------- 5) 后端忙（外部占着任务）时拖文件 → 等待提示可取消 ----------
   // node 侧直接占住后端
   const nj = 'nodeq_' + Date.now().toString(36);
   const buf = fs.readFileSync(WAV_B);
