@@ -1,9 +1,16 @@
-# 拾谱 PICKSCORE · 上下文检查点（v0.35.0 当前）
+# 拾谱 PICKSCORE · 上下文检查点（v0.36.0 当前）
 
 > 用途：上下文被压缩 / 换会话时，先读这一份就能接着干。
 > 更新时间：2026-12-21（v0.32.0 瀑布流 2.0：预渲染贴图渲染器 + 跟播提前排页，纯前端；文档 / PDF / 推送已同步）
 
-## 最新 · 2026-12-21 · v0.35.0 指法标注 + 曲谱分享
+## 最新 · 2026-12-21 · v0.36.0 简谱直接点谱改音
+
+- **后端**：`server/jianpu.py` `_Item.nids`；`render_jianpu` 入口 `notes=dict(n,_nid=i)`；`_layout` slots 7 元组 `(midi, seg_end, vel, trip, orn, finger, nid)`（续段 nid=-1）；`_draw_item` 主数字输出 `data-n`（休止 / 续段不带）。其余排版不变。
+- **前端**：`web/app.js` 新增 `jpBarOf / paintJpSel / jpSelect / bindJpEdit / bindEditKeys`；点击简谱数字 → 同刻整列选中（Shift 多选）→ `#noteEdit`；播放中点击=跳小节续放；键盘 `↑↓` 半音、`Shift+↑↓` 八度、`1–6` 时值、`Delete` 删音、`Esc` 收起；高亮 `.jp-sel` 在重排 / 刷新 / 撤销 / 重做 / 关面板时同步；`applyBackendResult` 补重排条件加 `_dnoNid`（老谱无 data-n 自动升级）；`web/style.css` 末尾追加 `text[data-n]` hover / `.jp-sel`。
+- **测试**：`_v36_live_test.js` 18/18（打开 1400 音曲谱，点简谱、改半音 +1 / 八度 +12 / 降半音 / 十六分 / 和弦整列 / Shift 多选 / Delete / Esc / 撤销回原谱 / 后端文件无残留 / 零异常）；后端 10 套 + 前端单测 10 套 + 真页面 10 项（`_v35_live_test` 版本断言放宽到 0.35+ 后 24/24）全过。
+- **版本**：`_bump.py 0.36.0`（main.py 36 处 / index.html 8 处）；行数 app.js 6,650 / index.html 421 / style.css 793 = 7,864；jianpu.py 1,189；`_doc_v36.py` 同步文档 + PDF；`_push_v36.py` 推送。
+
+## 上一版 · 2026-12-21 · v0.35.0 指法标注 + 曲谱分享
 
 - **指法标注**：`server/hands.py` 新增 `assign_fingers(notes, hand_span)`（手别复用 `split_hands`；单音按约 2 半音/指步进、越界折返；和弦按跨度比例映射位置，三和弦自然 1·3·5；右手 pos+1 / 左手 5-pos）。`jianpu.render_jianpu(..., finger=True)`：`_Item.fings`、`_layout` 6 元组、`_draw_item(accent=)` 画 9.5px accent 色指法小字，`_finger_ext/_finger_gap` 计入 `_row_gap / _up_extent / _tie_y` 并给倚音 / 装饰音 / 连音号让位；默认 `finger=False` 输出与旧版一致。`RebuildIn.finger / PrintIn.finger` 透传，rebuild 存 `result.finger` 并回传，rename 保留。前端 `state.finger`（默认 true，`ps_finger`）+ `#fingerChk`；rebuild/print 带 finger，打开旧谱自动补重排。
 - **曲谱分享**：`server/share_page.py`（只读分享页，内联 CSS + 纯 WebAudio 播放器）；`main.py` `POST/DELETE /api/scores/{sid}/share`（幂等 12 位 hex token 写入 blob.share + `shares/index.json` 索引，`score_save` 保留 share、删谱 / 淘汰同步清索引）、`GET /api/share/{token}`、`GET /s/{token}`（简谱 / 五线谱页签 + 播放 / 停止 / 进度跳转）、`GET /s/{token}?dl=1`（离线单文件 HTML 附件）。前端 `#btnShare`（未建档先静默 rebuild autoSave）、曲谱库行「分享」（4 键）+ `.hr-shared` 徽标、`#shareMask` 弹窗（复制链接 / 下载离线分享页 / 新窗口打开 / 取消分享 / Esc）。`_score_meta` 加 `shared`；`openHistScore` 带 `blob.share.token` → `state.shareToken`。
