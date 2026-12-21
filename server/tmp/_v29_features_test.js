@@ -69,18 +69,18 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 
   // ================= 1. 手型跨度可选 =================
   let s = await ev("(function(){ var x=document.getElementById('handSpanSel'); return { v:x.value, opts:Array.from(x.options).map(function(o){return o.value}) }; })()");
-  chk('手型下拉 4 档且默认 14（8 度手·极限 9 度）', s.v === '14' && JSON.stringify(s.opts) === '["12","14","16","18"]', s);
-  await ev("setHandSpan(16, false); 'ok'");
-  chk('splitHands 读到 state.handSpan=16：16 半音双音同左手', await ev("JSON.stringify(splitHands([{start:0,dur:8,midi:38},{start:0,dur:8,midi:54}])) === '[2,2]'"));
-  await ev("setHandSpan(14, false); 'ok'");
-  chk('改回 14：同一双音拆手', await ev("JSON.stringify(splitHands([{start:0,dur:8,midi:38},{start:0,dur:8,midi:54}])) === '[2,1]'"));
+  chk('手型下拉 3 档且默认 12（1·3·5 指法·一个八度）', s.v === '12' && JSON.stringify(s.opts) === '["8","10","12"]', s);
+  await ev("setHandSpan(10, false); 'ok'");
+  chk('splitHands 读到 state.handSpan=10：12 半音双音拆手', await ev("JSON.stringify(splitHands([{start:0,dur:8,midi:38},{start:0,dur:8,midi:50}])) === '[2,1]'"));
+  await ev("setHandSpan(12, false); 'ok'");
+  chk('改回 12：同一双音同左手', await ev("JSON.stringify(splitHands([{start:0,dur:8,midi:38},{start:0,dur:8,midi:50}])) === '[2,2]'"));
   await resetDemo();
-  await ev("switchHandSpan(16); 'ok'");
-  chk('switchHandSpan(16)：state + 下拉同步', await waitFor("editBusy === false && state.handSpan === 16 && document.getElementById('handSpanSel').value === '16'", 8000));
-  chk('后端 rebuild 回传 handSpan=16', await ev("state.handSpan === 16"));
-  await ev("switchHandSpan(14); 'ok'");
-  await waitFor("editBusy === false && state.handSpan === 14 && document.getElementById('handSpanSel').value === '14'", 8000);
-  chk('切回 14 完成', await ev("editBusy === false && state.handSpan === 14"));
+  await ev("switchHandSpan(10); 'ok'");
+  chk('switchHandSpan(10)：state + 下拉同步', await waitFor("editBusy === false && state.handSpan === 10 && document.getElementById('handSpanSel').value === '10'", 8000));
+  chk('后端 rebuild 回传 handSpan=10', await ev("state.handSpan === 10"));
+  await ev("switchHandSpan(12); 'ok'");
+  await waitFor("editBusy === false && state.handSpan === 12 && document.getElementById('handSpanSel').value === '12'", 8000);
+  chk('切回 12 完成', await ev("editBusy === false && state.handSpan === 12"));
 
   // ================= 2. 手动改左右手 =================
   await resetDemo();
