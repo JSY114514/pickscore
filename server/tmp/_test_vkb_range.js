@@ -1,4 +1,4 @@
-// v0.30.0 试听键盘：从 web/app.js 抽出 vkbRangeOf（音域计算）与 pianoTick（亮键排程）做纯逻辑单测
+// v0.30.1 试听键盘：88 键音域 + pianoTick 亮键 / 重复音重击脉冲（从 web/app.js 抽函数做纯逻辑单测）
 const fs = require('fs');
 const SRC = fs.readFileSync('D:/拾谱/web/app.js', 'utf8');
 function grab(name){
@@ -20,63 +20,74 @@ function ck(name, cond, extra){
   else { fail++; console.log('  FAIL ' + name + (extra !== undefined ? '  ' + JSON.stringify(extra) : '')); }
 }
 
-// ---------- 1. vkbRangeOf ----------
-const _R = new Function('var VKB_WHITE = [1,0,1,0,1,1,0,1,0,1,0,1];\n' + grab('vkbRangeOf') + '\nreturn vkbRangeOf;')();
-ck('空谱兜底 C2–C7 (36–96)', JSON.stringify(_R([])) === JSON.stringify({ lo: 36, hi: 96 }));
-ck('null 兜底 36–96', JSON.stringify(_R(null)) === JSON.stringify({ lo: 36, hi: 96 }));
-ck('缺 midi 的脏数据被忽略', JSON.stringify(_R([{ midi: null }, {}, { midi: 60 }])) === JSON.stringify({ lo: 48, hi: 96 }));
-ck('示例曲 C4–A4 (60–69) → C3–C7 (48–96)', JSON.stringify(_R([{ midi: 60 }, { midi: 69 }])) === JSON.stringify({ lo: 48, hi: 96 }));
-ck('单音 C4 (60) → 48–96（至少 3 个八度）', JSON.stringify(_R([{ midi: 60 }])) === JSON.stringify({ lo: 48, hi: 96 }));
-ck('C3–C6 (48–84) → C2–C7 (36–96)', JSON.stringify(_R([{ midi: 48 }, { midi: 84 }])) === JSON.stringify({ lo: 36, hi: 96 }));
-ck('88 键全音域 21–108 → 12–108（C8 封顶、下限 C0）', JSON.stringify(_R([{ midi: 21 }, { midi: 108 }])) === JSON.stringify({ lo: 12, hi: 108 }));
-ck('C1–C7 (24–96) → 12–108', JSON.stringify(_R([{ midi: 24 }, { midi: 96 }])) === JSON.stringify({ lo: 12, hi: 108 }));
-ck('低音 A0–D1 (21–26) → 12–60，A0 有键', (function(){ const r = _R([{ midi: 21 }, { midi: 26 }]); return r.lo === 12 && r.hi === 60 && r.lo <= 21 && r.hi >= 26; })());
-ck('高音 E7–G7 (100–103) → 60–108，109 不越界', (function(){ const r = _R([{ midi: 100 }, { midi: 103 }]); return r.lo === 60 && r.hi === 108 && r.lo <= 100 && r.hi >= 103; })());
-// 音域不变量：0 填充到 C 边界 / 至少 3 个八度 / 12..108 / 覆盖全部音 / 白键数 = 7n+1
-let invOk = true, invBad = null;
-[12, 21, 24, 36, 48, 55, 60, 61, 64, 72, 84, 96, 105, 108].forEach(function(mn){
-  [mn, mn + 1, mn + 12, mn + 24, mn + 60, 108].forEach(function(mx){
-    if (mx > 108) return;
-    const r = _R([{ midi: mn }, { midi: mx }]);
-    const ok = r.lo % 12 === 0 && r.hi % 12 === 0 && r.lo >= 12 && r.hi <= 108 && (r.hi - r.lo) >= 48 && r.hi > r.lo && r.lo <= mn && r.hi >= mx;
-    if (!ok){ invOk = false; invBad = invBad || { mn: mn, mx: mx, r: r }; }
-  });
-});
-ck('音域不变量（C 对齐 / ≥3 八度 / 12–108 / 覆盖全部音）全过', invOk, invBad);
+// ---------- 1. vkbRangeOf：固定 88 键 A0(21)–C8(108) ----------
+const _R = new Function('var VKB_WHITE = [1,0,1,0,1,1,0,1,0,1,0,1];\nvar VKB_LO = 21, VKB_HI = 108;\n' + grab('vkbRangeOf') + '\nreturn vkbRangeOf;')();
+const EIGHTY = JSON.stringify({ lo: 21, hi: 108 });
+ck('空谱 → 88 键 21–108', JSON.stringify(_R([])) === EIGHTY);
+ck('null → 88 键 21–108', JSON.stringify(_R(null)) === EIGHTY);
+ck('示例曲 C4–A4 (60–69) → 88 键 21–108（不再按曲目收缩）', JSON.stringify(_R([{ midi: 60 }, { midi: 69 }])) === EIGHTY);
+ck('单音 C4 → 88 键 21–108', JSON.stringify(_R([{ midi: 60 }])) === EIGHTY);
+ck('全音域 21–108 → 88 键', JSON.stringify(_R([{ midi: 21 }, { midi: 108 }])) === EIGHTY);
+ck('脏数据 / 超界 midi 也返回 88 键', JSON.stringify(_R([{ midi: null }, {}, { midi: 0 }, { midi: 127 }])) === EIGHTY);
+// 88 键结构：52 白 + 36 黑，最小 A0(21)、最大 C8(108)，C1..C8 八个标注
+(function(){
+  const W = [1,0,1,0,1,1,0,1,0,1,0,1];
+  const r = _R([]); let w = 0, b = 0; const labels = [];
+  for (let m = r.lo; m <= r.hi; m++){
+    if (W[((m % 12) + 12) % 12]){ w++; if (m % 12 === 0) labels.push('C' + (Math.floor(m / 12) - 1)); }
+    else b++;
+  }
+  ck('88 键 = 52 白 + 36 黑', w === 52 && b === 36 && w + b === 88, { w: w, b: b });
+  ck('最低键 A0(21) 白键、最高键 C8(108) 白键', ((21 % 12) + 12) % 12 === 9 && W[9] === 1 && 108 % 12 === 0 && W[0] === 1);
+  ck('白键标注 C1–C8 共 8 个', JSON.stringify(labels) === JSON.stringify(['C1', 'C2', 'C3', 'C4', 'C5', 'C6', 'C7', 'C8']), labels);
+})();
 
-// ---------- 2. pianoTick（亮键排程） ----------
+// ---------- 2. pianoTick（亮键 + 重击脉冲） ----------
 const harness = [
+  'var VKB_WHITE = [1,0,1,0,1,1,0,1,0,1,0,1];',
+  'var VKB_LO = 21, VKB_HI = 108;',
   'var vkb = { on: true, el: {}, painted: {}, idx: 0, cur: [] };',
   'var synth = { keyEvs: null };',
   'var handLevels = function(){ return { R: 1, L: 1 }; };',
-  grab('vkbSetKey'), grab('vkbClear'), grab('vkbArm'), grab('pianoTick'),
+  grab('vkbSetKey'), grab('vkbClear'), grab('vkbArm'), grab('vkbPulse'), grab('pianoTick'),
   'return { vkb: vkb, synth: synth, setHL: function(r,l){ handLevels = function(){ return { R: r, L: l }; }; }, arm: vkbArm, tick: pianoTick, clear: vkbClear };'
 ].join('\n');
 const H = new Function(harness)();
-const cls = {};
+const cls = {}, hits = {};
 function fakeEl(m){
   const s = new Set();
-  cls[m] = s;
-  return { classList: { toggle: function(c, on){ if (on) s.add(c); else s.delete(c); } }, has: function(c){ return s.has(c) } };
+  cls[m] = s; hits[m] = 0;
+  return {
+    offsetWidth: 100,
+    classList: {
+      toggle: function(c, on){ if (on) s.add(c); else s.delete(c); },
+      contains: function(c){ return s.has(c) },
+      add: function(c){ if (c === 'hit') hits[m]++; s.add(c); },
+      remove: function(c){ s.delete(c) }
+    }
+  };
 }
-function has(m, c){ return cls[m] && cls[m].has(c); }
-[64, 48, 60].forEach(function(m){ H.vkb.el[m] = [fakeEl(m)]; });
+function has(m, c){ return !!cls[m] && cls[m].has(c); }
+function rst(){ [64, 48, 60, 67, 69, 72].forEach(function(m){ hits[m] = 0 }); }
+[64, 48, 60, 67, 69, 72].forEach(function(m){ H.vkb.el[m] = [fakeEl(m)]; });
+
+// --- 基础亮灭 ---
 H.synth.keyEvs = [
   { t: 0, e: 0.34, midi: 64, hand: 1 },
   { t: 0.5, e: 0.84, midi: 48, hand: 2 },
   { t: 0.5, e: 0.84, midi: 64, hand: 1 }
 ];
-H.arm();
+rst(); H.arm();
 H.tick(-0.1);
-ck('起播前（rel<0）没有亮键', !has(64, 'on') && !has(48, 'on'));
+ck('起播前（rel<0）没有亮键、没有脉冲', !has(64, 'on') && !has(48, 'on') && hits[64] === 0);
 H.tick(0);
-ck('t=0：64 亮起（右手 hr）', has(64, 'on') && has(64, 'hr') && !has(64, 'hl'));
+ck('t=0：64 亮起（右手 hr）+ 第 1 次脉冲', has(64, 'on') && has(64, 'hr') && !has(64, 'hl') && hits[64] === 1);
 H.tick(0.33);
-ck('t=0.33：64 仍亮（音未结束）', has(64, 'on'));
+ck('t=0.33：64 仍亮、脉冲不重复', has(64, 'on') && hits[64] === 1);
 H.tick(0.35);
 ck('t=0.35：64 熄灭（超过 e=0.34）', !has(64, 'on') && !has(64, 'hr'));
 H.tick(0.5);
-ck('t=0.5：双手同刻 → 48 亮 hl、64 亮 hr', has(48, 'on') && has(48, 'hl') && !has(48, 'hr') && has(64, 'on') && has(64, 'hr'));
+ck('t=0.5：双手同刻 → 48 亮 hl、64 亮 hr，各脉冲一次', has(48, 'on') && has(48, 'hl') && !has(48, 'hr') && has(64, 'on') && has(64, 'hr') && hits[48] === 1 && hits[64] === 2);
 H.setHL(1, 0);
 H.tick(0.6);
 ck('左手音量拖到 0：48 立刻灭、64 仍亮', !has(48, 'on') && has(64, 'on'));
@@ -85,7 +96,52 @@ H.tick(0.65);
 ck('左手音量恢复：48 重新亮 hl', has(48, 'on') && has(48, 'hl'));
 H.tick(0.9);
 ck('t=0.9：全部播完，无亮键', !has(48, 'on') && !has(64, 'on'));
-// 同音高两手同时按 → 两色都上
+
+// --- 重复音：同一个键连着弹两次，亮键不断但每次都要重新脉冲 ---
+rst();
+H.synth.keyEvs = [
+  { t: 0, e: 0.5, midi: 64, hand: 1 },
+  { t: 0.5, e: 1.0, midi: 64, hand: 1 }
+];
+H.arm();
+H.tick(0.1);
+const h1 = hits[64];
+H.tick(0.3); H.tick(0.45);
+const h2 = hits[64];
+H.tick(0.5);
+const litAtRestrike = has(64, 'on'), h3 = hits[64];
+H.tick(0.7);
+const h4 = hits[64];
+H.tick(1.05);
+ck('重复音：第 1 次起音脉冲 1 次', h1 === 1, h1);
+ck('重复音：按住期间（0.3 / 0.45）不再脉冲', h2 === 1, h2);
+ck('重复音：0.5 再次起音 → 键仍亮 + 第 2 次脉冲（不是一直按着）', litAtRestrike && h3 === 2, { lit: litAtRestrike, h: h3 });
+ck('重复音：第 2 个音按住期间不再脉冲（0.7）', h4 === 2, h4);
+ck('重复音：1.05 播完全灭', !has(64, 'on'));
+
+// --- 同刻不同音各脉冲一次；连着不同音互不影响 ---
+rst();
+H.synth.keyEvs = [
+  { t: 0, e: 0.5, midi: 64, hand: 1 },
+  { t: 0, e: 0.5, midi: 67, hand: 1 },
+  { t: 0.5, e: 1.0, midi: 69, hand: 1 }
+];
+H.arm();
+H.tick(0.05);
+ck('同刻和弦 64+67 各脉冲 1 次', hits[64] === 1 && hits[67] === 1 && hits[69] === 0);
+H.tick(0.55);
+ck('换到下一个音 69：64/67 灭了且没被再脉冲，69 脉冲 1 次', !has(64, 'on') && !has(67, 'on') && hits[64] === 1 && hits[67] === 1 && has(69, 'on') && hits[69] === 1);
+
+// --- 静音的手新起音不脉冲 ---
+rst();
+H.setHL(1, 0);
+H.synth.keyEvs = [{ t: 0, e: 1, midi: 48, hand: 2 }];
+H.arm();
+H.tick(0.1);
+ck('左手静音时 48 不亮也不脉冲', !has(48, 'on') && hits[48] === 0);
+H.setHL(1, 1);
+
+// --- 同音高两手同时按 → 两色都上 ---
 H.synth.keyEvs = [{ t: 1, e: 2, midi: 60, hand: 1 }, { t: 1, e: 2, midi: 60, hand: 2 }];
 H.arm();
 H.tick(1.1);
