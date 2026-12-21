@@ -107,7 +107,7 @@ def _dur_symbol(beats: float):
 
 
 class _Item:
-    __slots__ = ("digits", "accs", "octs", "midi", "fings", "under", "dot", "dashes",
+    __slots__ = ("digits", "accs", "octs", "midi", "fings", "nids", "under", "dot", "dashes",
                  "x", "w", "start", "end", "beat", "rest", "tie_from", "tie_to",
                  "vel", "trip", "tupl", "tb", "orn", "gr", "gr_step")
 
@@ -117,6 +117,7 @@ class _Item:
         self.octs = []
         self.midi = []
         self.fings = []                # v0.35.0：每层音的指法 1..5（0 = 不标）
+        self.nids = []                 # v0.36.0：每层音在 notes 里的下标（-1 = 无，画成 data-n 供点谱改音）
         self.under = 0
         self.dot = 0
         self.dashes = 0
@@ -295,8 +296,10 @@ def _layout(notes, units_per_bar, tonic, rest=True, sub=4):
             key = (bar, st)
             # v0.35.0：指法只标在起音那一段，跨小节延音的后半段不重复标（0 = 不标）
             fng = int(n.get("_finger") or 0) if first else 0
+            # v0.36.0：带上这个音在 notes 里的下标；跨小节延音的续段不重复标（first 之后 -1）
             slots.setdefault(key, []).append((n["midi"], seg_end, n.get("vel", 80),
-                                              n.get("trip", 0), n.get("orn"), fng))
+                                              n.get("trip", 0), n.get("orn"), fng,
+                                              int(n.get("_nid", -1)) if first else -1))
             if not first:
                 head.setdefault(key, set()).add(n["midi"])
             if seg_end < n["start"] + n["dur"]:
@@ -317,8 +320,8 @@ def _layout(notes, units_per_bar, tonic, rest=True, sub=4):
             it = _Item()
             it.start = st
             it.beat = int(st // sub)
-            it.end = max(e for _m, e, _v, _t, _o, _f in grp)
-            it.orn = next((o for _m, _e, _v, _t, o, _f in grp if o), None)
+            it.end = max(e for _m, e, _v, _t, _o, _f, _n in grp)
+            it.orn = next((o for _m, _e, _v, _t, o, _f, _n in grp if o), None)
             _g = gr_map.get(st)
             if _g:
                 # 倚音在主音左上角，画成小号数字 + 一条小斜线（简谱惯例）
@@ -331,14 +334,15 @@ def _layout(notes, units_per_bar, tonic, rest=True, sub=4):
             # digits[0] 落在最高音上，于是整个和弦竖着画反了 ——
             # 实测 C4 E4 G4 渲染成 1 在上、5 在下（低音跑到高音头顶），
             # 和弦一多就看着一团乱，八度点也跟着错位。
-            for m, _e, _v, _t, _o, _f in sorted(grp, key=lambda z: z[0]):
+            for m, _e, _v, _t, _o, _f, _n in sorted(grp, key=lambda z: z[0]):
                 d, acc, octv = _deg(m, tonic)
                 it.digits.append(d)
                 it.accs.append(acc)
                 it.octs.append(octv)
                 it.midi.append(m)
                 it.fings.append(_f)
-            it.trip = next((t for _m, _e, _v, t, _o, _f in grp if t), 0)
+                it.nids.append(_n)
+            it.trip = next((t for _m, _e, _v, t, _o, _f, _n in grp if t), 0)
             it.tupl = tupl_map.get(st, 0)
             it.tb = it.tupl[1] if it.tupl else 0
             it.tupl = it.tupl[0] if it.tupl else 0
@@ -353,7 +357,7 @@ def _layout(notes, units_per_bar, tonic, rest=True, sub=4):
             it.w = _item_w(it)
             it.tie_from = head.get((bar, st), set())
             it.tie_to = tail.get((bar, st), set())
-            it.vel = int(sum(v for _m, _e, v, _t, _o, _f in grp) / max(1, len(grp)))
+            it.vel = int(sum(v for _m, _e, v, _t, _o, _f, _n in grp) / max(1, len(grp)))
             items.append(it)
             cursor = max(cursor, it.end)
         if rest and bar_start + units_per_bar - cursor >= 1:
@@ -655,8 +659,10 @@ def _draw_item(it, y, ink, draw_under=True, accent=None):
         if it.accs[i]:
             p.append(f'<text x="{x-1.0:.1f}" y="{cy-7.0:.1f}" font-size="12.5" font-weight="500" fill="{ink}" '
                      f'text-anchor="end">{it.accs[i]}</text>')
+        _nid = it.nids[i] if i < len(it.nids) else -1
+        _dn = f' data-n="{_nid}"' if _nid >= 0 else ''
         p.append(f'<text x="{x+DIGIT_W/2:.1f}" y="{cy:.1f}" font-size="20" font-weight="600" fill="{ink}" '
-                 f'text-anchor="middle">{d}</text>')
+                 f'text-anchor="middle"{_dn}>{d}</text>')
         fv = _finger_at(it, i)
         if fv:
             # v0.35.0：指法小数字——居中标在该层数字（及其八度点）正上方，accent 色，和主数字一眼分得开
@@ -731,6 +737,9 @@ def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
     finger（v0.35.0）：True = 每个音在数字上方标指法 1–5（hands.assign_fingers，
     右手 1 拇指→5 小指，左手反过来；遵循手型跨度与 1·3·5 指法习惯）。
     """
+    # v0.36.0：给每个音记下它在 notes 里的下标，画进 SVG 的 data-n，
+    # 前端点简谱上的数字就能直接选中那个音去改（不用再切到五线谱）。
+    notes = [dict(n, _nid=i) for i, n in enumerate(notes or [])]
     theme = theme or {}
     ink = theme.get("ink", "#1A1D23")
     faint = theme.get("faint", "#A5A9B3")
