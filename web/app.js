@@ -35,6 +35,8 @@ var state = {
   barsPerLine: 0,    // v0.27.0 简谱每行固定小节数（0 = 自动按版心平衡）
   handSpan: 12,      // v0.34.1 手型跨度：极限半音数（12 = 一个八度，1·3·5 指法）
   finger: true,      // v0.35.0 指法标注：简谱数字上方标 1–5 指（右手 1 拇指→5 小指，左手反过来）
+  lyrics: '',        // v0.39.0 歌词（空白分词，一字一音；- 延音 / _ 跳过 / | 跳下一小节）
+  marks: null,       // v0.39.0 曲式记号 {repeat:[{start,end}], volta:[{start,end,label}], jumps:[{bar,kind,text}]}
   shareToken: '',    // v0.35.0 当前曲谱的分享 token（已分享时非空）
   view: 'staff'
 };
@@ -2985,7 +2987,9 @@ function rebuildScore(msg, silent, autoSave, done){
       hand: state.handMode || 'both',
       barsPerLine: state.barsPerLine || 0,
       handSpan: state.handSpan || 12,
-      finger: !!state.finger
+      finger: !!state.finger,
+      lyrics: state.lyrics || '',
+      marks: state.marks || {}
     })
   }).then(function(r){
     if (!r.ok) throw new Error('HTTP ' + r.status);
@@ -2996,6 +3000,8 @@ function rebuildScore(msg, silent, autoSave, done){
     state.abc = j.abc;
     state.abcMap = j.abcMap;
     state.jianpuSvg = j.jianpuSvg || state.jianpuSvg;
+    if (typeof j.lyrics === 'string') state.lyrics = j.lyrics;           // v0.39.0 歌词回执
+    if ('marks' in j) state.marks = normMarks(j.marks);                  // v0.39.0 曲式记号回执（空 = null）
     if (j.musicxml) state.musicxml = j.musicxml;
     state.duration = j.totalUnits || state.duration;
     if (j.gridSubdiv) state.gridSubdiv = j.gridSubdiv === 12 ? 12 : (j.gridSubdiv >= 8 ? 8 : 4);
@@ -3120,7 +3126,9 @@ function printJianpu(){
       hand: state.handMode || 'both',
       barsPerLine: state.barsPerLine || 0,
       handSpan: state.handSpan || 12,
-      finger: !!state.finger
+      finger: !!state.finger,
+      lyrics: state.lyrics || '',
+      marks: state.marks || {}
     })
   }).then(function(r){
     if (!r.ok) throw new Error('HTTP ' + r.status);
@@ -5452,6 +5460,8 @@ function finish(notes, opt){
   document.getElementById('mEngine').textContent = '本地识别';
   document.getElementById('mCost').textContent = '—';
   state.jianpuSvg = null;                       // 本地结果用简易简谱渲染
+  state.lyrics = '';                            // v0.39.0：本地 / MIDI 结果不带上一首的歌词与曲式记号
+  state.marks = null;
   state.scoreId = '';                           // 本地识别不进曲谱库，清掉上一首的 id
   state.shareToken = '';                         // v0.35.0：换成本地谱，上一首的分享 token 作废
   // 本地/MIDI 结果没有 MusicXML。不清的话，先转录一段音频再拖 MIDI，
@@ -5531,6 +5541,8 @@ function applyBackendResult(data, title){
   state.musicxml = data.musicxml || null;
   state.timeSig = data.timeSig || { beats: 4, unit: 4 };
   state.jianpuSvg = data.jianpuSvg || null;      // 后端排好的专业简谱
+  state.lyrics = (typeof data.lyrics === 'string') ? data.lyrics : '';        // v0.39.0 歌词
+  state.marks = normMarks(data.marks);                                       // v0.39.0 曲式记号（空 = null）
   state.scoreId = data.scoreId || '';            // 曲谱库 id：改谱时让后端同步库里那份
   state.shareToken = data.shareToken || '';      // v0.35.0：当前曲谱的分享 token（没分享 = 空）
   /* v0.26.0：换谱后改谱面板与撤销 / 重做栈一起作废（否则撤销会退回上一首的音符） */
@@ -6205,6 +6217,197 @@ function unshareCurrent(){
     });
 }
 
+/* ===================== v0.39.0 歌词 · 反复 / 跳房子 / 跳转记号 面板 =====================
+   出版级简谱的两块「曲式信息」：歌词按音对齐到旋律下方；反复小节线、1./2. 跳房子、
+   Segno / Coda / D.S. / D.C. / Fine 标在系统上方。改完走 /api/rebuild 重排并存进曲谱库。 */
+var JPPUB_KINDS = [
+  ['segno', 'Segno 𝄋（反复记号）'],
+  ['coda', 'Coda 𝄌（跳到这里）'],
+  ['toCoda', 'To Coda（跳去 Coda）'],
+  ['ds', 'D.S.（回记号处）'],
+  ['dsCoda', 'D.S. al Coda'],
+  ['dc', 'D.C.（从头再奏）'],
+  ['dcFine', 'D.C. al Fine'],
+  ['fine', 'Fine（结束）'],
+  ['text', '自定义文字…']
+];
+
+// v0.39.0 曲式记号归一：后端空对象 / null → null；只保留三张表
+function normMarks(m){
+  if (!m || typeof m !== 'object') return null;
+  var o = { repeat: Array.isArray(m.repeat) ? m.repeat.slice() : [],
+            volta: Array.isArray(m.volta) ? m.volta.slice() : [],
+            jumps: Array.isArray(m.jumps) ? m.jumps.slice() : [] };
+  return (o.repeat.length || o.volta.length || o.jumps.length) ? o : null;
+}
+
+function _jpNum(el, dft){
+  var v = parseInt(el && el.value, 10);
+  return (isNaN(v) || v < 1) ? (dft || 0) : Math.min(9999, v);
+}
+
+function jpPubAddRepRow(a, b){
+  var list = document.getElementById('jpRepList');
+  if (!list) return;
+  var row = document.createElement('div');
+  row.className = 'jppub-row';
+  row.innerHTML = '<span class="jppub-s">起</span><input type="number" class="jppub-n rp-a" min="1" max="9999" inputmode="numeric" aria-label="反复起始小节">' +
+                  '<span class="jppub-s">止</span><input type="number" class="jppub-n rp-b" min="1" max="9999" inputmode="numeric" aria-label="反复结束小节">' +
+                  '<button type="button" class="jppub-del" title="删除这一条" aria-label="删除">×</button>';
+  if (a) row.querySelector('.rp-a').value = String(a);
+  if (b) row.querySelector('.rp-b').value = String(b);
+  row.querySelector('.jppub-del').addEventListener('click', function(){ row.remove() });
+  list.appendChild(row);
+}
+
+function jpPubAddVoltaRow(a, b, lab){
+  var list = document.getElementById('jpVoltaList');
+  if (!list) return;
+  var row = document.createElement('div');
+  row.className = 'jppub-row';
+  row.innerHTML = '<span class="jppub-s">起</span><input type="number" class="jppub-n vl-a" min="1" max="9999" inputmode="numeric" aria-label="跳房子起始小节">' +
+                  '<span class="jppub-s">止</span><input type="number" class="jppub-n vl-b" min="1" max="9999" inputmode="numeric" aria-label="跳房子结束小节">' +
+                  '<input type="text" class="jppub-txt vl-lab" maxlength="6" placeholder="1." aria-label="跳房子编号">' +
+                  '<button type="button" class="jppub-del" title="删除这一条" aria-label="删除">×</button>';
+  if (a) row.querySelector('.vl-a').value = String(a);
+  if (b) row.querySelector('.vl-b').value = String(b);
+  row.querySelector('.vl-lab').value = lab || '';
+  row.querySelector('.jppub-del').addEventListener('click', function(){ row.remove() });
+  list.appendChild(row);
+}
+
+function jpPubAddJumpRow(bar, kind, text){
+  var list = document.getElementById('jpJumpList');
+  if (!list) return;
+  var row = document.createElement('div');
+  row.className = 'jppub-row';
+  var opts = JPPUB_KINDS.map(function(k){
+    return '<option value="' + k[0] + '">' + k[1] + '</option>';
+  }).join('');
+  row.innerHTML = '<span class="jppub-s">小节</span><input type="number" class="jppub-n jm-bar" min="1" max="9999" inputmode="numeric" aria-label="记号所在小节">' +
+                  '<select class="jppub-kind jm-kind" aria-label="记号类型">' + opts + '</select>' +
+                  '<input type="text" class="jppub-txt jm-txt" maxlength="24" placeholder="自定义文字（仅最后一项用）" aria-label="自定义文字">' +
+                  '<button type="button" class="jppub-del" title="删除这一条" aria-label="删除">×</button>';
+  if (bar) row.querySelector('.jm-bar').value = String(bar);
+  if (kind) row.querySelector('.jm-kind').value = kind;
+  if (text) row.querySelector('.jm-txt').value = text;
+  row.querySelector('.jppub-del').addEventListener('click', function(){ row.remove() });
+  list.appendChild(row);
+}
+
+function _jpPubClearLists(){
+  ['jpRepList', 'jpVoltaList', 'jpJumpList'].forEach(function(id){
+    var el = document.getElementById(id);
+    if (el) el.innerHTML = '';
+  });
+}
+
+function openJpPub(){
+  var mask = document.getElementById('jpPubMask');
+  if (!mask) return;
+  if (BACKEND_OK === false){
+    toastEdit && toastEdit('歌词 / 反复记号要本地后端在跑（server\\启动.bat）');
+    return;
+  }
+  var ta = document.getElementById('jpLyrics');
+  if (ta) ta.value = state.lyrics || '';
+  _jpPubClearLists();
+  var m = state.marks || {};
+  (m.repeat || []).forEach(function(r){ jpPubAddRepRow((r.start | 0) + 1, (r.end | 0) + 1) });
+  (m.volta || []).forEach(function(v){ jpPubAddVoltaRow((v.start | 0) + 1, (v.end | 0) + 1, v.label || '') });
+  (m.jumps || []).forEach(function(j){
+    var k = j.kind || 'text';
+    jpPubAddJumpRow((j.bar | 0) + 1, k, (k === 'text') ? (j.text || '') : '');
+  });
+  mask.hidden = false;
+}
+
+function closeJpPub(){
+  var mask = document.getElementById('jpPubMask');
+  if (mask) mask.hidden = true;
+}
+
+// 读面板 → {lyrics, marks}（0 基小节下标；起 > 止 自动对调；全空 = null）
+function _jpPubRead(){
+  var ta = document.getElementById('jpLyrics');
+  var lyrics = ta ? String(ta.value || '').replace(/\s+/g, ' ').trim() : '';
+  var rep = [], vol = [], jmp = [];
+  document.querySelectorAll('#jpRepList .jppub-row').forEach(function(row){
+    var a = _jpNum(row.querySelector('.rp-a')), b = _jpNum(row.querySelector('.rp-b'));
+    if (!a && !b) return;
+    if (!a) a = b; if (!b) b = a;
+    if (a > b){ var t = a; a = b; b = t }
+    rep.push({ start: a - 1, end: b - 1 });
+  });
+  document.querySelectorAll('#jpVoltaList .jppub-row').forEach(function(row){
+    var a = _jpNum(row.querySelector('.vl-a')), b = _jpNum(row.querySelector('.vl-b'));
+    if (!a && !b) return;
+    if (!a) a = b; if (!b) b = a;
+    if (a > b){ var t = a; a = b; b = t }
+    var lab = String((row.querySelector('.vl-lab') || {}).value || '').trim();
+    vol.push({ start: a - 1, end: b - 1, label: lab || (vol.length + 1) + '.' });
+  });
+  document.querySelectorAll('#jpJumpList .jppub-row').forEach(function(row){
+    var bar = _jpNum(row.querySelector('.jm-bar'));
+    if (!bar) return;
+    var kind = String((row.querySelector('.jm-kind') || {}).value || 'text');
+    var txt = String((row.querySelector('.jm-txt') || {}).value || '').trim();
+    if (kind === 'text' && !txt) return;
+    jmp.push({ bar: bar - 1, kind: kind, text: kind === 'text' ? txt : '' });
+  });
+  var marks = normMarks({ repeat: rep, volta: vol, jumps: jmp });
+  return { lyrics: lyrics, marks: marks };
+}
+
+function applyJpPub(){
+  var r = _jpPubRead();
+  var same = (r.lyrics === (state.lyrics || '')) &&
+             (JSON.stringify(r.marks || {}) === JSON.stringify(state.marks || {}));
+  state.lyrics = r.lyrics;
+  state.marks = r.marks;
+  closeJpPub();
+  if (same){ toastEdit && toastEdit('没有改动'); return; }
+  if (!state.notes || !state.notes.length){
+    toastEdit && toastEdit('还没有曲谱：先识别或打开一首，再套用歌词 / 记号');
+    return;
+  }
+  var wasPlaying = synth.playing || synth.pending, b0 = follow.bar;
+  if (wasPlaying) stopAudio();
+  toastEdit && toastEdit('正在重排简谱（歌词 / 曲式记号）…');
+  rebuildScore(null, true, false, function(){
+    toastEdit && toastEdit('已应用到简谱');
+    if (wasPlaying) playNoteSequence({ fromBar: b0 });
+    if (state.scoreId) loadHist && loadHist();     // 曲谱库那条已同步更新，刷新列表
+  });
+}
+
+function initJpPubUI(){
+  var mask = document.getElementById('jpPubMask');
+  if (!mask) return;
+  var x = document.getElementById('jpPubClose');
+  if (x) x.addEventListener('click', closeJpPub);
+  mask.addEventListener('click', function(e){ if (e.target === mask) closeJpPub() });
+  document.addEventListener('keydown', function(e){
+    if (e.key === 'Escape' && !mask.hidden) closeJpPub();
+  });
+  var ob = document.getElementById('btnJpPub');
+  if (ob) ob.addEventListener('click', openJpPub);
+  var ap = document.getElementById('btnJpRepAdd');
+  if (ap) ap.addEventListener('click', function(){ jpPubAddRepRow('', '') });
+  var av = document.getElementById('btnJpVoltaAdd');
+  if (av) av.addEventListener('click', function(){ jpPubAddVoltaRow('', '', '') });
+  var aj = document.getElementById('btnJpJumpAdd');
+  if (aj) aj.addEventListener('click', function(){ jpPubAddJumpRow('', 'segno', '') });
+  var cl = document.getElementById('btnJpPubClear');
+  if (cl) cl.addEventListener('click', function(){
+    _jpPubClearLists();
+    var ta = document.getElementById('jpLyrics');
+    if (ta) ta.value = '';
+  });
+  var ok = document.getElementById('btnJpPubApply');
+  if (ok) ok.addEventListener('click', applyJpPub);
+}
+
 function initShareUI(){
   var mask = document.getElementById('shareMask');
   if (!mask) return;
@@ -6599,6 +6802,7 @@ function initUI(){
   if (typeof vkbInit === 'function') vkbInit();      /* v0.30.0：试听键盘开关 + 点键试音 */
   if (typeof wfInit === 'function') wfInit();        /* v0.31.0：瀑布流试听开关 */
   initShareUI();                                     /* v0.35.0：曲谱分享弹窗 */
+  initJpPubUI();                                     /* v0.39.0：歌词 · 反复 / 跳房子 / 跳转记号 */
   bindJpEdit();                                      /* v0.36.0：点简谱改谱 */
   bindEditKeys();                                    /* v0.36.0：改谱键盘快捷键 */
 }
@@ -6649,6 +6853,8 @@ function loadDemo(){
   // jianpuSvg 不清 → 简谱区显示的还是上一首；chords / tempoMarks 不清，
   // 后续打印和改谱会把上一首的和弦、rit. 标到小星星上；tempos / gridTimes 不清，试听会跟错时间轴。
   state.jianpuSvg = null;
+  state.lyrics = '';                          // v0.39.0：歌词 / 曲式记号不跟到示例谱上
+  state.marks = null;
   state.tempoMarks = null;
   state.chords = [];
   state.tempos = null;
