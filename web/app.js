@@ -149,7 +149,8 @@ function switchHandSpan(v){
   if (!state.notes || !state.notes.length) return;
   var wasPlaying = synth.playing || synth.pending, b0 = follow.bar;
   if (wasPlaying) stopAudio();
-  rebuildScore('手型改为最多 ' + v + ' 半音（' + (v === 12 ? '一个八度' : (v / 2) + ' 度内') + '），重排左右手…', false, false, function(){
+  var spanTxt = v === 12 ? '一个八度' : (v === 10 ? '7 度内' : '6 度内');
+  rebuildScore('手型改为最多 ' + v + ' 半音（' + spanTxt + '），重排左右手…', false, false, function(){
     if (wasPlaying) playNoteSequence({ fromBar: b0 });
   });
 }
@@ -5594,6 +5595,8 @@ function loadHist(){
     })
     .catch(function(e){
       _histLoading = false;
+      var hc = document.getElementById('histCount');
+      if (hc) hc.textContent = '';
       box.innerHTML = '<div class="hist-empty">读不出来：' + e.message +
         '<br>确认本地后端在跑（127.0.0.1:8000）</div>';
     });
@@ -5674,6 +5677,10 @@ function setHistRange(kind){
 function drawHist(){
   var box = document.getElementById('histList');
   if (!box) return;
+  var _q = document.getElementById('histSearch'), _f = document.getElementById('histFrom'), _t = document.getElementById('histTo');
+  if (_q) _histFilter.q = _q.value;
+  if (_f) _histFilter.from = _f.value;
+  if (_t) _histFilter.to = _t.value;
   var all = _histCache;
   if (!all.length){
     syncHistFilterUI();
@@ -5683,7 +5690,10 @@ function drawHist(){
   var items = histFiltered();
   syncHistFilterUI();
   if (!items.length){
-    box.innerHTML = '<div class="hist-empty">没有匹配的曲谱。<br>换个关键词或清空日期筛选试试。</div>';
+    var badRange = _histFilter.from && _histFilter.to && _histFilter.from > _histFilter.to;
+    box.innerHTML = '<div class="hist-empty">' + (badRange
+      ? '起始日期晚于结束日期，请调整日期范围。'
+      : '没有匹配的曲谱。<br>换个关键词或清空日期筛选试试。') + '</div>';
     return;
   }
   box.innerHTML = '';
