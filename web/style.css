@@ -648,18 +648,21 @@ input[type=text]::placeholder{color:var(--faint)}
   .vkb .pk .pk-lab{ font-size:8px; bottom:3px }
 }
 
-/* 播放中键盘吸底（v0.30.0）：跟播翻页时琴键一直看得见 */
+/* 播放中键盘吸底（v0.30.0）：跟播翻页时琴键一直看得见
+   v0.32.0：吸底时关掉 backdrop-filter —— 近不透明底色看不出差别，但省掉每帧对下方
+   瀑布流画布的背景模糊重算（那是播放时「莫名卡一下」的嫌疑之一） */
 .vkbwrap.sticky{
   position:sticky; bottom:10px; z-index:45;
   background:#0B1322; border-color:rgba(111,227,196,.32);
+  -webkit-backdrop-filter:none; backdrop-filter:none;
   box-shadow:0 18px 44px -14px rgba(0,0,0,.88), inset 0 1px 0 rgba(255,255,255,.07);
 }
 
-/* ---------- v0.31.0 瀑布流试听（Synthesia 式下落音符，独立于试听键盘） ---------- */
+/* ---------- v0.31.0 / v0.32.0 瀑布流试听（Synthesia 式下落音符，独立于试听键盘） ---------- */
 .wfcv{
-  display:block; width:100%; height:300px; border-radius:10px;
-  background:#0B1422; box-shadow:inset 0 0 0 1px rgba(255,255,255,.07), 0 12px 26px -18px rgba(0,0,0,.9);
+  display:block; width:100%; height:380px; border-radius:14px;
+  background:#0A1526; box-shadow:inset 0 0 0 1px rgba(255,255,255,.08), inset 0 1px 0 rgba(255,255,255,.10), 0 16px 32px -20px rgba(0,0,0,.95);
 }
 @media(max-width:640px){
-  .wfcv{ height:220px }
+  .wfcv{ height:240px }
 }
