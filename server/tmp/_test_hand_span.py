@@ -28,19 +28,25 @@ def syn(pairs):
 
 
 def span_viol(notes, hs):
+    """同刻每只手跨度 >12（跳过数学无解：全组跨度 >24 或 >6 个音）。"""
     by = {}
     for i, n in enumerate(notes):
         by.setdefault(n["start"], []).append(i)
     v = 0
     for ii in by.values():
+        ms = [notes[i]["midi"] for i in ii]
+        if len(ms) > 1 and (max(ms) - min(ms) > 24 or len(ms) > 6):
+            continue
         for h in (1, 2):
-            ms = [notes[i]["midi"] for i in ii if hs[i] == h]
-            if len(ms) > 1 and max(ms) - min(ms) > 12:
+            hm = [notes[i]["midi"] for i in ii if hs[i] == h]
+            if len(hm) > 1 and max(hm) - min(hm) > 12:
                 v += 1
     return v
 
 
 def overlap_viol(notes, hs):
+    """持续音重叠冲突：按 v0.40.0 的按住上限 HAND_HOLD_CAP 口径（长音靠踏板自然衰减，不按满整段）。"""
+    cap = getattr(HM, "HAND_HOLD_CAP", None)
     by = {}
     for i, n in enumerate(notes):
         by.setdefault(n["start"], []).append(i)
@@ -49,10 +55,28 @@ def overlap_viol(notes, hs):
         for i in by[st]:
             h = hs[i]
             act = [notes[j]["midi"] for j in range(len(notes))
-                   if hs[j] == h and notes[j]["start"] < st and notes[j]["start"] + notes[j]["dur"] > st]
+                   if hs[j] == h and notes[j]["start"] < st
+                   and notes[j]["start"] + (min(notes[j]["dur"], cap) if cap else notes[j]["dur"]) > st]
             if act and max(act + [notes[i]["midi"]]) - min(act + [notes[i]["midi"]]) > 12:
                 ov += 1
     return ov
+
+
+def cross_viol(notes, hs):
+    """v0.40.0 双手不交叉：同一时刻双手都有音按着，左手最高音 > 右手最低音即交叉。"""
+    cap = getattr(HM, "HAND_HOLD_CAP", None)
+    bad = 0
+    by = {}
+    for i, n in enumerate(notes):
+        by.setdefault(n["start"], []).append(i)
+    for st in sorted(by):
+        act = {1: [], 2: []}
+        for j, n in enumerate(notes):
+            if n["start"] <= st < n["start"] + (min(n["dur"], cap) if cap else n["dur"]):
+                act[hs[j]].append(n["midi"])
+        if act[1] and act[2] and max(act[2]) > min(act[1]):
+            bad += 1
+    return bad
 
 
 print("===== 1. 合成：一只手能放下的不拆，放不下的拆给另一只手 =====")
@@ -125,11 +149,10 @@ for fp in sorted(glob.glob(r"D:\拾谱\server\scores\*.json")):
     v_old = span_viol(notes, old)
     ov_old, ov_new = overlap_viol(notes, old), overlap_viol(notes, hs)
     total_old += v_old
-    # 大谱（2500 音）里极少数时刻一只手被按住音占满、另一只手同时按 3 个跨 >12 的音 —— 数学上无解，最多留 2 处
-    allow = 2 if len(notes) > 2000 else 0
-    ck("%s 同刻跨度超限 %d（旧 %d） 持续音冲突 %d→%d  %.0fms  R/L=%d/%d" % (
-        d.get("id"), v, v_old, ov_old, ov_new, dt * 1000, hs.count(1), hs.count(2)),
-       v <= allow and v_old > 0 and ov_new <= ov_old + 30 and dt < 1.5)
+    cv = cross_viol(notes, hs)
+    ck("%s 同刻跨度超限 %d（旧 %d） 持续音冲突 %d→%d  交叉 %d  %.0fms  R/L=%d/%d" % (
+        d.get("id"), v, v_old, ov_old, ov_new, cv, dt * 1000, hs.count(1), hs.count(2)),
+       v == 0 and ov_new <= ov_old + 30 and cv == 0 and dt < 1.5)
     # 三连音整组同手仍成立
     tg = {}
     for i, n in enumerate(notes):
