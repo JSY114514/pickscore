@@ -20,14 +20,16 @@ def notes_of(pairs):
     return [{"start": st, "dur": d, "midi": m} for st, d, m in pairs]
 
 
-print("===== 1. 手型跨度可调（默认 14 不变） =====")
-ns = notes_of([(0, 8, 38), (0, 8, 54)])       # 跨 16 半音：14/12 必须拆，16+ 能放同一只左手
-ck("默认 span=14：拆手", HM.split_hands(ns) == [2, 1], HM.split_hands(ns))
-ck("span=12：拆手", HM.split_hands(ns, 12) == [2, 1], HM.split_hands(ns, 12))
-ck("span=16：同左手", HM.split_hands(ns, 16) == [2, 2], HM.split_hands(ns, 16))
-ck("span=18：同左手", HM.split_hands(ns, 18) == [2, 2], HM.split_hands(ns, 18))
-ck("span 空 / 0 / 非法 → 14", HM.norm_span(0) == 14 and HM.norm_span("") == 14 and HM.norm_span("x") == 14)
-ck("span 越界夹到 8..24", HM.norm_span(2) == 8 and HM.norm_span(99) == 24)
+print("===== 1. 手型跨度可调（v0.34.1 起默认 / 上限 = 12 半音，一个八度） =====")
+ns = notes_of([(0, 8, 38), (0, 8, 54)])       # 跨 16 半音：任何合法手型都必须拆
+ck("默认 span=12：16 半音双音拆手", HM.split_hands(ns) == [2, 1], HM.split_hands(ns))
+ck("span=16 / 18 被上限夹回 12：仍然拆手", HM.split_hands(ns, 16) == [2, 1] and HM.split_hands(ns, 18) == [2, 1],
+   (HM.split_hands(ns, 16), HM.split_hands(ns, 18)))
+ns12 = notes_of([(0, 8, 38), (0, 8, 50)])     # 跨 12 半音（一个八度）：默认同手，span=10 拆
+ck("12 半音默认同左手", HM.split_hands(ns12) == [2, 2], HM.split_hands(ns12))
+ck("span=10：12 半音双音拆手", HM.split_hands(ns12, 10) == [2, 1], HM.split_hands(ns12, 10))
+ck("span 空 / 0 / 非法 → 12", HM.norm_span(0) == 12 and HM.norm_span("") == 12 and HM.norm_span("x") == 12)
+ck("span 越界夹到 8..12", HM.norm_span(2) == 8 and HM.norm_span(99) == 12)
 # 默认 14 的四曲谱库输出不变（与已有 _test_hand_span.py 同口径）
 import json, glob, hashlib  # noqa: E402
 for fp in sorted(glob.glob(r"D:\拾谱\server\scores\*.json")):
@@ -81,9 +83,9 @@ try:
     ck("fixHand 改变 MusicXML", bool(x1) and bool(x2) and x1 != x2)
 except Exception as e:
     ck("fixHand 改变 MusicXML", False, repr(e))
-a14, _ = M.build_abc(notes_of([(0, 8, 38), (0, 8, 54)]), title="t", trace=True, hand_span=14)
-a16, _ = M.build_abc(notes_of([(0, 8, 38), (0, 8, 54)]), title="t", trace=True, hand_span=16)
-ck("hand_span 传到 ABC", a14 != a16)
+a8, _ = M.build_abc(notes_of([(0, 8, 38), (0, 8, 50)]), title="t", trace=True, hand_span=8)
+a12, _ = M.build_abc(notes_of([(0, 8, 38), (0, 8, 50)]), title="t", trace=True, hand_span=12)
+ck("hand_span 传到 ABC（8 / 12 结果不同）", a8 != a12)
 
 print("\n结果：" + ("全部通过" if not FAIL else ("失败 " + str(len(FAIL)) + " 项")))
 sys.exit(1 if FAIL else 0)
