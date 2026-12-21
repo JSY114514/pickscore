@@ -1,9 +1,17 @@
-# 拾谱 PICKSCORE · 上下文检查点（v0.34.3 当前）
+# 拾谱 PICKSCORE · 上下文检查点（v0.35.0 当前）
 
 > 用途：上下文被压缩 / 换会话时，先读这一份就能接着干。
 > 更新时间：2026-12-21（v0.32.0 瀑布流 2.0：预渲染贴图渲染器 + 跟播提前排页，纯前端；文档 / PDF / 推送已同步）
 
-## 最新 · 2026-12-21 · v0.34.3 大检查（全量回归 + 新功能边角修复）
+## 最新 · 2026-12-21 · v0.35.0 指法标注 + 曲谱分享
+
+- **指法标注**：`server/hands.py` 新增 `assign_fingers(notes, hand_span)`（手别复用 `split_hands`；单音按约 2 半音/指步进、越界折返；和弦按跨度比例映射位置，三和弦自然 1·3·5；右手 pos+1 / 左手 5-pos）。`jianpu.render_jianpu(..., finger=True)`：`_Item.fings`、`_layout` 6 元组、`_draw_item(accent=)` 画 9.5px accent 色指法小字，`_finger_ext/_finger_gap` 计入 `_row_gap / _up_extent / _tie_y` 并给倚音 / 装饰音 / 连音号让位；默认 `finger=False` 输出与旧版一致。`RebuildIn.finger / PrintIn.finger` 透传，rebuild 存 `result.finger` 并回传，rename 保留。前端 `state.finger`（默认 true，`ps_finger`）+ `#fingerChk`；rebuild/print 带 finger，打开旧谱自动补重排。
+- **曲谱分享**：`server/share_page.py`（只读分享页，内联 CSS + 纯 WebAudio 播放器）；`main.py` `POST/DELETE /api/scores/{sid}/share`（幂等 12 位 hex token 写入 blob.share + `shares/index.json` 索引，`score_save` 保留 share、删谱 / 淘汰同步清索引）、`GET /api/share/{token}`、`GET /s/{token}`（简谱 / 五线谱页签 + 播放 / 停止 / 进度跳转）、`GET /s/{token}?dl=1`（离线单文件 HTML 附件）。前端 `#btnShare`（未建档先静默 rebuild autoSave）、曲谱库行「分享」（4 键）+ `.hr-shared` 徽标、`#shareMask` 弹窗（复制链接 / 下载离线分享页 / 新窗口打开 / 取消分享 / Esc）。`_score_meta` 加 `shared`；`openHistScore` 带 `blob.share.token` → `state.shareToken`。
+- **测试**：`_v35_api_test.py` 47/47；`_v35_live_test.js` 24/24（真页面）；`_v35_share_page_test.js` 10/10（播放 / 跳转 / 五线谱页签 / 390px 截图）；`_v35_finger_collide.py` 6 组 ①–⑤ 全 0；`_v34_rename_test.js` 行按钮 3→4 断言同步后 12/12；回归：前端 10 套单测、后端 9 套、真页面 `_v34_search_test` 15/15 / `_v33_scroll_test` 7/7 / `_v29_features_test` 45/45 / `_v24_export_test` 16/16 / `_v26_edit_test` 40/40 / `_v27_test` 23/23 / `_v30_vkb_test` 35/35 全过。
+- **版本 / 文档**：`_bump.py 0.35.0`（main.py 29 处 / index.html 7 处）；前端 7,737 行（app.js 6,529 / index.html 421 / style.css 787）；后端 main.py 3,315 / jianpu.py 1,180 / hands.py 303 / share_page.py 366 行；`_doc_v35.py` 同步文档 + PDF；`_push_v35.py` 推送。
+- **截图（tmp，不推）**：`_v35_finger_sample.png`、`_v35_finger_ui.png`、`_v35_hist_ui.png`、`_v35_share_modal.png`、`_v35_share_modal_mobile.png`、`_v35_share_desktop.png`、`_v35_share_mobile.png`。
+
+## 上一版 · 2026-12-21 · v0.34.3 大检查（全量回归 + 新功能边角修复）
 
 - **用户要求**：「大检查几遍，有问题立马修」。
 - **回归**：前端单测 11 套全过（events 25 / playback 32 / legato 15 / hand_span 21 / hand_ui 19 / tuplets2 11 / v29_hand_parity 31 / vkb_range 30 / wf 28 / pedal 42 + `_test_v29_hands.py`）；真页面 15 项全过（_v22_live 35 / _v24_live_regress 16 / _v24_export 16 / _v24_cancel 33 / _v26_edit 40 / _v27 23 / _v29_features 45 / _v30_vkb 35 / _v31_wf 29 / _v32_pedal 17 / _v32_wf2 20 / _v33_scroll 7 / _v34_rename 12 / _v34_search 14）。
