@@ -5599,12 +5599,91 @@ function loadHist(){
     });
 }
 
+/* v0.34.2：曲谱库搜索 + 日期筛选。
+   · 搜索：按曲名包含匹配，忽略大小写；空格分隔多个词时要求全部包含（AND）。
+   · 日期：按条目日期（updatedAt || createdAt，和列表里显示的时间一致）落在 [from, to] 之间；
+     from / to 用本地时区的 YYYY-MM-DD 字符串比较，只填一端也可以。 */
+var _histFilter = { q: '', from: '', to: '' };
+function _histDayKey(ts){
+  if (!ts) return '';
+  var d = new Date(ts * 1000);
+  function p(n){ return n < 10 ? '0' + n : '' + n }
+  return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
+}
+function _histTodayKey(){ return _histDayKey(Date.now() / 1000) }
+function _histShiftKey(days){
+  var d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - days);
+  return _histDayKey(d.getTime() / 1000);
+}
+function histFiltered(){
+  var q = String(_histFilter.q || '').trim().toLowerCase();
+  var kws = q ? q.split(/\s+/) : [];
+  var from = _histFilter.from || '', to = _histFilter.to || '';
+  return _histCache.filter(function(it){
+    if (kws.length){
+      var t = String(it.title || '未命名').toLowerCase();
+      for (var i = 0; i < kws.length; i++) if (t.indexOf(kws[i]) < 0) return false;
+    }
+    if (from || to){
+      var k = _histDayKey(it.updatedAt || it.createdAt);
+      if (!k) return false;
+      if (from && k < from) return false;
+      if (to && k > to) return false;
+    }
+    return true;
+  });
+}
+function syncHistFilterUI(){
+  var cnt = document.getElementById('histCount');
+  var items = histFiltered();
+  var active = !!(_histFilter.q.trim() || _histFilter.from || _histFilter.to);
+  if (cnt) cnt.textContent = _histCache.length ? (active ? '匹配 ' + items.length + ' / 共 ' + _histCache.length + ' 首' : '共 ' + _histCache.length + ' 首') : '';
+  var x = document.getElementById('histSearchClear');
+  var si = document.getElementById('histSearch');
+  if (x) x.hidden = !(si && si.value);
+  var tk = _histTodayKey();
+  document.querySelectorAll('.hist-chip[data-range]').forEach(function(b){
+    var r = b.getAttribute('data-range'), f = '';
+    if (r === 'today') f = tk;
+    else if (r === '7') f = _histShiftKey(6);
+    else if (r === '30') f = _histShiftKey(29);
+    b.classList.toggle('on', !!(_histFilter.from && _histFilter.from === f && _histFilter.to === tk));
+  });
+}
+function applyHistFilter(){
+  var q = document.getElementById('histSearch'), f = document.getElementById('histFrom'), t = document.getElementById('histTo');
+  _histFilter.q = q ? q.value : '';
+  _histFilter.from = f ? f.value : '';
+  _histFilter.to = t ? t.value : '';
+  drawHist();
+}
+function clearHistFilter(){
+  ['histSearch', 'histFrom', 'histTo'].forEach(function(id){ var el = document.getElementById(id); if (el) el.value = '' });
+  applyHistFilter();
+}
+function setHistRange(kind){
+  var tk = _histTodayKey(), f = tk;
+  if (kind === '7') f = _histShiftKey(6);
+  else if (kind === '30') f = _histShiftKey(29);
+  var fe = document.getElementById('histFrom'), te = document.getElementById('histTo');
+  if (fe) fe.value = f;
+  if (te) te.value = tk;
+  applyHistFilter();
+}
+
 function drawHist(){
   var box = document.getElementById('histList');
   if (!box) return;
-  var items = _histCache;
-  if (!items.length){
+  var all = _histCache;
+  if (!all.length){
+    syncHistFilterUI();
     box.innerHTML = '<div class="hist-empty">还没有记录。转一首就会自动出现。</div>';
+    return;
+  }
+  var items = histFiltered();
+  syncHistFilterUI();
+  if (!items.length){
+    box.innerHTML = '<div class="hist-empty">没有匹配的曲谱。<br>换个关键词或清空日期筛选试试。</div>';
     return;
   }
   box.innerHTML = '';
@@ -5762,6 +5841,30 @@ function initUI(){
   });
   var hrb = document.getElementById('histRefresh');
   if (hrb) hrb.addEventListener('click', loadHist);
+  // v0.34.2：曲谱库搜索 + 日期筛选
+  var hsi = document.getElementById('histSearch');
+  if (hsi){
+    hsi.addEventListener('input', applyHistFilter);
+    hsi.addEventListener('keydown', function(e){
+      if (e.key === 'Escape' && hsi.value){ hsi.value = ''; applyHistFilter() }
+    });
+  }
+  var hsc = document.getElementById('histSearchClear');
+  if (hsc) hsc.addEventListener('click', function(){
+    if (hsi){ hsi.value = ''; hsi.focus() }
+    applyHistFilter();
+  });
+  ['histFrom', 'histTo'].forEach(function(id){
+    var el = document.getElementById(id);
+    if (!el) return;
+    el.addEventListener('change', applyHistFilter);
+    el.addEventListener('input', applyHistFilter);
+  });
+  document.querySelectorAll('.hist-chip[data-range]').forEach(function(b){
+    b.addEventListener('click', function(){ setHistRange(b.getAttribute('data-range')) });
+  });
+  var hfc = document.getElementById('histFilterClear');
+  if (hfc) hfc.addEventListener('click', clearHistFilter);
 
   // 谱面视图切换
   probeBackend().then(function(ok){
