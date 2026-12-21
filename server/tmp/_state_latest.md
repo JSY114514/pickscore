@@ -1,9 +1,17 @@
-# 拾谱 PICKSCORE · 上下文检查点（v0.34.0 当前）
+# 拾谱 PICKSCORE · 上下文检查点（v0.34.1 当前）
 
 > 用途：上下文被压缩 / 换会话时，先读这一份就能接着干。
 > 更新时间：2026-12-21（v0.32.0 瀑布流 2.0：预渲染贴图渲染器 + 跟播提前排页，纯前端；文档 / PDF / 推送已同步）
 
-## 最新 · 2026-12-21 · v0.34.0 曲谱库改名（行内输入框 + 后端 PATCH，同步谱面里的曲名）
+## 最新 · 2026-12-21 · v0.34.1 排谱手型收紧为一个八度（12 半音）+ 1·3·5 指法最多 3 键/手
+
+- **用户要求**：「优化排谱逻辑，最多就跨一个八度，不要出现大于八度的情况，我习惯用 1 3 5 这几根手指弹琴」。
+- **后端（hands.py）**：`HAND_SPAN_MAX = 12`、`HAND_SPAN_COMFORT = 10`、`HAND_SPAN_LIMIT = 12`、新增 `HAND_MAX_KEYS = 3`；`norm_span` 空/非法/≤0→12，夹 8..12（14/16/18 一律夹回 12）。`_score`：同刻跨度超 12 每半音 1,000,000；与按住音合并跨度超 12 每半音 1,000,000（由 2000 软罚改为硬罚）；同刻 + 按住键数 >3 每键 100,000。
+- **前端（app.js / index.html）**：`state.handSpan` 默认 12；`normHandSpan` 默认 12、夹 8..12；`splitHands` 同步 MAX_KEYS 与权重；下拉 3 档 `["8","10","12"]`，默认 12「1·3·5 指法 · 一个八度」；打开旧库条目 `_rawSpan > 12` 时补一次 rebuildScore 重排。main.py `_hand_span` 注释同步（走 `HM.norm_span`）。
+- **验证**：`_test_hand_span.py` 全过（曲谱库同刻超限 280→3：531e44 2 处 + 06d90d 1 处，均为按住音占满一只手 + 另一只手 3 音跨 >12 数学无解）；`_test_hand_span.js` 21/21、`_test_v29_hand_parity.js` 31/31、`_test_v29_hands.py` 全过、`_test_hand_ui.js` 19/19、其余单测全过；`_v29_features_test.js` 断言已改为 3 档 / 默认 12 / 10 档重排。
+- **版本 / 文档**：`_bump.py 0.34.1`（main.py ×26、index.html ×6）；前端 7,238 行（app.js 6,183 / index.html 374 / style.css 681）；`_doc_v341.py` 同步 5 份文档 + PDF；`_push_v341.py` 推送。
+
+## 上一版 · 2026-12-21 · v0.34.0 曲谱库改名（行内输入框 + 后端 PATCH，同步谱面里的曲名）
 
 - **用户反馈**：「现在的转出来的谱曲是改不了名字的，让它能改名」。
 - **后端（main.py）**：`ScoreRenameIn(title)`；`_score_rename(sid, raw_title)`：空白压一格、strip、截 60 字；空名 400「曲名不能为空」、不存在 404；不改 updatedAt；更新 blob.title / result.title、result.abc 第一条 `T:` 行（re.sub `^T:.*$` MULTILINE count=1）、`jianpu.render_jianpu` 重出 result.jianpuSvg、若 result.musicxml 存在则 `build_musicxml` 重出（tmp 目录用完 rmtree）；后两步 try/except 不阻断。路由 `@app.patch("/api/scores/{sid}")` + `@app.post("/api/scores/{sid}/rename")`。实测 PATCH 58 ms，abc T 行 / 简谱 SVG / work-title 均为新名。
