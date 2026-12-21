@@ -98,6 +98,9 @@ function chk(name, ok, extra){
   await ev("document.getElementById('btnPlay').click(); 'ok'");
   await sleep(700);
   s = await st();
+  /* headless 软件栅格下首次起播 AudioContext 启动慢（实测时钟 750ms 才走 0.01s，与可视化开关无关：
+     同一探针先关掉瀑布流也一样）。这里改为轮询等首帧进度出来，上限 ~5 s，语义仍是「起播后进度条会前进」。 */
+  for (let i = 0; i < 22 && !(s.playing && parseFloat(s.seekV) > 0); i++){ await sleep(200); s = await st(); }
   chk('起播：playing=true / 未暂停 / 按钮变「⏸ 暂停」/ 停止键可用', s.playing === true && s.paused === false && s.playingBtn.indexOf('暂停') >= 0 && s.stopDis === false, s);
   chk('起播：跟播已启动 follow.on=true', s.followOn === true);
   const seekAfter = parseFloat(s.seekV);
