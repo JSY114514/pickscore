@@ -57,14 +57,14 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     try { ok = await ev("!!(window.synth && window.state && window.BACKEND_OK === true && document.getElementById('wfCv') && wf.idleShot === true && wf.sprites)"); } catch (e) {}
     if (ok) break; await sleep(250);
   }
-  chk('页面加载完成，瀑布流资源已建立', await ev("!!(wf.sprites && wf.bg && wf.strip && wf.lit && wf.glow && wf.topFade && wf.hitGrad)"));
+  chk('页面加载完成，瀑布流资源已建立', await ev("!!(wf.sprites && wf.bg && wf.strip && wf.blacks && wf.lit && wf.glow && wf.topFade && wf.hitGrad)"));
 
   // ============ 1. 几何 / 资源 ============
   let s = await ev("(function(){ var cv=document.getElementById('wfCv'); return { w:cv.clientWidth, h:cv.clientHeight, bw:cv.width, bh:cv.height, dpr:wf.dpr, kh:wf.keyH, speed:wf.speed, look:wf.look, geom:wf.geom.ww } })()");
   chk('画布 380 高、后备缓冲 = CSS×dpr', s.h === 380 && s.bw === Math.round(s.w * s.dpr) && s.bh === Math.round(s.h * s.dpr), s);
   chk('琴键条 64 高、下落速度 170、look=(H−keyH)/170', s.kh === 64 && s.speed === 170 && Math.abs(s.look - (380 - 64) / 170) < 1e-9, s);
-  s = await ev("(function(){ var sp=wf.sprites, ok=0, n=0; ['R','L'].forEach(function(h){ ['w0','w1','b0','b1'].forEach(function(k){ n++; if (sp[h][k] && sp[h][k].cv.width>2 && sp[h][k].cv.height>10) ok++; }) }); var lit=0; ['Rw','Lw','Rb','Lb'].forEach(function(k){ if (wf.lit[k] && wf.lit[k].width>2) lit++; }); return { sp:ok, spn:n, lit:lit, glow:!!(wf.glow.R && wf.glow.L), bgw:wf.bg.width, bgh:wf.bg.height, tf:wf.topFade.width, hit:(wf.hitGrad && wf.hitGrad.addColorStop) ? 1 : 0, strip:(wf.strip && wf.strip.width>100) ? 1 : 0 }; })()");
-  chk('离屏资源：音符精灵 8/8、点亮键 4/4、柔光 2、背景(996×380)/顶渐隐/琴条/命中线渐变齐全', s.sp === 8 && s.spn === 8 && s.lit === 4 && s.glow && s.bgw > 100 && s.bgh === 380 && s.tf > 0 && s.hit === 1 && s.strip === 1, s);
+  s = await ev("(function(){ var sp=wf.sprites, ok=0, n=0; ['R','L'].forEach(function(h){ ['w0','w1','b0','b1'].forEach(function(k){ n++; if (sp[h][k] && sp[h][k].cv.width>2 && sp[h][k].cv.height>10) ok++; }) }); var lit=0; ['Rw','Lw','Rb','Lb'].forEach(function(k){ if (wf.lit[k] && wf.lit[k].width>2) lit++; }); return { sp:ok, spn:n, lit:lit, glow:!!(wf.glow.R && wf.glow.L), bgw:wf.bg.width, bgh:wf.bg.height, tf:wf.topFade.width, hit:(wf.hitGrad && wf.hitGrad.addColorStop) ? 1 : 0, strip:(wf.strip && wf.strip.width>100) ? 1 : 0, blacks:(wf.blacks && wf.blacks.width>100) ? 1 : 0 }; })()");
+  chk('离屏资源：音符精灵 8/8、点亮键 4/4、柔光 2、背景(996×380)/顶渐隐/琴条/命中线渐变齐全', s.sp === 8 && s.spn === 8 && s.lit === 4 && s.glow && s.bgw > 100 && s.bgh === 380 && s.tf > 0 && s.hit === 1 && s.strip === 1 && s.blacks === 1, s);
 
   // ============ 打桩：逐帧昂贵调用计数 + wfDraw 耗时 ============
   await ev(`(function(){
