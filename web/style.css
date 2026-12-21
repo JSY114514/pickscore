@@ -785,3 +785,9 @@ input[type=text]::placeholder{color:var(--faint)}
 
 .share-unshare{white-space:nowrap; flex:none}
 
+
+
+/* v0.36.0：简谱上的数字可直接点（改音）；选中音与悬停音用 accent 色标出来 */
+#jpView svg text[data-n]{cursor:pointer;transition:fill .12s}
+#jpView svg text[data-n]:hover{fill:#7A93E0}
+#jpView svg text.jp-sel{fill:#2F5BD0;font-weight:800}
