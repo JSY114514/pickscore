@@ -19,6 +19,7 @@ v0.16 的主线是**拍号**：上一版 15 首压测里拍号只对 6/15，是�
 
 ## 版本记录
 
+- **v0.33.0**：踏板延音重做。撤掉循环拼接（嗡嗡声来源）：合成钢琴按需生成更长自然衰减采样（`|D<n>` ≤6.5 s / 32 kHz，音量逐级下降）；`voiceEnvPlan(peak,hold,rel,real,durPlay)` 真实样本末尾前按音高阻尼收干净；`voiceLoopPlan` 只有弦乐等非真实自带循环点才循环（循环缝谐波量化对齐）。`_test_pedal.js` 42/42、`_v32_pedal_test.js` 17/17。
 - **v0.32.1**：修「关了之后找不到打开的按键」。`.vkbwrap.off` 只隐藏 `.wfcv/.vkb/.vkb-tip/.vkb-legend/.vkb-range`，标题栏 + `#wfChk/#vkbChk` 常驻；`vkbSetOn(false)` 去 `.sticky`、`playNoteSequence` 吸底加 `&& vkb.on`；`_v32_wf2_test.js` 20/20。
 - **v0.32.0**：瀑布流 2.0（纯前端）。画布 380 / 琴键条 64 / 速度 170 px/s；全离屏贴图渲染器（`wf.bg/wf.strip/wf.lit/wf.sprites/wf.glow/wf.topFade/wf.hitGrad`，`wfDrawSpr` 9 宫格贴图，`wfDraw` 每帧零渐变/零 shadowBlur/零 DOM 查询）；击键 0.16 s 闪光、落点柔光、顶部渐隐、琴轨/八度线对齐；`followWarmPages` 开播预热接下来 3 页（`paintPage` 分片）；`.vkbwrap.sticky` 关 `backdrop-filter`。验证：`_v32_wf2_test.js` 15/15、`_v31_wf_test.js` 29/29、旧回归全过；健康 `0.32.0`。
 - **v0.31.1**：试听踏板延音自然衰减（纯前端）。循环延音（合成 `|L` 循环变体 / 真实样本按缓冲内基频 45% 处整周期循环）、踩住期指数渐弱 `0.34×→0.13×peak`、抬脚按音高收尾 `pedalReleaseOf`（0.12–0.75 s）、`mergePedalSpans` 合并 + `pedalEndAt` 换踏板 0.22 s 容错、`hold≤18 s / stop≤20 s`；纯函数 `mergePedalSpans/pedalEndAt/pedalReleaseOf/voiceLoopPlan/voiceEnvPlan`。验证：`_test_pedal.js` 43/43、`_v32_pedal_test.js` 真页面 21/21、旧回归全过；健康 `0.31.1`。
