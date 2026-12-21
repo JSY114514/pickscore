@@ -1,12 +1,11 @@
-/* v0.31.1 踏板延音自然衰减 真页面测试（Edge headless + CDP）
-   在页面里给 createGain / createBufferSource 打桩，抓 voice() 真正排出来的增益包络与循环源：
-   1) 踏板踩住 3 s 的短音（合成钢琴）：用 |L 循环变体、循环播放、包络踩住期间就指数衰减（0.34× → 0.13×）
-      抬脚后按音高收尾（低音 0.444 s > 高音 0.228 s），stop 时间 > 3.4 s（旧版 1.22 s 就被掐断）
-   2) 换踏板的缝（0.125 s ≤ 0.22 容错）：落在缝里起音的音仍算踩住 → 响到下一段抬脚
-      踏板外的音不延音（4 事件包络、很快 stop）
-   3) 真实样本（2.0 s，含锚点变速）：踏板踩 3.6 s → 循环点在缓冲 45%（按缓冲秒算）、整周期，
-      stop > 3.9 s；变速音同样按缓冲秒算循环点
-   4) 全程无页面异常 */
+/* v0.33.0 踏板延音重做（不循环拼接，改「更长的自然衰减采样 + 真实样本淡出」）真页面测试
+   在页面里给 createGain / createBufferSource 打桩，抓 voice() 真正排出来的增益包络与音源：
+   1) 踏板踩住 3 s 的短音（合成钢琴）：不开循环（不会再嗡嗡响）；按需生成更长的衰减采样（≈4 s，缓存键 |D40）；
+      波形自身逐级衰减（1 s 处 ≈0.2×、2.5 s 处 <0.05×）；增益 4 事件：峰值保持到 3.04 s 再按音高收尾（低音长高音短）
+   2) 换踏板的缝（0.125 s ≤ 0.22 容错）仍算踩住；踏板外的音不延音
+   3) 真实样本（2.0 s，含锚点变速）：绝不循环；踏板撑 3.6 s → 增益 0.45×durPlay 起指数淡出，0.97×durPlay 前归零
+   4) 弦乐（长音合成音色）：内置整周期循环首尾逐样本对齐（接缝无跳变）
+   5) 全程无页面异常 */
 const { spawn } = require('child_process');
 const path = require('path');
 const os = require('os');
@@ -19,7 +18,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   const proc = spawn(EDGE, [
     '--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
     '--autoplay-policy=no-user-gesture-required', '--mute-audio',
-    '--window-size=1400,1000', '--user-data-dir=' + path.join(os.tmpdir(), '_edge_v32_' + Date.now()),
+    '--window-size=1400,1000', '--user-data-dir=' + path.join(os.tmpdir(), '_edge_v33_' + Date.now()),
     '--remote-debugging-port=' + PORT, 'about:blank'
   ], { stdio: 'ignore' });
   let ver = null;
@@ -88,7 +87,6 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     return 'ok';
   })()`;
 
-  // 读回：voice 的增益节点（事件形如 set 0.0001@st → lin peak@st+0.006）时间改成相对 t0
   const DUMP = `(function(){
     var S = window.__pdSpy, t0 = synth.t0;
     var gains = S.gains.filter(function(g){
@@ -99,8 +97,10 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     });
     var srcs = S.srcs.filter(function(r){ return r.start != null && r.stop != null && r.node.buffer && r.node.buffer.duration >= 1.0; })
       .map(function(r){
+        var b = r.node.buffer;
         return { start: +(r.start - t0).toFixed(4), stop: +(r.stop - t0).toFixed(4), loop: !!r.node.loop,
-                 ls: +(+r.node.loopStart).toFixed(4), le: +(+r.node.loopEnd).toFixed(4), dur: +r.node.buffer.duration.toFixed(4) };
+                 ls: +(+r.node.loopStart).toFixed(4), le: +(+r.node.loopEnd).toFixed(4),
+                 dur: +b.duration.toFixed(4), sr: b.sampleRate, len: b.length, la: b._loopA || 0, lb: b._loopB || 0 };
       });
     return { gains: gains, srcs: srcs };
   })()`;
@@ -115,58 +115,57 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   chk('页面加载完成', await ev("typeof playNoteSequence === 'function' && typeof voiceEnvPlan === 'function' && typeof pedalEndAt === 'function'"));
   await ev(INSTR);
 
-  const setScore = (notes, bpm, pedals) => ev("(function(){ stopAudio(); __pdSpy.gains.length=0; __pdSpy.srcs.length=0; state.notes=" + JSON.stringify(notes) +
-    "; state.bpm=" + bpm + "; state.tempos=null; state.gridTimes=null; state.timeSig={beats:4,unit:4}; state.gridSubdiv=4; state.abcMap=null; state.handMode='both'; state.handSpan=14; synth.speed=1; synth.loop=false; synth.timbre='piano'; REAL_ON=false; state.pedals=" + JSON.stringify(pedals || []) +
+  const setScore = (notes, bpm, pedals, timbre) => ev("(function(){ stopAudio(); __pdSpy.gains.length=0; __pdSpy.srcs.length=0; state.notes=" + JSON.stringify(notes) +
+    "; state.bpm=" + bpm + "; state.tempos=null; state.gridTimes=null; state.timeSig={beats:4,unit:4}; state.gridSubdiv=4; state.abcMap=null; state.handMode='both'; state.handSpan=14; synth.speed=1; synth.loop=false; synth.timbre='" + (timbre || 'piano') + "'; REAL_ON=false; state.pedals=" + JSON.stringify(pedals || []) +
     "; vkbRender(); return state.pedals.length; })()");
   async function playAndDump(waitMs) {
     await ev("playNoteSequence(); 'ok'");
     await waitFor("synth.playing === true", 5000);
     await sleep(waitMs || 650);
-    // 第一窗 0.9s 已经全部排完（pump 首窗立即铺）
     const d = await ev(DUMP);
     await ev("stopAudio(); 'ok'");
     await sleep(120);
     return d;
   }
-  const isEnv = g => g.ev[0][1] === 0.0001 && g.ev[0][2] === 0;
   const byStart = (d, s) => d.gains.filter(g => Math.abs(g.ev[0][2] - s) < 0.03);
 
-  // ============ 1. 踏板踩住 3 s 的短音（合成钢琴）============
-  // bpm 120 → 1 格(unit)=0.125s。音符 48/72 在 0 s 各 2 格(0.25s)；另有 3.0–5.0 s 的长音把 endAt 撑到 5 s。踏板 [0,3.0]
+  // ============ 1. 踏板踩住 3 s 的短音（合成钢琴）：不循环 + 长衰减采样 ============
   await setScore([{ start: 0, dur: 2, midi: 48, vel: 80 }, { start: 0, dur: 2, midi: 72, vel: 80 }, { start: 24, dur: 16, midi: 60, vel: 80 }], 120, [{ s: 0, e: 3.0 }]);
   let d = await playAndDump(650);
   let g0 = byStart(d, 0);
-  const gLow = g0.find(g => g.ev.length === 5), gHigh = g0.find(g => g.ev.length === 5 && g !== gLow);
-  const gSorted = g0.filter(g => g.ev.length === 5).sort((a, b) => a.ev[4][2] - b.ev[4][2]);
-  chk('踏板短音：增益事件 5 个（起→峰→0.34×→0.13×→0）', gSorted.length >= 2 && gSorted[0].ev[2][0] === 'exp' && gSorted[0].ev[3][0] === 'exp' && gSorted[0].ev[4][0] === 'exp', g0);
-  if (gSorted.length >= 2) {
-    // 高音(72)先收完（rel 短），低音(48)后收完（rel 长）
-    const hi = gSorted[0], lo = gSorted[1];
-    const pkHi = hi.ev[1][1], pkLo = lo.ev[1][1];
-    chk('踩住期间就指数衰减：第 3 事件 = 0.34×peak @≈2.9 s', Math.abs(hi.ev[2][1] - pkHi * 0.34) < 1e-4 && Math.abs(hi.ev[2][2] - 2.9) < 0.08, hi.ev[2]);
-    chk('长段再降一档：第 4 事件 = 0.13×peak @≈3.04 s（抬脚时刻）', Math.abs(hi.ev[3][1] - pkHi * 0.13) < 1e-4 && Math.abs(hi.ev[3][2] - 3.04) < 0.08, hi.ev[3]);
-    const relHi = hi.ev[4][2] - hi.ev[3][2], relLo = lo.ev[4][2] - lo.ev[3][2];
-    chk('抬脚后阻尼收尾按音高：低音 C3(48) 0.444 s > 高音 C5(72) 0.228 s', Math.abs(relHi - 0.228) < 0.02 && Math.abs(relLo - 0.444) < 0.02 && relLo > relHi, { relHi, relLo });
-    chk('收尾终点：低音 ≈3.48 s，高音 ≈3.27 s（> 旧版 0.32 s 一刀切的表现）', Math.abs(hi.ev[4][2] - 3.268) < 0.06 && Math.abs(lo.ev[4][2] - 3.484) < 0.06, { hiEnd: hi.ev[4][2], loEnd: lo.ev[4][2] });
-  }
-  const loopSrcs = d.srcs.filter(s => Math.abs(s.start) < 0.03);
-  chk('踏板短音 → 源开循环（|L 循环变体），不会在 1.22 s 被采样末尾掐断', loopSrcs.length >= 2 && loopSrcs.every(s => s.loop) , loopSrcs);
-  chk('循环源 stop 时间 ≥ 3.3 s（旧版 hold 截到 0.98×1.25=1.22 s）', loopSrcs.some(s => s.stop >= 3.3) && loopSrcs.some(s => s.stop >= 3.45), loopSrcs.map(s => s.stop));
-  chk('合成音色按需生成 |L 变体缓存（bank 里出现 |48|L / |72|L）', await ev("Object.keys(bank).some(function(k){ return /\\|48\\|L$/.test(k) }) && Object.keys(bank).some(function(k){ return /\\|72\\|L$/.test(k) })"));
-  chk('循环段在缓冲内（ls < le < 采样秒数）', loopSrcs.every(s => s.ls >= 0 && s.le > s.ls && s.le <= s.dur + 0.01), loopSrcs);
+  const gVoices = g0.filter(g => g.ev.length === 4 && g.ev[2][0] === 'set' && g.ev[3][0] === 'exp' && g.ev[2][2] > 2.5);
+  chk('踏板短音 2 个音：4 事件包络（起→峰→保持到 3.04 s 抬脚→指数收尾），没有 0.34×/0.13× 人工台阶',
+     gVoices.length === 2 && gVoices.every(g => Math.abs(g.ev[2][2] - 3.04) < 0.03), g0);
+  const ends = gVoices.map(g => ({ end: g.ev[3][2], rel: +(g.ev[3][2] - g.ev[2][2]).toFixed(3) })).sort((a, b) => a.end - b.end);
+  chk('抬脚后阻尼收尾按音高：高音 C5(72) rel≈0.228 先收完、低音 C3(48) rel≈0.444 后收完',
+     ends.length === 2 && Math.abs(ends[0].rel - 0.228) < 0.02 && Math.abs(ends[1].rel - 0.444) < 0.02 && ends[1].end - ends[0].end > 0.15, ends);
+  const src0 = d.srcs.filter(s => Math.abs(s.start) < 0.03);
+  chk('合成钢琴踏板音不再开循环（v0.31.1 冻结循环 = 嗡嗡声来源）', src0.length >= 2 && src0.every(s => s.loop === false && s.la === 0 && s.lb === 0), src0.map(s => ({ loop: s.loop, la: s.la, lb: s.lb })));
+  chk('按需生成更长的衰减采样（≈4.0 s、32 kHz；缓存键 |48|D40 / |72|D40）', src0.some(s => s.dur >= 3.5 && s.sr === 32000) &&
+     await ev("Object.keys(bank).some(function(k){ return /\\|48\\|D40$/.test(k) }) && Object.keys(bank).some(function(k){ return /\\|72\\|D40$/.test(k) })"), src0.map(s => ({ dur: s.dur, sr: s.sr })));
+  chk('音源 stop ≥ 3.45 s（不会再在 1.25 s 采样末尾被掐断）', src0.some(s => s.stop >= 3.5), src0.map(s => s.stop));
+
+  // 波形自身是否逐级减弱：取 48 号音的长采样，量 0.05–0.15 / 1.0–1.1 / 2.5–2.6 s 的 RMS
+  const decay = await ev(`(function(){
+    var b = getSample(audioCtx, TIMBRES.piano, 48, 4.0), d = b.getChannelData(0), sr = b.sampleRate;
+    function rms(t0, t1){ var i0 = Math.floor(t0*sr), i1 = Math.min(d.length, Math.floor(t1*sr)), s = 0; for (var i = i0; i < i1; i++) s += d[i]*d[i]; return Math.sqrt(s / Math.max(1, i1 - i0)); }
+    var r0 = rms(0.05, 0.15), r1 = rms(1.0, 1.1), r2 = rms(2.5, 2.6), r3 = rms(3.5, 3.6);
+    return { r0:+r0.toFixed(4), r1:+r1.toFixed(4), r2:+r2.toFixed(5), r3:+r3.toFixed(6), q1:+(r1/r0).toFixed(3), q2:+(r2/r0).toFixed(4), q3:+(r3/r0).toFixed(5), dur:+b.duration.toFixed(2), peak:+Math.max.apply(null, Array.from(d.subarray(0, 2000)).map(Math.abs)).toFixed(3) };
+  })()`);
+  chk('长采样波形自身逐级衰减（1 s ≈ 0.15–0.3×、2.5 s < 0.05×、3.5 s < 0.01×）——音量真的在降，不是一条直线',
+     decay.q1 > 0.12 && decay.q1 < 0.32 && decay.q2 < 0.05 && decay.q3 < 0.01 && decay.r0 > decay.r1 && decay.r1 > decay.r2 && decay.r2 > decay.r3, decay);
 
   // ============ 2. 换踏板的缝（0.125 s ≤ 0.22 容错）+ 踏板外的音不延音 ============
-  // 踏板 [0,0.25] 与 [0.5,3.0]：缝 (0.25,0.5)。音符在 3 格=0.375 s 起音（缝里，离下一次踩下 0.125 s）；
-  // 另一个音在 32 格=4.0 s（踏板已抬，外）；再用 3.0–5.0 长音撑 endAt（与上同是 24 格长音，但 0.375 起音不冲突）
   await setScore([{ start: 3, dur: 2, midi: 50, vel: 80 }, { start: 24, dur: 2, midi: 52, vel: 80 }], 120, [{ s: 0, e: 0.25 }, { s: 0.5, e: 3.0 }]);
-  d = await playAndDump(2500);   // 等分窗调度推进到 3.0 s 之后（只看首窗 0.9 s 还没排到）
+  d = await playAndDump(2500);
   const gGap = byStart(d, 0.375), gOut = byStart(d, 3.0);
-  chk('缝里起音的音：仍算踩住 → 5 事件包络、衰减到 0.34×/0.13× 收尾到 ≈3.48 s', gGap.length === 1 && gGap[0].ev.length === 5 && gGap[0].ev[4][2] > 3.3, gGap);
-  chk('  且该音的源开循环、stop > 3.4 s', d.srcs.some(s => Math.abs(s.start - 0.375) < 0.05 && s.loop && s.stop > 3.4), d.srcs.filter(s => Math.abs(s.start - 0.375) < 0.05));
-  chk('踏板外的音（3.0 s，踏板刚抬）：不延音 → 4 事件包络（峰值保持到 hold 再收）', gOut.length === 1 && gOut[0].ev.length === 4 && gOut[0].ev[2][0] === 'set', gOut);
-  chk('  且很短就 stop（≈3.66 s，不拖到 5 s+）', (function(){ const s = d.srcs.find(s => Math.abs(s.start - 3.0) < 0.05); return !!s && s.stop > 3.5 && s.stop < 3.9; })(), d.srcs.filter(s => Math.abs(s.start - 3.0) < 0.05));
+  chk('缝里起音的音：仍算踩住 → 保持到 ≈3.02 s（踏板 3.0 s 抬脚时刻）再按音高收尾，不循环', gGap.length === 1 && gGap[0].ev.length === 4 &&
+     gGap[0].ev[2][0] === 'set' && Math.abs(gGap[0].ev[2][2] - 3.02) < 0.06 && gGap[0].ev[3][2] > 3.2, gGap);
+  chk('  且该音的源不循环、stop > 3.05 s', d.srcs.some(s => Math.abs(s.start - 0.375) < 0.05 && s.loop === false && s.stop > 3.05), d.srcs.filter(s => Math.abs(s.start - 0.375) < 0.05));
+  chk('踏板外的音（3.0 s，踏板刚抬）：不延音 → 4 事件（hold≈0.32 s），很短就 stop（≈3.66 s）', gOut.length === 1 && gOut[0].ev.length === 4 && gOut[0].ev[2][0] === 'set' && (gOut[0].ev[2][2] - gOut[0].ev[0][2]) < 0.4 && gOut[0].ev[2][2] > 3.3 &&
+     (function(){ const s = d.srcs.find(s => Math.abs(s.start - 3.0) < 0.05); return !!s && s.stop > 3.5 && s.stop < 3.9; })(), { g: gOut, s: d.srcs.filter(s => Math.abs(s.start - 3.0) < 0.05) });
 
-  // ============ 3. 真实样本（2.0 s，含锚点变速）踏板踩 3.6 s → 循环延音 ============
+  // ============ 3. 真实样本（2.0 s，含锚点变速）踏板踩 3.6 s → 不循环，包络淡出 ============
   await ev(`(function(){
     var sr = audioCtx.sampleRate;
     function mk(freq){ var b = audioCtx.createBuffer(1, Math.floor(sr * 2.0), sr); var d = b.getChannelData(0);
@@ -179,23 +178,35 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   await setScore([{ start: 0, dur: 2, midi: 48, vel: 80 }, { start: 0, dur: 2, midi: 50, vel: 80 }, { start: 32, dur: 16, midi: 60, vel: 80 }], 120, [{ s: 0, e: 3.6 }]);
   d = await playAndDump(700);
   const rs = d.srcs.filter(s => Math.abs(s.start) < 0.03 && Math.abs(s.dur - 2.0) < 0.05);
-  chk('真实样本（2.0 s）被踏板踩 3.6 s → 两个音都循环（rate=1 与 rate≈0.944 变速音）', rs.length === 2 && rs.every(s => s.loop), rs);
-  chk('  循环点在缓冲 45%（ls≈0.9 缓冲秒，变速音也一样——不是按播放秒算）', rs.length === 2 && rs.every(s => Math.abs(s.ls - 0.9) < 0.02), rs.map(s => s.ls));
-  chk('  循环段长 = 整数个「缓冲内基频」周期（约 0.2 s），且 le < 2.0-0.03', rs.length === 2 && rs.every(s => {
-    const dur = s.le - s.ls;
-    return dur > 0.1 && dur < 0.3 && s.le < 1.97;
-  }), rs);
-  if (rs.length === 2) {
-    const s48 = rs.find(s => Math.abs(s.ls - 0.9) < 0.02);
-    // 48: f=130.81 → 周期 0.007645，nPer=26 → 段长 0.19877
-    const seg = s48.le - s48.ls;
-    chk('  48 号音：26 个周期 ≈ 0.1988 s', Math.abs(seg - 26 / 130.8128) < 0.002, seg);
-  }
-  chk('  真实样本循环延音：stop ≥ 3.9 s（旧版在 1.96 s 就被截断）', rs.length === 2 && rs.every(s => s.stop >= 3.9), rs.map(s => s.stop));
-  const rg = d.gains.filter(g => g.ev.length === 5 && g.ev[0][2] === 0);
-  chk('  真实样本踏板音也是 5 事件指数衰减包络（0.34× → 0.13× → 0）', rg.length === 2, rg.length);
-  // 清理注入
+  chk('真实样本（2.0 s）被踏板踩 3.6 s → 两个音都不循环（rate=1 与 rate≈0.944）', rs.length === 2 && rs.every(s => s.loop === false && s.la === 0 && s.lb === 0), rs);
+  const rg = d.gains.filter(g => g.ev.length === 4 && g.ev[0][2] === 0 && g.ev[2][0] === 'set' && g.ev[3][0] === 'exp' && g.ev[3][2] > 1.8);
+  const d50 = 2.0 / Math.pow(2, -1/12), z50 = 0.97 * d50, h50 = z50 - 0.426;
+  chk('  真实样本踏板音：4 事件（峰值保持 → 末尾指数收尾），48 号 1.496→1.94 s / 50 号≈1.629→2.055 s',
+     rg.length === 2 && rg.every(g => {
+       const h = g.ev[2][2], z = g.ev[3][2];
+       return (Math.abs(h - 1.496) < 0.02 && Math.abs(z - 1.94) < 0.02) || (Math.abs(h - h50) < 0.02 && Math.abs(z - z50) < 0.02);
+     }), rg.map(g => [g.ev[2][2], g.ev[3][2]]));
+  chk('  收尾在采样放完前结束（≤ 0.97×durPlay），指数啪一下收到 0.0001 —— 不硬切、不循环、不拖过采样末尾',
+     rg.length === 2 && rg.every(g => g.ev[3][1] === 0.0001 && g.ev[3][2] <= 0.97 * 2.1189 + 0.02 && g.ev[3][2] > g.ev[2][2]), rg.map(g => g.ev[3]));
+  chk('  收尾段按音高给时长：48 号 0.444 s、50 号 0.426 s', rg.length === 2 && rg.every(g => {
+    const r = g.ev[3][2] - g.ev[2][2];
+    return Math.abs(r - 0.444) < 0.02 || Math.abs(r - 0.426) < 0.02;
+  }), rg.map(g => +(g.ev[3][2] - g.ev[2][2]).toFixed(3)));
   await ev("delete realBank['piano|48']; delete realBank['piano|51']; 'ok'");
+
+  // ============ 4. 弦乐（长音合成音色）：内置整周期循环，首尾逐样本对齐 ============
+  await ev("(function(){ Object.keys(realBank).forEach(function(k){ if (k.indexOf('strings|') === 0) delete realBank[k] }); return 1 })()");
+  const strLoop = await ev(`(function(){
+    var b = getSample(audioCtx, TIMBRES.strings, 60, 1.25), d = b.getChannelData(0), sr = b.sampleRate;
+    var a = b._loopA, e = b._loopB, N = e - a, mx = 0;
+    for (var i = 0; i < d.length; i++) if (Math.abs(d[i]) > mx) mx = Math.abs(d[i]);
+    var seam = Math.abs(d[e] - d[a]) / mx;              // 循环缝：d[flatB] 与回到的 d[flatA] 的差
+    var step = 0; for (var i = a; i < e - 1; i++){ var dd = Math.abs(d[i+1] - d[i]); if (dd > step) step = dd; }
+    var cyc = 0; for (var i = a; i < a + 400; i++) cyc += d[i] * d[i + N] || 0;   // 段内周期性（d[i] vs d[i+N] 不可比，改比同周期后半）
+    return { a:a, e:e, N:N, sr:sr, seam:+seam.toFixed(4), step:+(step/mx).toFixed(4), ok:e > a + 1000 && e < d.length };
+  })()`);
+  chk('弦乐采样有循环点且在缓冲内（N > 1000）', strLoop.ok && strLoop.N > 1000, strLoop);
+  chk('弦乐循环缝无跳变（|d[le]−d[ls]| < 0.01×峰值，远小于正常相邻样本步进）', strLoop.seam < 0.01 && strLoop.seam < strLoop.step, strLoop);
 
   chk('全程无页面异常', exceptions.length === 0, exceptions.slice(0, 3));
 
