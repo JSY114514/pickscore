@@ -19,6 +19,7 @@ v0.16 的主线是**拍号**：上一版 15 首压测里拍号只对 6/15，是�
 
 ## 版本记录
 
+- **v0.34.1**：排谱手型收紧为一个八度。`hands.py` `HAND_SPAN_MAX = 12`、`HAND_SPAN_LIMIT = 12`、`HAND_MAX_KEYS = 3`；`_score` 同刻 / 按住音跨度 >12 每半音 1,000,000、键数 >3 每键 100,000。前端 `state.handSpan` 默认 12、`normHandSpan` 夹 8..12、下拉 8 / 10 / 12；旧库 `handSpan > 12` 打开自动重排。曲谱库同刻超限 280→3。
 - **v0.34.0**：曲谱库改名。后端 `PATCH /api/scores/{sid}`（别名 `POST /api/scores/{sid}/rename`）`_score_rename`：标题压空白截 60 字、空名 400、404、不动 updatedAt；同步 `result.title` / `result.abc` 的 `T:` 行 / 重出 `jianpuSvg` 与 `musicxml`（失败不阻断）。前端每行「改名」按钮 + 行内 `.hr-rename` 输入框（Enter/失焦保存、Esc 取消、空名不保存），当前打开的谱改名后 `state.title` 与 `#resTitle` 同步。`_v34_rename_test.js` 12/12。
 - **v0.33.3**：跟播自动翻页滚动不再和用户抢滚动条。`follow` 加 `auto / progUntil`；`wheel / touchmove / 翻页键` 无条件置 `auto=false`，`scroll` 仅在程序滚动窗口（0.95 s）外才置 false；`followPaint` 在跟播页页顶回到窗口上半部自动恢复；`proHighlight` 高亮滚屏同样加闸门。`_v33_scroll_test.js` 7/7。
 - **v0.33.2**：瀑布流白键点亮垫到黑键层下面。抽出 `wfPaintBlacks`，新增透明离屏 `wf.blacks`（整排静态黑键）；`wfDraw` 点亮段改为「白键点亮+闪光 → 贴黑键层盖回 → 黑键点亮+闪光」（对齐试听键盘 `.wk z-index:1 / .bk z-index:2`），白键亮整块白键、相邻黑键完好压在上面不再像黑键亮了；下落音符在 `hitY` 被琴条吃掉。`_test_wf.js` 28/28、`_v31_wf_test.js` 29/29、`_v32_wf2_test.js` 20/20。
