@@ -91,14 +91,14 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     if (ok) break; await sleep(250);
   }
   chk('页面加载完成 + #wfWrap / #wfCv / #wfChk 存在', await ev("!!(document.getElementById('wfWrap') && document.getElementById('wfCv') && document.getElementById('wfChk'))"));
-  await waitFor("wf.G && wf.geom && wf.idleShot === true", 5000);
+  await waitFor("wf.geom && wf.idleShot === true", 5000);
   await sleep(150);
 
   // ============ 1. 并存与画布尺寸 ============
   let s = await ev("(function(){ var cv=document.getElementById('wfCv'); return { w:cv.clientWidth, h:cv.clientHeight, bw:cv.width, bh:cv.height, scale:cv.width/cv.clientWidth, keyH:wf.keyH, look:wf.look, wfOn:wf.on, vkbOn:vkb.on, vkbKeys:document.querySelectorAll('#vkb .pk').length, wfHidden:document.getElementById('wfWrap').classList.contains('off') }; })()");
   chk('瀑布流与试听键盘并存（两个块都在，各自开关都为开，88 键键盘还在）', s.wfOn === true && s.vkbOn === true && s.vkbKeys === 88 && s.wfHidden === false, s);
-  chk('画布有布局尺寸（≈ 容器宽 × 300，高 DPR 后备缓冲）', s.w >= 700 && s.h === 300 && s.bw === Math.round(s.w * s.scale) && s.bh === Math.round(s.h * s.scale), s);
-  chk('几何：52 白 + 36 黑、keyH=44、look = (H−keyH)/speed', await ev("(function(){ var ks=Object.keys(wf.geom.keys); var w=0,b=0; ks.forEach(function(m){ if(wf.geom.keys[m].white) w++; else b++; }); return ks.length===88 && w===52 && b===36 && wf.keyH===44 && Math.abs(wf.look-(wf.H-wf.keyH)/wf.speed)<1e-9; })()"));
+  chk('画布有布局尺寸（≈ 容器宽 × 380，高 DPR 后备缓冲）', s.w >= 700 && s.h === 380 && s.bw === Math.round(s.w * s.scale) && s.bh === Math.round(s.h * s.scale), s);
+  chk('几何：52 白 + 36 黑、keyH=64、look = (H−keyH)/speed', await ev("(function(){ var ks=Object.keys(wf.geom.keys); var w=0,b=0; ks.forEach(function(m){ if(wf.geom.keys[m].white) w++; else b++; }); return ks.length===88 && w===52 && b===36 && wf.keyH===64 && Math.abs(wf.look-(wf.H-wf.keyH)/wf.speed)<1e-9; })()"));
 
   // ============ 2. 空闲：示例谱有一帧静态预览 ============
   s = await ev("(function(){ var cv=document.getElementById('wfCv'), c=cv.getContext('2d'); var sx=cv.width/cv.clientWidth, sy=cv.height/cv.clientHeight; var hitY=cv.clientHeight-wf.keyH; var up=c.getImageData(0,0,cv.width,Math.round(hitY*sy)).data; var nonbg=0; for(var i=0;i<up.length;i+=4){ if (Math.abs(up[i]-12)>12 || Math.abs(up[i+2]-32)>12) nonbg++; } function r(m,fy){ var k=wf.geom.keys[m]; var d=c.getImageData(Math.round((k.x+k.w/2)*sx), Math.round((hitY+wf.keyH*fy)*sy),1,1).data; return [d[0],d[1],d[2]]; } return { prev:wf.previewEvs.length, nonbg:nonbg, whitePx:r(60,0.85), blank: document.getElementById('wfCv').width }; })()");
@@ -122,9 +122,10 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   const allAct = Array.from(new Set([].concat.apply([], snaps.map(x => x.actWf)))).sort((a, b) => a - b);
   chk('wf.act 与理论发声集合一致：覆盖 48/55/67/72', JSON.stringify(allAct) === JSON.stringify([48, 55, 67, 72]), allAct);
   chk('每帧的 actWf 都在理论应唱集合里（同一份 keyEvs）', snaps.every(x => x.actWf.every(m => x.actNow.indexOf(m) >= 0)), snaps.filter(x => !x.actWf.every(m => x.actNow.indexOf(m) >= 0)).slice(0, 2));
-  const fR = snaps.find(x => x.lastRel >= 0.06 && x.lastRel <= 0.9 && x.actWf.indexOf(72) >= 0 && x.actWf.indexOf(48) >= 0);
+  const steady = (m1, m2, lo, hi) => { for (let i = 1; i < snaps.length; i++){ const x = snaps[i], y = snaps[i-1]; if (x.lastRel == null || x.lastRel < lo || (hi && x.lastRel > hi)) continue; if (x.actWf.indexOf(m1) >= 0 && x.actWf.indexOf(m2) >= 0 && y.actWf && y.actWf.indexOf(m1) >= 0 && y.actWf.indexOf(m2) >= 0) return x; } return undefined; };
+  const fR = steady(48, 72, 0.06, 0.9);
   chk('同刻双音：左手 48 键位像素变蓝、右手 72 键位像素变绿（琴键条点亮）', fR && isBlue(fR.k48) && isGreen(fR.k72), fR && { k48: fR.k48, k72: fR.k72, lastRel: fR.lastRel });
-  const fR2 = snaps.find(x => x.actWf.indexOf(55) >= 0 && x.actWf.indexOf(67) >= 0 && x.rel > 1.05);
+  const fR2 = steady(55, 67, 1.05, 0);
   chk('后半段：55 变蓝、67 变绿', fR2 && isBlue(fR2.k55) && isGreen(fR2.k67), fR2 && { k55: fR2.k55, k67: fR2.k67 });
   chk('瀑布流与键盘同时在跑（同一帧 wf.act 有音 + #vkb 有亮键）', snaps.some(x => x.actWf.length > 0 && x.vkbOn > 0), snaps.filter(x => x.actWf.length > 0).map(x => x.vkbOn).slice(0, 5));
   chk('自然播完后停止', await waitFor("!synth.playing && !synth.pending", 6000));
