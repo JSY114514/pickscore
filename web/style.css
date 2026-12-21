@@ -967,3 +967,34 @@ input[type=text]::placeholder{color:var(--faint)}
   /* 手机工具栏第 2 组是两列网格：歌词·反复按钮横跨两列 */
   .tools .tgroup:nth-child(2)>#btnJpPub{grid-column:1/-1;justify-content:center}
 }
+
+/* v0.41.0：转谱任务队列 */
+.jobqueue{display:none;margin:14px 24px 0;padding:10px 12px;border-radius:14px;
+  background:rgba(255,255,255,.025);border:1px solid rgba(255,255,255,.08)}
+.jobqueue.on{display:block}
+.qrow{display:flex;align-items:center;gap:9px;padding:8px 6px;border-radius:10px;font-size:12.5px}
+.qrow + .qrow{margin-top:4px}
+.qrow.queued{background:rgba(255,255,255,.03);border:1px solid rgba(255,255,255,.07)}
+.qrow.running{background:rgba(111,227,196,.06);border:1px solid rgba(111,227,196,.22)}
+.qrow.dragging{opacity:.72;box-shadow:0 6px 18px rgba(0,0,0,.35);border-color:rgba(111,227,196,.5);
+  background:rgba(111,227,196,.09)}
+.qdot{width:8px;height:8px;border-radius:50%;background:var(--mint);flex:none;
+  box-shadow:0 0 0 3px rgba(111,227,196,.16);animation:pipePulse 1.4s ease-in-out infinite}
+.qhandle{flex:none;cursor:grab;touch-action:none;user-select:none;-webkit-user-select:none;
+  color:var(--muted);font-size:15px;line-height:1;letter-spacing:-2px;padding:2px 3px}
+.qhandle:active{cursor:grabbing;color:var(--mint)}
+.qidx{flex:none;width:16px;text-align:center;color:var(--faint);font-size:11px;font-variant-numeric:tabular-nums}
+.qname{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#DCE6F5}
+.qtag{flex:none;font-size:11px;color:var(--muted);white-space:nowrap}
+.qrow.running .qtag{color:var(--mint)}
+.qcbtn{flex:none;font-family:inherit;font-size:11.5px;line-height:1;padding:6px 11px;border-radius:999px;
+  cursor:pointer;color:#FFB4BE;background:rgba(255,154,168,.08);border:1px solid rgba(255,154,168,.36);
+  transition:background .15s,border-color .15s}
+.qcbtn:hover{background:rgba(255,154,168,.16);border-color:rgba(255,154,168,.65)}
+.qtip{margin-top:7px;font-size:11px;color:var(--faint);line-height:1.5;padding:0 4px}
+@media(max-width:640px){
+  .jobqueue{margin:10px 14px 0;padding:8px 9px}
+  .qrow{gap:6px;font-size:12px;padding:8px 5px}
+  .qtag{display:none}
+  .qcbtn{padding:7px 10px}
+}
