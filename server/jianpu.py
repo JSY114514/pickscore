@@ -109,9 +109,11 @@ def _dur_symbol(beats: float):
 class _Item:
     __slots__ = ("digits", "accs", "octs", "midi", "fings", "nids", "under", "dot", "dashes",
                  "x", "w", "start", "end", "beat", "rest", "tie_from", "tie_to",
-                 "vel", "trip", "tupl", "tb", "orn", "gr", "gr_step")
+                 "vel", "trip", "tupl", "tb", "orn", "gr", "gr_step", "voice", "lyric")
 
     def __init__(self):
+        self.voice = 0                 # v0.39.0：同一只手一行内的声部号（0 = 旋律 / 主声部）
+        self.lyric = None              # v0.39.0：对齐到这一列音的歌词（None = 无）
         self.digits = []
         self.accs = []
         self.octs = []
@@ -268,100 +270,194 @@ def _rest_item(start, end, sub=4):
     return it
 
 
+VOICE_MAX = 3       # v0.39.0：同一只手一小节内最多拆几个声部（超过的并进最后一个声部）
+VOICE_GAP = 12.0    # 声部之间的垂直间距（上一个声部的下伸 → 下一个声部的上伸）
+
+
 def _layout(notes, units_per_bar, tonic, rest=True, sub=4):
     """一只手 → 每小节一个 item 列表。同时按下的音合成一个和弦。
 
     跨小节的延音按简谱规矩拆开（两段之间画延音弧），空出来的时间补 0（休止）。
+
+    v0.39.0 多声部：同一只手一小节里如果出现「按住不放的长音」和「后起的音」时间重叠，
+    以前会把它们首尾顺排 —— 长音占完宽度，后起的音被挤到后面，看着像下一拍才弹，
+    节奏全错。现在按起止时间把重叠的起音列贪心分进不同声部（最多 VOICE_MAX 个），
+    每个声部有自己的完整时间线 + 各自的 0 休止，列对齐由 _place_bar 统一按时间算。
     """
     if not notes:
         return []
     total = max(n["start"] + n["dur"] for n in notes)
     bars = max(1, int(math.ceil(total / units_per_bar)))
 
-    slots = {}
-    head = {}
-    tail = {}
+# ---- v0.39.0：按「音符段」分声部 ----
+    # 先把每个音按小节线切成段，记下它是不是延音的续段（head）/ 要不要延续（tail）。
+    # 注意 head / tail 按 (小节, 起音, 音高) 记：同一刻可能有多个音，其中一个在延续。
+    segs = [[] for _ in range(bars)]     # 每小节: [st, en, midi, vel, trip, orn, finger, nid]
+    head, tail = set(), set()
     gr_map = {}
     tupl_map = {}
     for n in notes:
-        st, en = n["start"], min(n["start"] + n["dur"], bars * units_per_bar)
+        st0, en0 = n["start"], min(n["start"] + n["dur"], bars * units_per_bar)
         if n.get("gr") and n["start"] not in gr_map:
             gr_map[n["start"]] = n["gr"][:3]
         if n.get("tupl") and n["start"] not in tupl_map:
             tupl_map[n["start"]] = (int(n["tupl"]), int(n.get("tb") or 0))
         first = True
-        while st < en:
+        st = st0
+        while st < en0:
             bar = int(st // units_per_bar)
-            seg_end = min(en, (bar + 1) * units_per_bar)
-            key = (bar, st)
+            seg_end = min(en0, (bar + 1) * units_per_bar)
             # v0.35.0：指法只标在起音那一段，跨小节延音的后半段不重复标（0 = 不标）
             fng = int(n.get("_finger") or 0) if first else 0
             # v0.36.0：带上这个音在 notes 里的下标；跨小节延音的续段不重复标（first 之后 -1）
-            slots.setdefault(key, []).append((n["midi"], seg_end, n.get("vel", 80),
-                                              n.get("trip", 0), n.get("orn"), fng,
-                                              int(n.get("_nid", -1)) if first else -1))
+            nid = int(n.get("_nid", -1)) if first else -1
             if not first:
-                head.setdefault(key, set()).add(n["midi"])
+                head.add((bar, st, n["midi"]))
             if seg_end < n["start"] + n["dur"]:
-                tail.setdefault(key, set()).add(n["midi"])
+                tail.add((bar, st, n["midi"]))
+            segs[bar].append([st, seg_end, n["midi"], n.get("vel", 80),
+                              n.get("trip", 0), n.get("orn"), fng, nid])
             first = False
             st = seg_end
 
+    def _mk_item(st, en, vi, segs_, bar):
+        """一个起音列（同刻的一个和弦 / 单音）→ _Item。"""
+        it = _Item()
+        it.start = st
+        it.beat = int(st // sub)
+        it.end = en
+        it.voice = vi
+        it.orn = next((g[5] for g in segs_ if g[5]), None)
+        _g = gr_map.get(st)
+        if _g:
+            # 倚音在主音左上角，画成小号数字 + 一条小斜线（简谱惯例）
+            it.gr = []
+            for gm in _g:
+                gd, _gacc, goct = _deg(int(gm), tonic)
+                it.gr.append((gd + (_gacc or ""), goct))
+        # 和弦音从低到高排：digits[0] 是最低音，画在 y（最下），
+        # 往后每个音往上抬 CHORD_GAP。（旧的 -z[0] 降序会把和弦画反）
+        for g in sorted(segs_, key=lambda z: z[2]):
+            m = g[2]
+            d, acc, octv = _deg(m, tonic)
+            it.digits.append(d)
+            it.accs.append(acc)
+            it.octs.append(octv)
+            it.midi.append(m)
+            it.fings.append(g[6])
+            it.nids.append(g[7])
+        it.trip = next((g[4] for g in segs_ if g[4]), 0)
+        _tp = tupl_map.get(st, 0)
+        it.tb = _tp[1] if _tp else 0
+        it.tupl = _tp[0] if _tp else 0
+        it.under, it.dot, it.dashes = _dur_symbol((it.end - it.start) / float(sub))
+        if it.trip:
+            # 三连音按八分写一条减时线：三个音各占 1/3 拍，画两条会显得像十六分。
+            # 附点也必须清掉 —— 1/3 拍落进 _dur_symbol 的兜底分支会返回「双线 + 附点」。
+            it.under = 1
+            it.dot = 0
+            it.dashes = 0
+        it.w = _item_w(it)
+        it.tie_from = {m for m in it.midi if (bar, st, m) in head}
+        it.tie_to = {m for m in it.midi if (bar, st, m) in tail}
+        it.vel = int(sum(g[3] for g in segs_) / max(1, len(segs_)))
+        return it
+
     out = []
+    prev_voice = {}          # 上一小节末尾 tie_to 的音 → 它所在的声部（延音跨小节保持同一行声部）
     for bar in range(bars):
-        keys = sorted(k[1] for k in slots if k[0] == bar)
         bar_start = bar * units_per_bar
-        cursor = bar_start
+        bar_end = bar_start + units_per_bar
+
+        # 同音同起音的重复段先并成一段（取最长），否则会被劈成两个声部
+        dedup = {}
+        for sg in segs[bar]:
+            key = (sg[0], sg[2])
+            if key in dedup:
+                if sg[1] > dedup[key][1]:
+                    dedup[key][1] = sg[1]
+            else:
+                dedup[key] = list(sg)
+
+        # 按「同起同止」聚成和弦簇 —— 和弦必须整体进同一个声部，
+        # 不然 C-E-G 三个音会被拆到三行去。
+        clusters = {}
+        for sg in sorted(dedup.values(), key=lambda z: (z[0], -z[2], -z[1])):
+            clusters.setdefault((sg[0], sg[1]), []).append(sg)
+        clist = []
+        for (st, en), grp in clusters.items():
+            clist.append({"st": st, "en": en, "segs": grp, "hi": max(g[2] for g in grp)})
+        # 延续音（tie_from）优先留在上一小节它所在的声部：先把延续簇定好声部，
+        # 同一起音的新音（哪怕音更高）不许抢它的声部，否则延音弧两端基线不一致会成折线。
+        for c in clist:
+            c["hint"] = None
+            for g in c["segs"]:
+                m = g[2]
+                if (bar, c["st"], m) in head and prev_voice.get(m) is not None:
+                    c["hint"] = prev_voice[m]
+                    break
+        # 同一起音：延续簇先行；其余高音（旋律）先占声部 0；同一簇内按时值长的先排
+        clist.sort(key=lambda c: (c["st"], 0 if c["hint"] is not None else 1, -c["hi"], -c["en"]))
+
+        neg = -1e9
+        v_ends = []
+        voices = {}
+        for c in clist:
+            st, en = c["st"], c["en"]
+            hint = c["hint"]
+            vi = None
+            if hint is not None and hint < VOICE_MAX:
+                he = v_ends[hint] if hint < len(v_ends) else neg
+                if he <= st + 1e-6:
+                    vi = hint
+            if vi is None:
+                for k, e in enumerate(v_ends):
+                    if e <= st + 1e-6:
+                        vi = k
+                        break
+            if vi is None:
+                if len(v_ends) < VOICE_MAX:
+                    vi = len(v_ends)
+                    v_ends.append(en)
+                else:
+                    vi = len(v_ends) - 1      # 超过 VOICE_MAX：并进最后一个声部（并成和弦列）
+            while len(v_ends) <= vi:
+                v_ends.append(neg)
+            v_ends[vi] = max(v_ends[vi], en)
+            voices.setdefault(vi, []).append(c)
+
         items = []
-        for st in keys:
-            grp = slots[(bar, st)]
-            if rest and st - cursor >= 1:
-                items.append(_rest_item(cursor, st, sub))
-            it = _Item()
-            it.start = st
-            it.beat = int(st // sub)
-            it.end = max(e for _m, e, _v, _t, _o, _f, _n in grp)
-            it.orn = next((o for _m, _e, _v, _t, o, _f, _n in grp if o), None)
-            _g = gr_map.get(st)
-            if _g:
-                # 倚音在主音左上角，画成小号数字 + 一条小斜线（简谱惯例）
-                it.gr = []
-                for gm in _g:
-                    gd, _gacc, goct = _deg(int(gm), tonic)
-                    it.gr.append((gd + (_gacc or ""), goct))
-            # 和弦音从低到高排：digits[0] 是最低音，画在 y（最下），
-            # 往后每个音往上抬 CHORD_GAP。以前这里用 -z[0] 降序，
-            # digits[0] 落在最高音上，于是整个和弦竖着画反了 ——
-            # 实测 C4 E4 G4 渲染成 1 在上、5 在下（低音跑到高音头顶），
-            # 和弦一多就看着一团乱，八度点也跟着错位。
-            for m, _e, _v, _t, _o, _f, _n in sorted(grp, key=lambda z: z[0]):
-                d, acc, octv = _deg(m, tonic)
-                it.digits.append(d)
-                it.accs.append(acc)
-                it.octs.append(octv)
-                it.midi.append(m)
-                it.fings.append(_f)
-                it.nids.append(_n)
-            it.trip = next((t for _m, _e, _v, t, _o, _f, _n in grp if t), 0)
-            it.tupl = tupl_map.get(st, 0)
-            it.tb = it.tupl[1] if it.tupl else 0
-            it.tupl = it.tupl[0] if it.tupl else 0
-            it.under, it.dot, it.dashes = _dur_symbol((it.end - it.start) / float(sub))
-            if it.trip:
-                # 三连音按八分写一条减时线：三个音各占 1/3 拍，画两条会显得像十六分。
-                # 附点也必须清掉 —— 1/3 拍落进 _dur_symbol 的兜底分支会返回「双线 + 附点」，
-                # 不清的话每个三连音数字后面都挂一个点，看着像附点八分。
-                it.under = 1
-                it.dot = 0
-                it.dashes = 0
-            it.w = _item_w(it)
-            it.tie_from = head.get((bar, st), set())
-            it.tie_to = tail.get((bar, st), set())
-            it.vel = int(sum(v for _m, _e, v, _t, _o, _f, _n in grp) / max(1, len(grp)))
-            items.append(it)
-            cursor = max(cursor, it.end)
-        if rest and bar_start + units_per_bar - cursor >= 1:
-            items.append(_rest_item(cursor, bar_start + units_per_bar))
+        nxt_prev = {}
+        for vi in sorted(voices.keys()):
+            cols = []
+            for c in sorted(voices[vi], key=lambda z: (z["st"], -z["hi"])):
+                if cols and cols[-1]["st"] == c["st"]:
+                    cols[-1]["segs"].extend(c["segs"])
+                    cols[-1]["en"] = max(cols[-1]["en"], c["en"])
+                else:
+                    cols.append({"st": c["st"], "en": c["en"], "segs": list(c["segs"])})
+            cursor = bar_start
+            vitems = []
+            for c in cols:
+                if rest and c["st"] - cursor >= 1:
+                    r = _rest_item(cursor, c["st"], sub)
+                    r.voice = vi
+                    vitems.append(r)
+                vitems.append(_mk_item(c["st"], c["en"], vi, c["segs"], bar))
+                cursor = max(cursor, c["en"])
+            if rest and bar_end - cursor >= 1:
+                r = _rest_item(cursor, bar_end, sub)
+                r.voice = vi
+                vitems.append(r)
+            items.extend(vitems)
+            last = next((x for x in reversed(vitems) if not x.rest), None)   # 末尾的 0 休止不算
+            if last is not None and len(last.digits) == 1:
+                for m in (last.tie_to or ()):
+                    if m in last.midi:
+                        nxt_prev[m] = vi
+        prev_voice = nxt_prev
+        # 平铺顺序：同一起音时刻声部号小的在前；否则按时间
+        items.sort(key=lambda z: (z.start, z.voice))
         out.append(items)
     return out
 
@@ -421,41 +517,60 @@ def _place_bar(items, bar_x, bar_w, bar_start, upb, beat=4, beat_gap=0.62):
     """小节内落字：按时间比例排，跨拍时多给一点空隙。
 
     简谱讲究"按拍分组"，一拍四个十六分如果不分组，整小节就是一串等距的点，
-    眼睛没法分拍。这里把每跨一拍当作多算 beat_gap 格宽度，拍内自然收紧、拍间自然分开。"""
+    眼睛没法分拍。这里把每跨一拍当作多算 beat_gap 格宽度，拍内自然收紧、拍间自然分开。
+
+    v0.39.0 多声部：先按「起音时刻」归成列（同刻各声部共用同一个 x，竖向严格对齐），
+    再按列宽从左往右推，最后统一回压 / 平移。单声部时与旧版逐像素一致。"""
     inner = max(1.0, bar_w - 2 * PAD - BAR_GAP)
     beats = max(1, int(round(upb / float(beat))))
     extra = beat_gap * (beats - 1)
+
+    by_t = {}
     for it in items:
-        off = max(0.0, min(upb, it.start - bar_start))
+        by_t.setdefault(it.start, []).append(it)
+    cols = [by_t[t] for t in sorted(by_t)]
+    if not cols:
+        return items
+
+    for col in cols:
+        off = max(0.0, min(upb, col[0].start - bar_start))
         b = int(off // beat)
-        it.x = bar_x + PAD + inner * (off + beat_gap * b) / (upb + extra)
-    prev = None
-    for it in items:
-        if prev is not None:
-            need = prev.x + prev.w + GAP * 0.75
-            if it.x < need:
-                it.x = need
-        prev = it
+        x = bar_x + PAD + inner * (off + beat_gap * b) / (upb + extra)
+        for it in col:
+            it.x = x
+
+    def _cw(col):
+        return max(it.w for it in col)
+
+    for i in range(1, len(cols)):
+        need = cols[i - 1][0].x + _cw(cols[i - 1]) + GAP * 0.75
+        if cols[i][0].x < need:
+            dx = need - cols[i][0].x
+            for it in cols[i]:
+                it.x += dx
+
     # 万一压到了右边的小节线：先按比例回压，再不行才整块左移，
     # 左移不许越过本小节左边界，否则会压到上一小节的数字上。
-    last = items[-1]
-    over = (last.x + last.w) - (bar_x + bar_w - PAD - BAR_GAP)
+    last = cols[-1]
+    over = max(it.x + it.w for it in last) - (bar_x + bar_w - PAD - BAR_GAP)
     if over > 0:
-        span = (items[-1].x - items[0].x) or 1.0
+        span = (last[0].x - cols[0][0].x) or 1.0
         squeeze = min(0.22, over / span)
-        for it in items:
-            it.x -= (it.x - items[0].x) * squeeze
-        last = items[-1]
-        over = (last.x + last.w) - (bar_x + bar_w - PAD - BAR_GAP)
+        base_x = cols[0][0].x
+        for col in cols:
+            dx = (col[0].x - base_x) * squeeze
+            for it in col:
+                it.x -= dx
+        over = max(it.x + it.w for it in cols[-1]) - (bar_x + bar_w - PAD - BAR_GAP)
         if over > 0:
             for it in items:
                 it.x -= over
-            if items[0].x < bar_x + 2:
+            if cols[0][0].x < bar_x + 2:
                 # 整体平移到左边界，保持相对间距。
                 # 以前这里写 it.x = max(bar_x + 2, it.x) —— 越界的项全被压到
                 # 同一个 x，整小节叠成一坨（实测用户那份有 3 处 3 和 0 完全重合）。
                 # 宁可右边轻微越过小节线，也不能让字叠在一起。
-                shift = bar_x + 2 - items[0].x
+                shift = bar_x + 2 - cols[0][0].x
                 for it in items:
                     it.x += shift
     return items
@@ -724,10 +839,256 @@ def _draw_item(it, y, ink, draw_under=True, accent=None):
     return p
 
 
+def _voice_offsets(items):
+    """v0.39.0：一行里各声部（voice 0..V-1）基线的下移量，以及整行（含所有声部）的
+    (顶高, 总深)。每个声部自己的上下伸照旧由 _up_extent / _dn_extent 算，
+    声部之间按「上一个有声部的最大深度 + 下一个有声部的最高点 + VOICE_GAP」排开；
+    该行里完全没出现的声部号（比如只挂着一个延续音的声部 1 单独出现）不占高度。"""
+    if not items:
+        return [0.0], DIGIT_UP, 5.0
+    vc = max(int(getattr(it, "voice", 0) or 0) for it in items) + 1
+    ups = [None] * vc
+    dns = [None] * vc
+    for it in items:
+        vi = int(getattr(it, "voice", 0) or 0)
+        u, d = _up_extent(it), _dn_extent(it)
+        ups[vi] = u if ups[vi] is None else max(ups[vi], u)
+        dns[vi] = d if dns[vi] is None else max(dns[vi], d)
+    offs = [0.0] * vc
+    cur = 0.0
+    prev_dn = None
+    top_up = 0.0
+    total_dn = 5.0
+    for i in range(vc):
+        if ups[i] is None:
+            offs[i] = cur
+            continue
+        if prev_dn is not None:
+            cur += prev_dn + ups[i] + VOICE_GAP
+        offs[i] = cur
+        top_up = max(top_up, ups[i] - cur)
+        total_dn = max(total_dn, cur + dns[i])
+        prev_dn = dns[i]
+    return offs, top_up, total_dn
+
+
+# ---------- v0.39.0 歌词 ----------
+_CJK_RE = None
+
+
+def _parse_lyrics(s):
+    """歌词字符串 → token 列表（一个 token 对一个音 / 一列音）。
+
+    规则（和出版简谱的写法一致）：
+      · 空白分词；中文（含日文假名 / 韩文）连写时按「一个字一个 token」自动拆开
+      · 拉丁词里的 `-` 当音节分隔（Hel-lo → Hel / lo），单独一个 `-` / `—` / `–` = 延音线
+        （这个音不换字，下面画一条「—」）
+      · `_` = 这个音不唱（跳过，不占字）
+    """
+    import re
+    cjk = r"\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af"
+    toks = []
+    for raw in str(s or "").replace("\u3000", " ").split():
+        if raw in ("_", "-", "—", "–", "－"):
+            toks.append("_" if raw == "_" else "-")
+            continue
+        if raw in ("|", "/"):
+            toks.append("|")            # 小节线：重新对齐到下一小节的第一个音
+            continue
+        for part in re.findall(r"[%s]|[^\s%s]+" % (cjk, cjk), raw):
+            if len(part) == 1 or any(ord(c) >= 0x2E80 for c in part):
+                toks.append(part)       # 中文/假名/韩文已按单字切好，直通
+            elif "-" in part and not part.startswith("-") and not part.endswith("-"):
+                toks.extend([x for x in part.split("-") if x])   # Hel-lo → Hel / lo
+            else:
+                toks.append(part)
+    return toks
+
+
+def _assign_lyrics(bars, tokens):
+    """把歌词 token 按顺序对齐到旋律声部（每条谱表 voice 0 的非休止列，含和弦列顶音）。
+
+    `|` 作为小节线：遇到后把游标直接推进到下一小节的第一个音，方便一段歌词对不齐时手动纠偏。
+    返回实际对上的 token 数。"""
+    if not tokens:
+        return 0
+    ti = 0
+    n_tok = len(tokens)
+    for items in bars:
+        # 本小节 voice 0 的起音列（和弦列算一个）
+        cols = [it for it in items if not it.rest and int(getattr(it, "voice", 0) or 0) == 0]
+        j = 0
+        while j < len(cols):
+            # 游标停在 `|`：小节线之前如果本小节已经对了字（j>0），说明后面的字要从
+            # 下一小节第一个音重新对齐 → 结束本小节；若本小节还没开始（j==0）就吃掉它继续。
+            if ti < n_tok and tokens[ti] == "|":
+                ti += 1
+                if j > 0:
+                    break
+                continue
+            if ti >= n_tok:
+                return ti
+            t = tokens[ti]
+            ti += 1
+            if t != "_":
+                cols[j].lyric = "—" if t == "-" else t      # 「-」= 不换字，画延音线
+            j += 1
+    return ti
+
+
+def _lyric_w(s, fs=13.5):
+    """歌词字宽估算（用于相邻字不重叠）。"""
+    if not s:
+        return 0.0
+    w = 0.0
+    for ch in str(s):
+        if ord(ch) >= 0x2E80:
+            w += 1.0
+        elif ch in "ilI.,:;'!| ":
+            w += 0.3
+        elif ch in "mwMW":
+            w += 0.85
+        else:
+            w += 0.56
+    return w * fs
+
+
+# ---------- v0.39.0 反复 / 跳房子 / D.S. / Coda 记号 ----------
+JUMP_TEXT = {
+    "segno": "", "coda": "", "toCoda": "To Coda",
+    "ds": "D.S.", "dsCoda": "D.S. al Coda", "dc": "D.C.", "dcFine": "D.C. al Fine",
+    "fine": "Fine", "text": "",
+}
+
+
+def _norm_marks(marks, nb):
+    """把前端 / API 传来的曲式记号规整成 (rep_start, rep_end, voltas, jumps)。
+
+    marks 形如::
+
+        {"repeat": [{"start": 0, "end": 7}, ...],          # 0 基小节下标：start 小节左边画反复开始线，end 小节右边画反复结束线
+         "volta":  [{"start": 8, "end": 11, "label": "1."}, ...],
+         "jumps":  [{"bar": 16, "kind": "dsCoda"}, {"bar": 0, "kind": "segno"}, ...]}
+
+    repeat 也接受 [[0, 7], ...] 的二元组写法；volta 的 label 缺省按 1. / 2. 顺排。
+    越界 / 脏数据一律忽略（排版器不能因为一个坏记号整张图挂掉）。"""
+    rep_s, rep_e, voltas, jumps = set(), set(), [], []
+    if not isinstance(marks, dict) or nb <= 0:
+        return rep_s, rep_e, voltas, jumps
+
+    def _int(v):
+        try:
+            return int(v)
+        except Exception:
+            return None
+
+    for r in (marks.get("repeat") or [])[:64]:
+        if isinstance(r, (list, tuple)) and len(r) >= 2:
+            a, b = _int(r[0]), _int(r[1])
+        elif isinstance(r, dict):
+            a, b = _int(r.get("start", r.get("from"))), _int(r.get("end", r.get("to")))
+        else:
+            continue
+        if a is None or b is None:
+            continue
+        a = max(0, min(nb - 1, a))
+        b = max(0, min(nb - 1, b))
+        if b < a:
+            a, b = b, a
+        rep_s.add(a)
+        rep_e.add(b)
+
+    for k, v in enumerate((marks.get("volta") or [])[:32]):
+        if not isinstance(v, dict):
+            continue
+        a, b = _int(v.get("start", v.get("from"))), _int(v.get("end", v.get("to")))
+        if a is None or b is None:
+            continue
+        a = max(0, min(nb - 1, a))
+        b = max(0, min(nb - 1, b))
+        if b < a:
+            a, b = b, a
+        lab = str(v.get("label") or "").strip()[:6] or ("%d." % (k + 1))
+        voltas.append({"start": a, "end": b, "label": lab})
+    voltas.sort(key=lambda z: (z["start"], z["end"]))
+
+    for j in (marks.get("jumps") or [])[:64]:
+        if not isinstance(j, dict):
+            continue
+        bar = _int(j.get("bar"))
+        if bar is None or bar < 0 or bar >= nb:
+            continue
+        kind = str(j.get("kind") or j.get("type") or "text").strip()
+        if kind not in JUMP_TEXT:
+            kind = "text"
+        txt = str(j.get("text") or "").strip()[:24]
+        if kind == "text" and not txt:
+            continue
+        jumps.append({"bar": bar, "kind": kind, "text": txt or JUMP_TEXT.get(kind, "")})
+    jumps.sort(key=lambda z: (z["bar"], z["kind"]))
+    return rep_s, rep_e, voltas, jumps
+
+
+def _lane_specs(has_chords, has_tm, has_volta, has_jump):
+    """系统上方各层（和弦 / 速度·段落 / 跳房子 / 跳转记号）从系统顶往上叠多高。
+    返回 (总高度, {层名: 该层基线距系统顶的像素})。"""
+    d = {}
+    off = 7.0
+    if has_chords:
+        d["chord"] = off
+        off += 14.0
+    if has_tm:
+        d["tm"] = off + 1.0
+        off += 15.0
+    if has_volta:
+        d["volta_line"] = off + 8.0
+        d["volta_txt"] = off + 4.0
+        off += 22.0
+    if has_jump:
+        d["jump"] = off + 11.0
+        off += 18.0
+    return off, d
+
+
+def _segno(buf, cx, cy, ink):
+    """Segno 记号（𝄋 的矢量画法：S 形曲线 + 斜杠 + 两点）。"""
+    p = (f'M{cx + 3.2:.1f} {cy - 4.6:.1f} C{cx - 2.6:.1f} {cy - 7.2:.1f} {cx - 4.4:.1f} {cy - 1.8:.1f} {cx:.1f} {cy:.1f} '
+         f'C{cx + 4.4:.1f} {cy + 1.8:.1f} {cx + 2.6:.1f} {cy + 7.2:.1f} {cx - 3.2:.1f} {cy + 4.6:.1f}')
+    buf.append(f'<path d="{p}" fill="none" stroke="{ink}" stroke-width="1.5" stroke-linecap="round"/>')
+    buf.append(f'<line x1="{cx + 5.2:.1f}" y1="{cy - 7.4:.1f}" x2="{cx - 5.2:.1f}" y2="{cy + 7.4:.1f}" '
+               f'stroke="{ink}" stroke-width="1.2"/>')
+    for dx, dy in ((-4.6, -5.2), (4.6, 5.2)):
+        buf.append(f'<circle cx="{cx + dx:.1f}" cy="{cy + dy:.1f}" r="1.25" fill="{ink}"/>')
+
+
+def _coda_sym(buf, cx, cy, ink):
+    """Coda 记号（𝄌 的矢量画法：圆 + 十字，十字伸出圆外）。"""
+    buf.append(f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="4.4" fill="none" stroke="{ink}" stroke-width="1.4"/>')
+    buf.append(f'<line x1="{cx - 7.2:.1f}" y1="{cy:.1f}" x2="{cx + 7.2:.1f}" y2="{cy:.1f}" stroke="{ink}" stroke-width="1.3"/>')
+    buf.append(f'<line x1="{cx:.1f}" y1="{cy - 7.2:.1f}" x2="{cx:.1f}" y2="{cy + 7.2:.1f}" stroke="{ink}" stroke-width="1.3"/>')
+
+
+def _repeat_sign(buf, x, kind, ink, sys_top, sys_bot, centers):
+    """反复小节线。kind='start'：粗线在左、细线在右、两点在内侧（右）；
+    kind='end'：两点在内侧（左）、细线在右、粗线在右外侧。
+    centers = 每个谱表行的「数字中部」y（两点分列其上下）。"""
+    if kind == "start":
+        thick_x, thin_x, dot_x = x - 5.0, x - 0.4, x + 5.0
+    else:
+        dot_x, thin_x, thick_x = x - 5.0, x + 0.4, x + 5.0
+    buf.append(f'<line x1="{thick_x:.1f}" y1="{sys_top:.1f}" x2="{thick_x:.1f}" y2="{sys_bot:.1f}" '
+               f'stroke="{ink}" stroke-width="3.4"/>')
+    buf.append(f'<line x1="{thin_x:.1f}" y1="{sys_top:.1f}" x2="{thin_x:.1f}" y2="{sys_bot:.1f}" '
+               f'stroke="{ink}" stroke-width="1.1"/>')
+    for cy in centers:
+        for dy in (-3.6, 3.6):
+            buf.append(f'<circle cx="{dot_x:.1f}" cy="{cy + dy:.1f}" r="1.8" fill="{ink}"/>')
+
+
 def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
                   title="", two_staff=True, split=58, theme=None, page_height=0, sub=4,
                   chords=None, tempo_marks=None, hand="both", bars_per_line=0,
-                  hand_span=0, finger=False):
+                  hand_span=0, finger=False, lyrics="", marks=None):
     """notes: [{'start':16分单位,'dur':16分单位,'midi':int,'vel':int}] → SVG 字符串。
     page_height > 0 时按该高度分页，返回 SVG 字符串列表（每页一张，A4 打印用）。
 
@@ -736,6 +1097,8 @@ def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
     旧的 two_staff=False 仍等价于 right，v0.20.11 的调用方不用改。
     finger（v0.35.0）：True = 每个音在数字上方标指法 1–5（hands.assign_fingers，
     右手 1 拇指→5 小指，左手反过来；遵循手型跨度与 1·3·5 指法习惯）。
+    lyrics（v0.39.0）：歌词字符串，按规则拆 token 对齐到旋律声部（见 _parse_lyrics）。
+    marks（v0.39.0）：反复线 / 跳房子 / D.S.·Coda 等曲式记号（见 _norm_marks）。
     """
     # v0.36.0：给每个音记下它在 notes 里的下标，画进 SVG 的 data-n，
     # 前端点简谱上的数字就能直接选中那个音去改（不用再切到五线谱）。
@@ -868,31 +1231,35 @@ def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
             bar_geo[mi] = (x, max(min_ws[mi], widths[k]))
             x += bar_geo[mi][1]
 
-    def _line_ext(items):
-        """一行里向上/向下占得最多的像素。和弦高度、八度点、减时线全算进去。"""
-        if not items:
-            return (DIGIT_UP, 5.0)
-        return (max(_up_extent(it) for it in items),
-                max(_dn_extent(it) for it in items))
-
-    lead_ch = 16.0 if chords else 0.0                  # 系统上方的和弦符号层
-    lead_tm = 14.0 if (_tm_map or sec_start) else 0.0  # 段落字母 / rit.·accel. 层
+    # ---- v0.39.0：曲式记号 + 歌词（先规整好，排版各层都要用） ----
+    rep_s, rep_e, voltas, jumps = _norm_marks(marks, nb)
+    _lyr_tokens = _parse_lyrics(lyrics) if lyrics else []
+    if _lyr_tokens:
+        # 歌词对到旋律：双手 / 右手分谱对右手，只有左手分谱时对左手（都取 voice 0 非休止列）
+        _mel = mR if any(any(not it.rest for it in _bar) for _bar in mR) else mL
+        _assign_lyrics(_mel, _lyr_tokens)
 
     geo = []
     for a, b in lines:
         r_items = [it for i in range(a, b) if i < len(mR) for it in mR[i]]
         l_items = [it for i in range(a, b) if i < len(mL) for it in mL[i]]
-        r_up, r_dn = _line_ext(r_items)
-        l_up, l_dn = _line_ext(l_items)
+        r_voff, r_up, r_dn = _voice_offsets(r_items)
+        l_voff, l_up, l_dn = _voice_offsets(l_items)
         # 左手这一行有没有真实音符才算数：_layout 会给空拍补 0（休止），
         # 只按 len(l_items) 判断会把整首右手区撑出一行空白 + 一个空括号。
         has_r = any(not it.rest for it in r_items)
         has_l = any(not it.rest for it in l_items)
-        lead = 8.0 + lead_ch + lead_tm
+        line_voltas = [v for v in voltas if v["start"] <= b - 1 and v["end"] >= a]
+        line_jumps = [j for j in jumps if a <= j["bar"] < b]
+        has_ch = bool(chords)
+        has_tm = bool(_tm_map) or any(a <= x < b for x in sec_start)
+        # 系统上方各层（和弦 / 速度与段落 / 跳房子 / 跳转记号）按需加高，绝不压到数字
+        off_up, lanes = _lane_specs(has_ch, has_tm, bool(line_voltas), bool(line_jumps))
+        lead = 8.0 + off_up
         if has_r:
-            # 行顶 → 右手基线：系统上方文字层 + 本行最高内容 + 8px 呼吸位
+            # 行顶 → 右手（声部 0）基线：系统上方文字层 + 本行最高内容 + 8px 呼吸位
             top = lead + r_up + 8
-            # 右手基线 → 左手基线：右手最深（下加点 / 减时线）+ 左手最高 + 18px
+            # 右手基线 → 左手基线：右手最深（含各声部）+ 左手最高 + 18px
             gap = (r_dn + l_up + 18) if (two_staff and has_l) else 0
         else:
             top = lead + l_up + 8
@@ -906,10 +1273,14 @@ def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
             bot = l_dn
         else:
             bot = 0.0
-        geo.append((top, gap, bot, r_up, has_r, has_l, l_up))
+        has_lyr = any(it.lyric is not None for it in r_items) or any(it.lyric is not None for it in l_items)
+        geo.append({"top": top, "gap": gap, "bot": bot, "r_up": r_up, "has_r": has_r, "has_l": has_l,
+                    "l_up": l_up, "r_voff": r_voff, "l_voff": l_voff, "lanes": lanes,
+                    "voltas": line_voltas, "jumps": line_jumps, "has_lyr": has_lyr})
 
     header_h = 100 if title else 68
-    line_h = [t + g + b + (26 if g > 0 else 20) for (t, g, b, _ru, _hr, _hl, _lu) in geo]
+    line_h = [g["top"] + g["gap"] + g["bot"] + (26 if g["gap"] > 0 else 20)
+              + (26 if g["has_lyr"] else 0) for g in geo]
     total_h = header_h + sum(line_h) + 32
 
     sig = (f'1={_key_letter(tonic, key_name)}　{beats}/{unit}　♩={int(round(bpm))}')
@@ -930,11 +1301,16 @@ def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
         pages = [list(range(len(lines)))]
 
     dyn_carry = {"r": "", "l": ""}     # 力度状态跨行延续：同一档不在每行开头重复标
+    # v0.39.0：跨行延音弧的「线尾悬空」状态：rk -> {(voice, midi): (x, y) 或 None}
+    # (x, y) = 上一行末尾这个音的位置；None = 已经从线尾画出去、等下一行开头接回来。
+    tie_carry = {"r": {}, "l": {}}
 
     def emit(idxs, is_first):
         """把若干行画进一张页里，返回元素列表。v0.25.0：虫虫钢琴式专业简谱版式 ——
         标题居中 + 「简 谱」副题 + 1=X 4/4 ♩= 左对齐；每个系统（右手行 + 左手行）
-        小节线贯穿整高、左端大括号 + 小节号 (n)；延音弧贴层小弧；和弦列紧凑。"""
+        小节线贯穿整高、左端大括号 + 小节号 (n)；延音弧贴层小弧；和弦列紧凑。
+        v0.39.0：同手多声部各占一行并按时间列对齐；跨行延音弧「线尾出、行首入」；
+        歌词行对齐旋律；反复小节线 / 跳房子 / Segno / Coda / D.S. / D.C. / Fine。"""
         buf = []
         y = header_h if is_first else cont_top
         if is_first and title:
@@ -952,7 +1328,10 @@ def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
             buf.append(f'<text x="{ml}" y="24" font-size="12.5" fill="{faint}">{_esc(title or "")}（续）</text>')
         for li in idxs:
             a, b = lines[li]
-            top, gap, bot, r_up, has_r, has_l, l_up = geo[li]
+            g = geo[li]
+            top, gap, bot = g["top"], g["gap"], g["bot"]
+            r_up, has_r, has_l, l_up = g["r_up"], g["has_r"], g["has_l"], g["l_up"]
+            r_voff, l_voff, lanes = g["r_voff"], g["l_voff"], g["lanes"]
             yr = y + top
             yl = yr + gap
             two_rows = bool(two_staff and has_r and has_l and gap > 0)
@@ -974,21 +1353,33 @@ def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
                     f'<path d="M{ml-9} {sys_top:.1f} C{ml-21} {sys_top+k*0.6:.1f}, {ml-23} {mid-k*0.5:.1f}, {ml-12} {mid:.1f} '
                     f'C{ml-23} {mid+k*0.5:.1f}, {ml-21} {sys_bot-k*0.6:.1f}, {ml-9} {sys_bot:.1f}" '
                     f'fill="none" stroke="{ink}" stroke-width="1.6"/>')
-            # 行首小节号 (n) 与系统左边界竖线
+            # 行首小节号 (n) 与系统左边界竖线（该小节是反复开始就改画反复开始线）
+            rows_center = []
+            if has_r:
+                rows_center.append(yr - 6.0)
+            if has_l:
+                rows_center.append(yl - 6.0)
             buf.append(f'<text x="{ml-28}" y="{sys_top+12:.1f}" font-size="10.5" fill="{faint}" '
                        f'text-anchor="end">({a+1})</text>')
-            buf.append(f'<line x1="{ml-1:.1f}" y1="{sys_top:.1f}" x2="{ml-1:.1f}" y2="{sys_bot:.1f}" '
-                       f'stroke="{ink}" stroke-width="1.1" opacity=".85"/>')
+            if a in rep_s:
+                _repeat_sign(buf, ml, "start", ink, sys_top, sys_bot, rows_center)
+            else:
+                buf.append(f'<line x1="{ml-1:.1f}" y1="{sys_top:.1f}" x2="{ml-1:.1f}" y2="{sys_bot:.1f}" '
+                           f'stroke="{ink}" stroke-width="1.1" opacity=".85"/>')
             # ---- 小节线（贯穿整个系统；旧版只在单行 yy-30..yy+20 画一小截，和弦一高就悬半空） ----
             for mi in range(a, b):
                 bx, bw = bar_geo[mi]
                 rx = bx + bw
-                if mi == nb - 1:
+                if mi == nb - 1 and mi not in rep_e:
                     # 只有全曲最后一小节才画终止线（细 + 粗）；以前每行末尾都画，像每行都结束了
                     buf.append(f'<line x1="{rx-7:.1f}" y1="{sys_top:.1f}" x2="{rx-7:.1f}" y2="{sys_bot:.1f}" '
                                f'stroke="{ink}" stroke-width="1.1"/>')
                     buf.append(f'<line x1="{rx-2:.1f}" y1="{sys_top:.1f}" x2="{rx-2:.1f}" y2="{sys_bot:.1f}" '
                                f'stroke="{ink}" stroke-width="3.2"/>')
+                elif mi in rep_e:
+                    _repeat_sign(buf, rx, "end", ink, sys_top, sys_bot, rows_center)
+                elif (mi + 1) in rep_s:
+                    _repeat_sign(buf, rx, "start", ink, sys_top, sys_bot, rows_center)
                 elif (mi + 1) in sec_start:
                     for dx in (0.0, 4.5):
                         buf.append(f'<line x1="{rx-dx:.1f}" y1="{sys_top:.1f}" x2="{rx-dx:.1f}" y2="{sys_bot:.1f}" '
@@ -1000,15 +1391,16 @@ def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
             # 一行里只排真正有音的那一侧（理由见 v0.21 注释：空的一行只有补出来的 0，会叠字）
             rows = []
             if has_r:
-                rows.append((mR, yr, "top", "r"))
+                rows.append((mR, yr, "top", "r", r_voff))
             if has_l:
-                rows.append((mL, yl, "top" if not has_r else "bot", "l"))
-            lane_ch = sys_top - 7                      # 和弦符号基线（贴系统顶）
-            lane_tm = sys_top - (23 if chords else 7)  # 段落字母 / 速度记号再上一层
-            chord_right = -1e9                         # 本行已画和弦符号的最右端（避让用）
-            for ms, yy, side, rk in rows:
-                carry = {}
+                rows.append((mL, yl, "top" if not has_r else "bot", "l", l_voff))
+            chord_y = sys_top - lanes.get("chord", 7.0)        # 和弦符号基线（贴系统顶）
+            tm_y = sys_top - lanes.get("tm", 22.0)             # 段落字母 / 速度记号再上一层
+            lyr_items = []                                     # (item, 该声部基线)
+            for ms, yy, side, rk, voff in rows:
+                carry = dict(tie_carry.get(rk) or {})
                 dyn_state = dyn_carry[rk]
+                chord_right = -1e9                             # 本行已画和弦符号的最右端（避让用）
                 for mi in range(a, min(b, len(ms))):
                     items = ms[mi]
                     if not items:
@@ -1018,56 +1410,57 @@ def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
                     _place_bar(items, bar_x, bar_w, bar_start, upb, beat=sub)
                     is_sec = mi in sec_start and side == "top"
 
-                    # 三连音：组内三个音等距排开，上方标一个小 3
-                    trips = {}
+                    # 按声部拆开（v0.39.0：同一只手一行内的多声部）
+                    vg = {}
                     for it in items:
-                        if it.trip:
-                            trips.setdefault(it.trip, []).append(it)
-                    trip_marks = []
-                    for g in trips.values():
-                        if len(g) < 3:
-                            continue
-                        g.sort(key=lambda z: z.x)
-                        # 按数字本体中心等距（各音可能带 ♭ 占位不同），盒左缘再反推
-                        c0, c1 = _center(g[0]), _center(g[-1])
-                        step = (c1 - c0) / (len(g) - 1)
-                        for k, it in enumerate(g):
-                            it.x = c0 + step * k - _acc_pad(it) - DIGIT_W / 2
-                        trip_marks.append((g[0].x, g[-1].x, g))
+                        vg.setdefault(int(getattr(it, "voice", 0) or 0), []).append(it)
+                    vkeys = sorted(vg.keys())
 
-                    # 五连音 / 七连音：同拍同组的音等距排开，上方标小 5 / 7
-                    tupls = {}
-                    for it in items:
-                        if it.tupl:
-                            tupls.setdefault((it.tupl, it.tb), []).append(it)
+                    # 三连音 / 五连音七连音：按「声部 + 组号」分组，各自等距排开，上方标小数字
+                    trip_marks = []
                     tupl_marks = []
-                    for key, g in tupls.items():
-                        n_t = key[0]
-                        if len(g) < n_t:
-                            continue
-                        g.sort(key=lambda z: z.x)
-                        c0, c1 = _center(g[0]), _center(g[-1])
-                        step = (c1 - c0) / max(1, len(g) - 1)
-                        for k, it in enumerate(g):
-                            it.x = c0 + step * k - _acc_pad(it) - DIGIT_W / 2
-                        tupl_marks.append((g[0].x, g[-1].x, n_t, g))
+                    for vi in vkeys:
+                        vitems = vg[vi]
+                        trips = {}
+                        for it in vitems:
+                            if it.trip:
+                                trips.setdefault(it.trip, []).append(it)
+                        for grp in trips.values():
+                            if len(grp) < 3:
+                                continue
+                            grp.sort(key=lambda z: z.x)
+                            c0, c1 = _center(grp[0]), _center(grp[-1])
+                            step = (c1 - c0) / (len(grp) - 1)
+                            for k, it in enumerate(grp):
+                                it.x = c0 + step * k - _acc_pad(it) - DIGIT_W / 2
+                            trip_marks.append((vi, grp))
+                        tupls = {}
+                        for it in vitems:
+                            if it.tupl:
+                                tupls.setdefault((it.tupl, it.tb), []).append(it)
+                        for key, grp in tupls.items():
+                            n_t = key[0]
+                            if len(grp) < n_t:
+                                continue
+                            grp.sort(key=lambda z: z.x)
+                            c0, c1 = _center(grp[0]), _center(grp[-1])
+                            step = (c1 - c0) / max(1, len(grp) - 1)
+                            for k, it in enumerate(grp):
+                                it.x = c0 + step * k - _acc_pad(it) - DIGIT_W / 2
+                            tupl_marks.append((vi, n_t, grp))
 
                     # 倚音避让：前一个音压得太近就收窄间距，免得小数字叠在一起
                     prev_right = -1e9
-                    for it in items:
+                    for it in sorted(items, key=lambda z: z.x):
                         if it.gr:
                             room = _center(it) - prev_right
                             n_g = max(1, len(it.gr))
                             it.gr_step = max(5.5, min(11.0, (room - 5.0) / n_g))
                         prev_right = _digit_x(it) + DIGIT_W
-
-                    # 力度记号不上简谱：虫虫钢琴式简谱通篇不标 p/mp/mf（本曲的力度在
-                    # 五线谱 / MusicXML 里已有），以前在每小节顶乱飘、压字压和弦，删掉更干净。
                     dyn_state = ""
 
-                    # 和弦符号：按格定位，画在系统上方一层（v0.15 新增；v0.25.0 改到系统顶）
-                    # v0.26.1：密集和弦（如 Abmaj7 → Dm7b5 只隔半拍）按估算字宽依次右推，
-                    # 不再叠成「Abmaj7Dm7b5」；推过了页边就顶到右版心内。
+                    # 和弦符号：按格定位，画在系统上方一层（v0.15 新增；v0.25.0 改到系统顶；
+                    # v0.39.0 跟其他上层共用 _lane_specs 算出来的高度，不再压到跳房子 / 跳转记号）
                     if chords and side == "top":
                         for c in chords:
                             try:
@@ -1085,85 +1478,165 @@ def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
                             if cx + cw > width - mr:
                                 cx = max(cx, width - mr - cw)   # 只许右推，不回退去压前一个
                             chord_right = cx + cw
-                            buf.append(f'<text x="{cx:.1f}" y="{lane_ch:.1f}" font-size="12.5" '
+                            buf.append(f'<text x="{cx:.1f}" y="{chord_y:.1f}" font-size="12.5" '
                                        f'font-weight="600" fill="{ink}" fill-opacity=".82">'
                                        f'{_esc(label)}</text>')
 
                     if is_sec:
-                        buf.append(f'<text x="{bar_x:.1f}" y="{lane_tm:.1f}" font-size="12.5" '
+                        buf.append(f'<text x="{bar_x:.1f}" y="{tm_y:.1f}" font-size="12.5" '
                                    f'font-weight="700" fill="{accent}" opacity=".9">'
                                    f'{sec_letter.get(mi, "")}</text>')
 
                     # 速度记号：标在渐慢/渐快**开始**那一小节的左上，与 ABC/MusicXML 对齐
                     if side == "top" and mi in _tm_map:
-                        ty = lane_tm - (14 if is_sec else 0)
+                        ty = tm_y - (14 if is_sec else 0)
                         buf.append(f'<text x="{bar_x:.1f}" y="{ty:.1f}" '
                                    f'font-size="12" font-style="italic" fill="{ink}" '
                                    f'fill-opacity=".75">{_tm_map[mi]}</text>')
 
-                    # 跨小节延音：上一小节末尾 → 本小节首音（贴层小弧）
-                    # v0.26.1：和行内延音弧同一条规矩 —— 只连「单音旋律」的同音。
-                    # 和弦跨行时前后两列音数不同，弧两端高低差一层行距，会变成斜线/折线；
-                    # 单音同音高两端永远等高，是平滑小拱。
-                    first = items[0]
-                    if first.tie_from and carry and len(first.digits) == 1 and not first.rest:
-                        m = first.midi[0]
-                        if m in carry and m in first.tie_from:
-                            x1, y1 = carry[m]
-                            x2 = _center(first)
-                            y2 = _tie_y(first, yy, 0)
-                            buf.append(f'<path d="{_tie_path(x1, y1, x2, y2)}" fill="none" '
-                                       f'stroke="{ink}" stroke-width="1.2" opacity=".8"/>')
+                    # ---- 跨小节 / 跨行延音：上一段落 → 本小节首音（按声部各连各的） ----
+                    for vi in vkeys:
+                        vitems = vg[vi]
+                        first = vitems[0]
+                        if first.tie_from and not first.rest and len(first.digits) == 1 and first.midi:
+                            m = first.midi[0]
+                            key = (vi, m)
+                            if m in first.tie_from and key not in carry:
+                                # 声部号可能跨小节变化（上一行是声部 1、这一小节只剩一个声部）
+                                alt = next((k for k in carry if k[1] == m), None)
+                                if alt is not None:
+                                    key = alt
+                            if key in carry and m in first.tie_from:
+                                yyv = yy + voff[vi]
+                                x2 = _center(first)
+                                y2 = _tie_y(first, yyv, 0)
+                                pv = carry[key]
+                                if pv is None:
+                                    # v0.39.0：从上一行线尾悬空过来的 → 从行首接回这个音
+                                    x1, y1 = ml + 2.0, y2
+                                else:
+                                    x1, y1 = pv
+                                buf.append(f'<path d="{_tie_path(x1, y1, x2, y2)}" fill="none" '
+                                           f'stroke="{ink}" stroke-width="1.2" opacity=".8"/>')
 
-                    # 数字本体（减时线统一由 _beam_runs 连成整段后再画）
-                    for it in items:
-                        buf.extend(_draw_item(it, yy, ink, draw_under=False, accent=accent))
-                    for lv, bx1, bx2 in _beam_runs(items):
-                        yy2 = yy + 8 + lv * 4.6
-                        buf.append(f'<line x1="{bx1:.1f}" y1="{yy2:.1f}" x2="{bx2:.1f}" y2="{yy2:.1f}" '
-                                   f'stroke="{ink}" stroke-width="1.4"/>')
+                    # 数字本体 + 减时线（每个声部各画各的基线）
+                    for vi in vkeys:
+                        yyv = yy + voff[vi]
+                        vitems = vg[vi]
+                        for it in vitems:
+                            buf.extend(_draw_item(it, yyv, ink, draw_under=False, accent=accent))
+                            if it.lyric is not None and not it.rest:
+                                lyr_items.append((it, yyv))
+                        for lv, bx1, bx2 in _beam_runs(vitems):
+                            yy2 = yyv + 8 + lv * 4.6
+                            buf.append(f'<line x1="{bx1:.1f}" y1="{yy2:.1f}" x2="{bx2:.1f}" y2="{yy2:.1f}" '
+                                       f'stroke="{ink}" stroke-width="1.4"/>')
 
-                    for tx1, tx2, g in trip_marks:
-                        mx = (_center(g[0]) + _center(g[-1])) / 2
-                        ty2 = yy - max(_up_extent(z) for z in g) - 3
+                    for vi, grp in trip_marks:
+                        mx = (_center(grp[0]) + _center(grp[-1])) / 2
+                        ty2 = yy + voff[vi] - max(_up_extent(z) for z in grp) - 3
                         buf.append(f'<text x="{mx:.1f}" y="{ty2:.1f}" font-size="11" font-style="italic" '
                                    f'fill="{accent}" text-anchor="middle" opacity=".9">3</text>')
 
-                    for tx1, tx2, n_t, g in tupl_marks:
-                        mx = (_center(g[0]) + _center(g[-1])) / 2
-                        ty2 = yy - max(_up_extent(z) for z in g) - 3
+                    for vi, n_t, grp in tupl_marks:
+                        mx = (_center(grp[0]) + _center(grp[-1])) / 2
+                        ty2 = yy + voff[vi] - max(_up_extent(z) for z in grp) - 3
                         buf.append(f'<text x="{mx:.1f}" y="{ty2:.1f}" font-size="11" font-style="italic" '
                                    f'fill="{accent}" text-anchor="middle" opacity=".9">{n_t}</text>')
 
-                    # 小节内延音弧（v0.26.1）：只给「单音旋律」画。
-                    # 旧版对任意相邻同音（含和弦列）都画一条「列顶弧」，但和弦每列的
-                    # 音数不一样，同一个音在 3 音列顶和 2 音列顶高度差 22px，
-                    # 弧线于是上下乱跳（用户截图里的锯齿）；而且连奏补全后同音重击
-                    # 都会被误当延音线，密集和弦上铺满弧。和弦列的同音重复不画，
-                    # 与 ABC / 五线谱的连法一致（那边同音重复不连）。
-                    # 单音同音高 → 弧两端永远等高，是平滑的小拱。
-                    for i1 in range(1, len(items)):
-                        pv, cu = items[i1 - 1], items[i1]
-                        if pv.rest or cu.rest or pv.end != cu.start:
-                            continue
-                        if len(pv.digits) != 1 or len(cu.digits) != 1:
-                            continue
-                        if pv.midi[0] != cu.midi[0]:
-                            continue
-                        x1 = _center(pv)
-                        x2 = _center(cu)
-                        y1 = _tie_y(pv, yy, 0)
-                        y2 = _tie_y(cu, yy, 0)
-                        buf.append(f'<path d="{_tie_path(x1, y1, x2, y2)}" fill="none" '
-                                   f'stroke="{ink}" stroke-width="1.1" opacity=".8"/>')
+                    # 小节内延音弧（v0.26.1）：只给「单音旋律」画，同一路声部内相邻同音。
+                    for vi in vkeys:
+                        vitems = vg[vi]
+                        yyv = yy + voff[vi]
+                        for i1 in range(1, len(vitems)):
+                            pv, cu = vitems[i1 - 1], vitems[i1]
+                            if pv.rest or cu.rest or pv.end != cu.start:
+                                continue
+                            if len(pv.digits) != 1 or len(cu.digits) != 1:
+                                continue
+                            if pv.midi[0] != cu.midi[0]:
+                                continue
+                            x1 = _center(pv)
+                            x2 = _center(cu)
+                            y1 = _tie_y(pv, yyv, 0)
+                            y2 = _tie_y(cu, yyv, 0)
+                            buf.append(f'<path d="{_tie_path(x1, y1, x2, y2)}" fill="none" '
+                                       f'stroke="{ink}" stroke-width="1.1" opacity=".8"/>')
 
                     carry = {}
-                    last = items[-1]
-                    if not last.rest and len(last.digits) == 1:
-                        for m in last.tie_to:
-                            if m in last.midi:
-                                carry[m] = (_center(last), _tie_y(last, yy, 0))
+                    for vi in vkeys:
+                        vitems = vg[vi]
+                        last = vitems[-1]
+                        if not last.rest and len(last.digits) == 1:
+                            yyv = yy + voff[vi]
+                            for m in (last.tie_to or ()):
+                                if m in last.midi:
+                                    carry[(vi, m)] = (_center(last), _tie_y(last, yyv, 0))
+                # ---- 本行结束：还没落地的延音弧从线尾画出去，等下一行开头接回来（v0.39.0） ----
+                x_out = width - mr - 3.0
+                for key, pv in list(carry.items()):
+                    if pv is None:
+                        continue
+                    x1, y1 = pv
+                    if x1 < x_out - 6.0:
+                        buf.append(f'<path d="{_tie_path(x1, y1, x_out, y1)}" fill="none" '
+                                   f'stroke="{ink}" stroke-width="1.2" opacity=".8"/>')
+                    carry[key] = None
+                tie_carry[rk] = carry
                 dyn_carry[rk] = dyn_state
+
+            # ---- 跳房子（volta 括号：第 1. / 2. 遍） ----
+            if g["voltas"]:
+                lv_y = sys_top - lanes.get("volta_line", 30.0)
+                tx_y = sys_top - lanes.get("volta_txt", 26.0)
+                for v in g["voltas"]:
+                    s0 = max(v["start"], a)
+                    e0 = min(v["end"], b - 1)
+                    if s0 > e0:
+                        continue
+                    x1 = bar_geo[s0][0] + 1.5
+                    x2 = bar_geo[e0][0] + bar_geo[e0][1] - 1.5
+                    buf.append(f'<path d="M{x1:.1f} {lv_y + 7:.1f} L{x1:.1f} {lv_y:.1f} L{x2:.1f} {lv_y:.1f} '
+                               f'L{x2:.1f} {lv_y + 7:.1f}" fill="none" stroke="{ink}" stroke-width="1.15"/>')
+                    if v["start"] >= a:      # 跨行时只在第一段标「1.」/「2.」
+                        buf.append(f'<text x="{x1 + 4:.1f}" y="{tx_y:.1f}" font-size="12" font-weight="700" '
+                                   f'fill="{ink}">{_esc(v["label"])}</text>')
+            # ---- 跳转记号：Segno / Coda / To Coda / D.S. / D.S. al Coda / D.C. / D.C. al Fine / Fine ----
+            if g["jumps"]:
+                jy = sys_top - lanes.get("jump", 58.0)     # 文字基线；符号中心再高 3.8
+                for jm in g["jumps"]:
+                    jx = bar_geo[jm["bar"]][0] + 6.0
+                    kind = jm["kind"]
+                    tx = jx
+                    if kind == "segno":
+                        _segno(buf, jx + 6.0, jy - 3.8, ink)
+                        tx = jx + 16.0
+                    elif kind in ("coda", "toCoda"):
+                        _coda_sym(buf, jx + 6.0, jy - 3.8, ink)
+                        tx = jx + 16.0
+                    if jm["text"]:
+                        buf.append(f'<text x="{tx:.1f}" y="{jy:.1f}" font-size="11" font-weight="700" '
+                                   f'font-style="italic" fill="{ink}" fill-opacity=".9">{_esc(jm["text"])}</text>')
+
+            # ---- 歌词（v0.39.0）：系统下方一行，居中贴住旋律那一列，相邻字不叠 ----
+            if lyr_items:
+                lyr_base = sys_bot + 18.0
+                edge_r = width - mr + 6.0
+                placed_right = -1e9
+                for it, _yyv in sorted(lyr_items, key=lambda z: _center(z[0])):
+                    txt = str(it.lyric)
+                    w = _lyric_w(txt, 13.5)
+                    cx = _center(it)
+                    left = cx - w / 2.0
+                    if left < placed_right:
+                        left = placed_right
+                    if left + w > edge_r:
+                        left = edge_r - w
+                    placed_right = left + w
+                    cx = left + w / 2.0
+                    op = ".60" if txt == "—" else ".86"
+                    buf.append(f'<text x="{cx:.1f}" y="{lyr_base:.1f}" font-size="13.5" font-weight="500" '
+                               f'fill="{ink}" fill-opacity="{op}" text-anchor="middle">{_esc(txt)}</text>')
             y += line_h[li]
         return buf
 
