@@ -1,9 +1,17 @@
-# 拾谱 PICKSCORE · 上下文检查点（v0.31.1 当前）
+# 拾谱 PICKSCORE · 上下文检查点（v0.32.0 当前）
 
 > 用途：上下文被压缩 / 换会话时，先读这一份就能接着干。
-> 更新时间：2026-12-21（v0.31.1 试听踏板延音自然衰减，纯前端；文档 / PDF / 推送已同步）
+> 更新时间：2026-12-21（v0.32.0 瀑布流 2.0：预渲染贴图渲染器 + 跟播提前排页，纯前端；文档 / PDF / 推送已同步）
 
-## 最新 · 2026-12-21 · v0.31.1 试听踏板延音自然衰减（循环延音 + 踩住期渐弱 + 按音高阻尼收尾）
+## 最新 · 2026-12-21 · v0.32.0 瀑布流 2.0（预渲染贴图渲染器 + 跟播提前排页）
+
+- **用户反馈**：「瀑布流没有试听键盘好，太劣质了，而且还会莫名卡一下」。纯前端，后端只改版本号。
+- **卡顿根因 / 修法**：① 旧 `wfDraw` 每帧 `shadowBlur=14`（在响音）+ 每音 `createLinearGradient` + 整幅背景渐变重建 + 每帧 `getElementById/getContext` → 全改离屏贴图：`wf.bg`（渐变底 + 黑键暗轨道 + 白键分隔 + C 八度线 + 命中区辉光 + 琴条上沿暗影）、`wf.strip`（立体 88 键条）、`wf.lit`（点亮键 ×4）、`wf.sprites`（`wfBuildSprites` 9 宫格音符 ×8，`wfDrawSpr` 纵向 3 段贴图）、`wf.glow`（径向柔光 ×2）、`wf.topFade`（30px）、`wf.hitGrad`；`wfDraw` 每帧只 `drawImage/fillRect` + 击键闪光 1 次 `wfRR`；`wf.cv/wf.ctx` 缓存；`wfTick` 原地压缩 `wf.act`。② 跟播翻页现场 ABCJS 同步重排 → 新增 `followWarmPages(fromBar)`（`playNoteSequence` 里 `followStart` 后调用；把起播小节往后 3 页每 60ms 分片 `paintPage`）。③ `.vkbwrap.sticky` 96% 不透明仍带 `backdrop-filter:blur(14px)` 压在每帧重绘的画布上 → 吸底态关掉。
+- **视觉升级**：画布 300→380（≤640px 240）、`keyH` 44→64（≤640px 40）、`WF_SPEED` 150→170（矮画布 130）、`wf.speed` 动态；音符圆角立体渐变 + 顶部高光、在响音 active 贴图 + 落点柔光；点亮键贴图 + 起音 0.16 s 白色闪光；命中线横向渐变；顶部 30px 渐隐；琴键条立体渐变 + 顶受光 + 描边八度字。
+- **测试**：`_v32_wf2_test.js` 真页面 15/15（CDP 打桩 `createLinearGradient/createRadialGradient/shadowBlur>0/getContext/#wfCv 查找` 密集谱播放 2.6s 全 0；wfDraw 均<3 / P95<6 / 最坏<12 ms；无 >250ms 帧；击键闪光 r 峰值 ≥ 稳态+25、0.24s 后 <170；顶 3px ≈ 背景色、60px 亮音符；长谱 ≥4 页 `followWarmPages(0)` 把 0/1/2 页 `_done`）；`_v31_wf_test.js` 改 380/64 断言 + `steady()` 加固起音当帧竞态 → 29/29×3；`_perf_wf.js` 探针 wfDraw 均 0.62→0.48 ms、P95 1.2→0.7、max 1.8→0.9；Node 12 个全过；真页面 `_v30_vkb_test` 35/35、`_v24_*` 16/16/16/33、`_v26_edit_test` 40/40、`_v27_test` 23/23、`_v29_features_test` 45/45、`_v22_live` 35/35、`_v32_pedal_test` 21/21；截图 `_v31_wf_idle/play/play2.png` 重拍。
+- **版本 / 文档 / 推送**：`_bump.py 0.32.0`（main.py ×27、index.html ×6）；研发日志 / 技术说明书（头部 v0.32.0、前端 7,030 行、app.js 5,987 / index.html 375 / style.css 668、§3.7 瀑布流 2.0 条、§10.1 标题+v0.32.0 行）/ PDF / README / server README / 本文件；推送脚本 `_push_v320.py`（12 文件）。
+
+## 上一版 · 2026-12-21 · v0.31.1 试听踏板延音自然衰减（循环延音 + 踩住期渐弱 + 按音高阻尼收尾）
 
 - **用户反馈**：「试听有时候混响踏板断的很突兀，不自然，不像真刚那样自然衰减」。纯前端，后端只改版本号。
 - **根因**：① 采样只有 1.25 s（合成）/ 2.0 s（真实），踏板 hold 被截到 0.98×采样长后硬接释放；② 增益顶在峰值直到抬脚才 0.32 s 掉到 0（像拔电源）；③ 释放时间一刀切 0.32 s；④ `pedalEnd(hs+0.03)` 换踏板缝里的起音被判没踩住；⑤ `src.stop` 9 s 上限。
