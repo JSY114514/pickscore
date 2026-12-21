@@ -1,9 +1,17 @@
-# 拾谱 PICKSCORE · 上下文检查点（v0.40.0 当前）
+# 拾谱 PICKSCORE · 上下文检查点（v0.40.1 当前）
 
 > 用途：上下文被压缩 / 换会话时，先读这一份就能接着干。
 > 更新时间：2026-12-21（v0.32.0 瀑布流 2.0：预渲染贴图渲染器 + 跟播提前排页，纯前端；文档 / PDF / 推送已同步）
 
-## 最新 · 2026-12-21 · v0.40.0 左右手分配「双手不交叉」
+## 最新 · 2026-12-21 · v0.40.1 取消转谱即时生效
+
+- **后端 `server/main.py`**：`_CANCEL_PENDING` 待登记取消（未进 `PROG` 先记，`pg_set` 登记时落到 `rec["cancel"]`）；`_JOB_OWNER`/`_JOB_LOCK`/`release_job_slot` 取消时立即归还 `_JOB_SEM`；`guard_job(job=...)` finally 仅释放自己的；`pg_cancel` 返回 `(hit,released,stopped)`，排队 409 被取消时连带停占槽任务；`api_cancel` 返回 `{ok,job,hit,slot,stopped}`；`to_wav`/`download_audio` Popen 轮询取消即 kill；新建 `server/sep_worker.py`（Demucs/UVR 子进程），`_run_sep_worker` 轮询取消并解析 `__RESULT__`；`transcribe_piano` 用 `threading.local()` 线程安全取消钩子；`transcribe` 各阶段与保存前检查取消，被取消不落盘。
+- **后端 `server/beats.py`**：`_MODEL_LOCK`（RLock）包住 beat_this 推理。
+- **前端 `web/app.js`**：`postCancel(job, tries)` POST keepalive + 未命中 300ms 补发 ×8（网络错误 ×3）。
+- **实测**：`_v401_cancel_fast_test.py` 26/26、`_v24_cancel_api.py` 15/15、`_test_hand_mode.py` / `_test_hand_collide.py` / `_test_v29_hands.py` / `_test_hand_span.py` 全过。
+- **版本**：`_bump.py 0.40.1`；`_doc_v401.py` + `_md2html.py` + PDF；`_push_v401.py`。
+
+## 上一版 · 2026-12-21 · v0.40.0 左右手分配「双手不交叉」
 
 - **后端 `server/hands.py`**：`HAND_HOLD_CAP = 3`（`active` 追加 `start + min(dur, 3)`）；`_score` 交叉罚（左手最高 > 右手最低：`20000 + 差×500`）；前瞻罚（本组按住时间窗 `st + min(3, maxdur)` 内，后续 onset 组里 `≤54 且 < 本组最低` 只查左手、`≥62 且 > 本组最高` 只查右手；到该 onset 还按着的音 `end > fsj` + 本组 + 未来组放不进同一只手 → 每组 +60000）。
 - **前端 `web/app.js`**：`splitHands` 逐位镜像 `HOLD_CAP = 3`、交叉罚、前瞻罚。
