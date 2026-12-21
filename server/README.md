@@ -19,6 +19,7 @@ v0.16 的主线是**拍号**：上一版 15 首压测里拍号只对 6/15，是�
 
 ## 版本记录
 
+- **v0.34.3**：大检查。全量回归 11 套单测 + 15 项真页面测试全过；修 `switchHandSpan` 提示文案（6 度内 / 7 度内 / 一个八度）、起止日期颠倒明确提示、`drawHist` 以 DOM 输入值为准、`loadHist` 失败清计数；技术说明书架构章节同步 v0.34.1 手型口径。`_v34_search_test.js` 15/15。
 - **v0.34.2**：曲谱库搜索 + 日期筛选。`.hist-tools` 工具条：`#histSearch` 曲名搜索（输入即过滤、忽略大小写、空格多词 AND、× / Esc 清空）、`#histFrom` / `#histTo` 起止日期 + 快捷按钮今天 / 近 7 天 / 近 30 天 / 清空筛选、`#histCount` 计数；`histFiltered()` 与 `_histDayKey` 按 `updatedAt || createdAt` 本地日期闭区间过滤；无结果空提示；筛选在刷新 / 改名 / 删除后保持。`_v34_search_test.js` 14/14。
 - **v0.34.1**：排谱手型收紧为一个八度。`hands.py` `HAND_SPAN_MAX = 12`、`HAND_SPAN_LIMIT = 12`、`HAND_MAX_KEYS = 3`；`_score` 同刻 / 按住音跨度 >12 每半音 1,000,000、键数 >3 每键 100,000。前端 `state.handSpan` 默认 12、`normHandSpan` 夹 8..12、下拉 8 / 10 / 12；旧库 `handSpan > 12` 打开自动重排。曲谱库同刻超限 280→3。
 - **v0.34.0**：曲谱库改名。后端 `PATCH /api/scores/{sid}`（别名 `POST /api/scores/{sid}/rename`）`_score_rename`：标题压空白截 60 字、空名 400、404、不动 updatedAt；同步 `result.title` / `result.abc` 的 `T:` 行 / 重出 `jianpuSvg` 与 `musicxml`（失败不阻断）。前端每行「改名」按钮 + 行内 `.hr-rename` 输入框（Enter/失焦保存、Esc 取消、空名不保存），当前打开的谱改名后 `state.title` 与 `#resTitle` 同步。`_v34_rename_test.js` 12/12。
