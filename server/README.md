@@ -19,6 +19,7 @@ v0.16 的主线是**拍号**：上一版 15 首压测里拍号只对 6/15，是�
 
 ## 版本记录
 
+- **v0.36.0**：简谱直接点谱改音。`server/jianpu.py` `_Item.nids` + `render_jianpu` 给每个音带 `_nid`、主数字写 `data-n`（跨小节延音续段 / 休止不带，坐标不变）；`web/app.js` `jpSelect / paintJpSel / bindJpEdit / bindEditKeys / jpBarOf`（点简谱数字选中，和弦 / 同刻整列、Shift 多选，复用 `#noteEdit`；`↑↓` 半音、`Shift+↑↓` 八度、`1–6` 时值、`Delete` 删音、`Esc` 收起；播放中点=跳小节；撤销 / 重做清高亮；`applyBackendResult` 老谱缺 `data-n` 自动静默重排）；`web/style.css` `text[data-n]` / `.jp-sel`。测试 `_v36_live_test.js` 18/18，回归全过。
 - **v0.35.0**：自动指法标注（`hands.assign_fingers`，1–5 指标在简谱数字上方，右手 1 拇指→5 小指 / 左手镜像，三和弦 1·3·5，按 `hand_span` 与 `split_hands`，前缀 `finger` 全链路透传落盘，前端 `#fingerChk` + `ps_finger`）；曲谱分享（`POST/DELETE /api/scores/{sid}/share` 幂等 token + `shares/index.json`、`GET /s/{token}` 只读页含简谱 / 五线谱 / WebAudio 试听、`?dl=1` 离线单文件、`GET /api/share/{token}`；前端导出组分享按钮 + 曲谱库行分享 + 已分享徽标 + 弹窗）。测试 `_v35_api_test.py` 47/47、`_v35_live_test.js` 24/24、`_v35_share_page_test.js` 10/10、`_v35_finger_collide.py` 0 碰撞。
 - **v0.34.3**：大检查。全量回归 11 套单测 + 15 项真页面测试全过；修 `switchHandSpan` 提示文案（6 度内 / 7 度内 / 一个八度）、起止日期颠倒明确提示、`drawHist` 以 DOM 输入值为准、`loadHist` 失败清计数；技术说明书架构章节同步 v0.34.1 手型口径。`_v34_search_test.js` 15/15。
 - **v0.34.2**：曲谱库搜索 + 日期筛选。`.hist-tools` 工具条：`#histSearch` 曲名搜索（输入即过滤、忽略大小写、空格多词 AND、× / Esc 清空）、`#histFrom` / `#histTo` 起止日期 + 快捷按钮今天 / 近 7 天 / 近 30 天 / 清空筛选、`#histCount` 计数；`histFiltered()` 与 `_histDayKey` 按 `updatedAt || createdAt` 本地日期闭区间过滤；无结果空提示；筛选在刷新 / 改名 / 删除后保持。`_v34_search_test.js` 14/14。
