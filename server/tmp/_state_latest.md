@@ -1,9 +1,17 @@
-# 拾谱 PICKSCORE · 上下文检查点（v0.30.1 当前）
+# 拾谱 PICKSCORE · 上下文检查点（v0.31.0 当前）
 
 > 用途：上下文被压缩 / 换会话时，先读这一份就能接着干。
-> 更新时间：2026-12-21（v0.30.1 试听键盘固定 88 键 + 重复音重击脉冲，纯前端；文档 / PDF / 推送已同步）
+> 更新时间：2026-12-21（v0.31.0 瀑布流试听，独立于试听键盘的第二个可视化功能，纯前端；文档 / PDF / 推送已同步）
 
-## 最新 · 2026-12-21 · v0.30.1 试听键盘：固定 88 键 + 重复音重击脉冲
+## 最新 · 2026-12-21 · v0.31.0 瀑布流试听（独立功能，与试听键盘并存）
+
+- **用户要求**：「再加一个瀑布流试听和上一个区分开来，两个都保留，瀑布流做一个单独的功能」。纯前端，后端只改版本号。
+- **改动**：`web/index.html` 在 `#vkbWrap` **上方**新增 `#wfWrap`（`#wfChk` 开关 + `<canvas id="wfCv">`）；`web/style.css` 新增 `.wfcv`（100%×300px，≤640px 220px）；`web/app.js` 新增 §7.7：`WF_SPEED=150`、`wf` 状态、`wfKeyGeom(W)`、`wfNoteRect(ev,rel,hitY,speed,geom)`、`wfRR`、`wfBuildStrip`、`wfResize`、`wfDraw(rel,preview)`、`wfPreviewEvs`（`playbackTimeline()+buildEvents()`）、`wfDrawIdle`（失败 180ms 重试）、`wfArm/wfClear/wfTick/wfSetOn/wfRender/wfInit`（ResizeObserver）。钩子：`followStart` tick 加 `wfTick`、`startPlayback` 加 `wfArm`、`stopAudio` 加 `wfClear`、`renderScore` 两处加 `wfRender`、`initUI` 末加 `wfInit`；localStorage `ps_wfOn`。
+- **坑**：① 预览最初用 `state.notes.start/dur` 当秒（其实是网格刻度）→ 改用 buildEvents；② 首次布局前画布 0 宽 → ResizeObserver + 重试；③ 瀑布流必须放键盘上方，否则被 sticky 键盘盖住。
+- **验证**：`_test_wf.js` 28/28、`_v31_wf_test.js` 真页面 29/29；`_v30_vkb_test` 35/35、`_v24_live_regress` 16/16、`_v24_export_test` 16/16、`_v24_cancel_test` 33/33、`_v26_edit_test` 40/40、`_v27_test` 23/23、`_v29_features_test` 45/45、`_v22_live` 35/35（首播进度检查改轮询）；Node 9 个全过；截图 `_v31_wf_idle.png` / `_v31_wf_play.png` / `_v31_wf_play2.png`。
+- **版本 / 文档 / 推送**：`_bump.py 0.31.0`（main.py ×27、index.html ×6）；研发日志 / 技术说明书（头部 v0.31.0、前端 6,766 行、app.js 5,726 / index.html 375 / style.css 665、§3.7 瀑布流条、§10.1 标题+v0.31.0 行）/ PDF / README / server README / 本文件；推送脚本 `_push_v310.py`。
+
+## 上一版 · 2026-12-21 · v0.30.1 试听键盘：固定 88 键 + 重复音重击脉冲
 
 - **用户反馈**：「要 88 键的可视化，弹重复音的时候不明显容易让人以为是一直按着」。纯前端，后端只改版本号字符串。
 - **改动**：`web/app.js` §7.6 —— `VKB_LO=21 / VKB_HI=108`，`vkbRangeOf()` 恒返回 `{lo:21,hi:108}`；`vkbRender()` 输出 `<div class="vkb-in">` 内 88 键（52 白 36 黑，白键 `100/52%` 均分，黑键压交界），`#vkbRange` 文案 `88 键 · A0 – C8`；新增 `vkbPulse(midi)`（remove `hit` → `void offsetWidth` → add `hit`）；`pianoTick` 在推入事件时 `started[ev.midi]++`，亮灭 diff 后对本帧新起音且仍在亮的 midi 调 `vkbPulse`。`web/style.css`：`.vkb{overflow-x:auto}`、`.vkb-in{min-width:780px}`、`@keyframes vkbHit`（0.19s 下沉 2.5px + `scaleY(.955)` + `brightness(2.05)` → 1）、`.vkb .pk.hit`、`.pk{transform-origin:50% 0}`。
