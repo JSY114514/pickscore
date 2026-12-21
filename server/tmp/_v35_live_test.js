@@ -53,7 +53,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   const ctl = await ev("(function(){ var f=document.getElementById('fingerChk'), s=document.getElementById('btnShare'), m=document.getElementById('shareMask'); return { f:!!f, fChecked:f&&f.checked, s:!!s, m:!!m, mHidden:m&&m.hidden, st:state.finger, hasUn:!!document.getElementById('shareUnshare'), hasDl:!!document.getElementById('shareDl'), hasOpen:!!document.getElementById('shareOpen') } })()");
   chk('控件齐全：指法勾选框(默认勾) / 分享按钮 / 分享弹窗(默认隐藏)', ctl.f && ctl.fChecked && ctl.s && ctl.m && ctl.mHidden && ctl.st === true && ctl.hasUn && ctl.hasDl && ctl.hasOpen, ctl);
   const verTxt = await ev("(document.getElementById('verTag')||{}).textContent||''");
-  chk('页面版本 v0.35.0', verTxt.indexOf('0.35.0') >= 0, verTxt);
+  chk('页面版本 v0.35.0+', /0\.(35|36)\.\d+/.test(verTxt), verTxt);
 
   // ---------- 2. 曲谱库打开一条 → 指法标注 ----------
   await ev("(function(){ var t=document.querySelector('.tab[data-tab=\"hist\"]'); t.click(); return 'ok' })()");
