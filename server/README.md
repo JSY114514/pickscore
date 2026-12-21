@@ -19,6 +19,7 @@ v0.16 的主线是**拍号**：上一版 15 首压测里拍号只对 6/15，是�
 
 ## 版本记录
 
+- **v0.35.0**：自动指法标注（`hands.assign_fingers`，1–5 指标在简谱数字上方，右手 1 拇指→5 小指 / 左手镜像，三和弦 1·3·5，按 `hand_span` 与 `split_hands`，前缀 `finger` 全链路透传落盘，前端 `#fingerChk` + `ps_finger`）；曲谱分享（`POST/DELETE /api/scores/{sid}/share` 幂等 token + `shares/index.json`、`GET /s/{token}` 只读页含简谱 / 五线谱 / WebAudio 试听、`?dl=1` 离线单文件、`GET /api/share/{token}`；前端导出组分享按钮 + 曲谱库行分享 + 已分享徽标 + 弹窗）。测试 `_v35_api_test.py` 47/47、`_v35_live_test.js` 24/24、`_v35_share_page_test.js` 10/10、`_v35_finger_collide.py` 0 碰撞。
 - **v0.34.3**：大检查。全量回归 11 套单测 + 15 项真页面测试全过；修 `switchHandSpan` 提示文案（6 度内 / 7 度内 / 一个八度）、起止日期颠倒明确提示、`drawHist` 以 DOM 输入值为准、`loadHist` 失败清计数；技术说明书架构章节同步 v0.34.1 手型口径。`_v34_search_test.js` 15/15。
 - **v0.34.2**：曲谱库搜索 + 日期筛选。`.hist-tools` 工具条：`#histSearch` 曲名搜索（输入即过滤、忽略大小写、空格多词 AND、× / Esc 清空）、`#histFrom` / `#histTo` 起止日期 + 快捷按钮今天 / 近 7 天 / 近 30 天 / 清空筛选、`#histCount` 计数；`histFiltered()` 与 `_histDayKey` 按 `updatedAt || createdAt` 本地日期闭区间过滤；无结果空提示；筛选在刷新 / 改名 / 删除后保持。`_v34_search_test.js` 14/14。
 - **v0.34.1**：排谱手型收紧为一个八度。`hands.py` `HAND_SPAN_MAX = 12`、`HAND_SPAN_LIMIT = 12`、`HAND_MAX_KEYS = 3`；`_score` 同刻 / 按住音跨度 >12 每半音 1,000,000、键数 >3 每键 100,000。前端 `state.handSpan` 默认 12、`normHandSpan` 夹 8..12、下拉 8 / 10 / 12；旧库 `handSpan > 12` 打开自动重排。曲谱库同刻超限 280→3。
