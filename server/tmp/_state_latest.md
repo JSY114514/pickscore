@@ -1,9 +1,17 @@
-# 拾谱 PICKSCORE · 上下文检查点（v0.31.0 当前）
+# 拾谱 PICKSCORE · 上下文检查点（v0.31.1 当前）
 
 > 用途：上下文被压缩 / 换会话时，先读这一份就能接着干。
-> 更新时间：2026-12-21（v0.31.0 瀑布流试听，独立于试听键盘的第二个可视化功能，纯前端；文档 / PDF / 推送已同步）
+> 更新时间：2026-12-21（v0.31.1 试听踏板延音自然衰减，纯前端；文档 / PDF / 推送已同步）
 
-## 最新 · 2026-12-21 · v0.31.0 瀑布流试听（独立功能，与试听键盘并存）
+## 最新 · 2026-12-21 · v0.31.1 试听踏板延音自然衰减（循环延音 + 踩住期渐弱 + 按音高阻尼收尾）
+
+- **用户反馈**：「试听有时候混响踏板断的很突兀，不自然，不像真刚那样自然衰减」。纯前端，后端只改版本号。
+- **根因**：① 采样只有 1.25 s（合成）/ 2.0 s（真实），踏板 hold 被截到 0.98×采样长后硬接释放；② 增益顶在峰值直到抬脚才 0.32 s 掉到 0（像拔电源）；③ 释放时间一刀切 0.32 s；④ `pedalEnd(hs+0.03)` 换踏板缝里的起音被判没踩住；⑤ `src.stop` 9 s 上限。
+- **改动**（`web/app.js`）：`buildSample(ctx,T,midi,forceLoop)` / `getSample(ctx,T,midi,forceLoop)`（缓存键 `|L`）按需给短衰减音色算 `flatA/flatB` 稳态循环段；`voice()` 重写：`hs/pe/pedSus/hold` 先算，`needLong` 决定取 `|L` 变体或真实样本 45% 处按缓冲内基频 `f/rate` 整周期循环（`loopStart/loopEnd` 按缓冲秒）；`pedalReleaseOf(midi)`；`hold ≤ 18 s`、`src.stop ≤ st+20 s`；新增纯函数 `mergePedalSpans(list,gap)`、`pedalEndAt(spans,t,catch)`（缝 ≤0.22 s 算踩住）、`voiceLoopPlan(...)`、`voiceEnvPlan(peak,pedSus,looped,hs,pe,hold,rel)`（循环踏板音：`lin peak@0.006 → exp 0.34×peak@decT(min(hold,0.35+0.85×段长)) → [exp 0.13×peak@hold] → exp 0→@hold+rel`）；`pedSpans` 构建改用 `mergePedalSpans(pedSpans,0.03)`，`pedalEnd(t)=pedalEndAt(pedSpans,t,0.22)`。
+- **测试**：`_test_pedal.js` 43/43；`_v32_pedal_test.js` 真页面 21/21（CDP 给 `createGain/createBufferSource` 打桩抓真实增益事件与循环源：3 s 踏板短音 `|L` 循环、5 事件 @2.9/3.04/3.48 s、stop≥3.45 s、低音尾 0.444 s > 高音 0.228 s；缝 0.125 s 起音算踩住；踏板外 4 事件；真实 2.0 s 样本含变速 rate≈0.944 循环点 ls≈0.9 缓冲秒、整周期、stop≥3.9 s）；Node 回归 12 个全过；真页面 `_v31_wf_test` 29/29、`_v30_vkb_test` 35/35、`_v24_live_regress` 16/16、`_v24_export_test` 16/16、`_v24_cancel_test` 33/33、`_v26_edit_test` 40/40、`_v27_test` 23/23、`_v29_features_test` 45/45、`_v22_live` 35/35。
+- **版本 / 文档 / 推送**：`_bump.py 0.31.1`（main.py ×27、index.html ×6）；研发日志 / 技术说明书（头部 v0.31.1、前端 6,845 行、app.js 5,805 / index.html 375 / style.css 665、§3.7 踏板延音条、§10.1 标题+v0.31.1 行）/ PDF / README / server README / 本文件；推送脚本 `_push_v311.py`（15 文件）。
+
+## 上一版 · 2026-12-21 · v0.31.0 瀑布流试听（独立功能，与试听键盘并存）
 
 - **用户要求**：「再加一个瀑布流试听和上一个区分开来，两个都保留，瀑布流做一个单独的功能」。纯前端，后端只改版本号。
 - **改动**：`web/index.html` 在 `#vkbWrap` **上方**新增 `#wfWrap`（`#wfChk` 开关 + `<canvas id="wfCv">`）；`web/style.css` 新增 `.wfcv`（100%×300px，≤640px 220px）；`web/app.js` 新增 §7.7：`WF_SPEED=150`、`wf` 状态、`wfKeyGeom(W)`、`wfNoteRect(ev,rel,hitY,speed,geom)`、`wfRR`、`wfBuildStrip`、`wfResize`、`wfDraw(rel,preview)`、`wfPreviewEvs`（`playbackTimeline()+buildEvents()`）、`wfDrawIdle`（失败 180ms 重试）、`wfArm/wfClear/wfTick/wfSetOn/wfRender/wfInit`（ResizeObserver）。钩子：`followStart` tick 加 `wfTick`、`startPlayback` 加 `wfArm`、`stopAudio` 加 `wfClear`、`renderScore` 两处加 `wfRender`、`initUI` 末加 `wfInit`；localStorage `ps_wfOn`。
