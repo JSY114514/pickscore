@@ -1,9 +1,18 @@
-# 拾谱 PICKSCORE · 上下文检查点（v0.41.0 当前）
+# 拾谱 PICKSCORE · 上下文检查点（v0.42.0 当前）
 
 > 用途：上下文被压缩 / 换会话时，先读这一份就能接着干。
 > 更新时间：2026-12-21（v0.32.0 瀑布流 2.0：预渲染贴图渲染器 + 跟播提前排页，纯前端；文档 / PDF / 推送已同步）
 
-## 最新 · 2026-12-21 · v0.41.0 排谱大优化（连贯双手）+ 转谱任务队列
+## 最新 · 2026-12-22 · v0.42.0 宽和弦自动琶音（滚奏）+ 三连音跨度保护
+
+- **根因**：同刻多音簇在两只 12 半音手下数学上覆盖不了（`6e50ff` 15 处、`ec2b21` 52 处，最优切分仍有单手 15–17+ 半音）；三连音后处理无条件整组同手也可能制造超限手型。
+- **`server/hands.py`**：新增 `arp_chords(notes, hand_span=0, hands=None)`，按同手同起音分桶、跨度 > `norm_span` 即返回下标组；`split_hands` 第 4 步三连音归并后校验受影响起音时刻同手跨度，超限回滚（手动锁定不变）。
+- **三端渲染**：`jianpu.py` `_Item.arp` + `_layout(span_max)` + `_acc_pad/_item_w` 让位 `ARP_W=8` + `_draw_item` 左侧竖向波浪线；`main.py:build_abc token_of` 加 `!arpeggio!`；`xml_gen.py:build_score_xml` 首个音加 `<arpeggiate/>`。
+- **前端**：`web/app.js splitHands` 第 4 步同步跨度回滚；`web/index.html` 手型提示更新 v0.42.0。
+- **测试**：`_test_arp.py` 16/16（合成判据 + 三连音回滚 + 曲库三端计数），`_test_hand_span.py/.js` 25/25 前后端逐位一致。
+- **版本**：`_bump.py 0.42.0`；`_doc_v42.py` + `_md2html.py` + PDF。
+
+## 上一版 · 2026-12-21 · v0.41.0 排谱大优化（连贯双手）+ 转谱任务队列
 
 - **后端 `server/hands.py`**：`split_hands` 改为 beam search（`HAND_BEAM=12`），状态 `(cost, serial, pos1, pos2, act1, act2, nodeId)` 整段回溯；`HAND_COMFORT_CAP=8` / `HAND_COMFORT_W=90`（同刻 / 按住并集超舒服区平方罚），`HAND_KEYS_W=900`（>3 键软罚）/ `HAND_KEYS_HARD=5`，`HAND_MOVE_FREE=5` / `HAND_MOVE_W=8` / `HAND_LEAP_SAFE=12` / `HAND_LEAP_W=300`，`HAND_REG_W=30`，物理硬上限 `HAND_SPAN_MAX=12`、交叉 20000+500×、前瞻 60000；三连音整组同手，组内锁定音优先、手动锁永不被改写。
 - **前端 `web/app.js`**：`splitHands` 同一套整数代价与束宽（7 首曲库 MD5 前后端一致）；新增转谱队列 `JOB.queue` / `JOB.running`、`enqueueAudioFile` / `pumpQueue` / `runAudioItem` / `renderQueue` / `cancelQueuedItem` / `initJobQueueUI`、指针拖拽排序（仅 queued 行 `.qhandle`）、`handleFiles` 多文件异步入队、`handleFile` 音频早路由入队。`index.html` 新增 `#jobQueue`、`fileInput multiple`；`style.css` 追加队列样式与 ≤640px 适配。
