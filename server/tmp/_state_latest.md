@@ -1,9 +1,18 @@
-# 拾谱 PICKSCORE · 上下文检查点（v0.44.0 当前）
+# 拾谱 PICKSCORE · 上下文检查点（v0.45.0 当前）
 
 > 用途：上下文被压缩 / 换会话时，先读这一份就能接着干。
 > 更新时间：2026-12-21（v0.32.0 瀑布流 2.0：预渲染贴图渲染器 + 跟播提前排页，纯前端；文档 / PDF / 推送已同步）
 
-## 最新 · 2026-12-22 · v0.44.0 跟弹练习（电脑键盘 / 88 键点击 + 实时评分）
+## 最新 · 2026-12-22 · v0.45.0 跟弹练习 2.0（最佳成绩 + 错音重练 + A–B 循环）
+
+- **目标**：把 follow 跟弹从“能打分”补成“能复盘、能重复练”。
+- **前端**：`web/app.js` §7.6.1 增 `practiceStoreKey / practiceAccuracy / practiceLoadBest / practiceSaveBest / practiceFinish / practiceRetryMiss / practiceScoreChanged`；`practice` 加 `best/done/skipped/finished/missedT`；`renderScore` 两处调 `practiceScoreChanged` 刷新换谱后的最佳。
+- **交互**：`ps_practice_best`（localStorage）按曲保存 `acc/combo/runs/lastAcc/at`（`id:<scoreId>` 优先，未建档用标题+音符指纹）；完成后提示准确率/最大连击/漏/新纪录；有漏音显示 `#prRetryMiss`「错音重练」从首个漏音 `from` 重播；A–B 循环每遍单独计分、最佳保留。
+- **UI**：`web/index.html` 加 `#prBest`、`#prRetryMiss`、`.pr-acts`；`web/style.css` 加 `#prBest` 浅蓝、`.pr-acts` 与手机端按钮靠右。
+- **测试**：`_v45_practice2_test.js` 18/18；`_v44_practice_test.js` 14/14；`node --check web/app.js`。
+- **版本**：`_bump.py 0.45.0`；`_doc_v45.py` + `_md2html.py` + PDF；`_push_v45.py`。
+
+## 上一版 · 2026-12-22 · v0.44.0 跟弹练习（电脑键盘 / 88 键点击 + 实时评分）
 
 - **目标**：对齐虫虫钢琴的跟弹练习，听完自己弹并实时打分。
 - **前端**：`web/app.js` 新增 §7.6.1（在 vkbInit 之后、瀑布流之前）：`PR_KEYMAP`（KeyZ..KeyM=0..11，KeyQ..KeyU=12..23，KeyI..KeyP=24..28）、`practice` 状态、`practiceArm/practiceSkipTo/practicePress/practiceTick/practiceReset/practiceSetOn/practiceInit`；`vkbArm` 调 `practiceArm`，`vkbInit` 调 `practiceInit`，`pianoTick` 旁新增 `practiceTick`，`vkb` pointerdown 调 `practicePress`。
