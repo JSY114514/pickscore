@@ -5980,6 +5980,8 @@ function finish(notes, opt){
   renderJianpuView();
   setView(state.view || 'staff');
   document.getElementById('result').classList.add('on');
+  /* v0.46.0：手机离线版没有后端，MIDI / 本地识别结果自动存进本机曲谱库 */
+  if (BACKEND_OK === false){ try { localSaveCurrent(); } catch (e) { console.warn(e) } }
   document.getElementById('result').scrollIntoView({behavior:'smooth', block:'start'});
 }
 
@@ -5989,15 +5991,22 @@ var BACKEND_OK = null;
 // 探一次后端在不在：本地由 FastAPI 托管时它在，纯静态托管时它不在
 function probeBackend(){
   if (BACKEND_OK !== null) return Promise.resolve(BACKEND_OK);
+  function markStatic(){
+    BACKEND_OK = false;
+    var t = document.getElementById('verTag');
+    if (t) t.textContent = 'v0.46.0 · 手机离线版';
+    return false;
+  }
   return fetch('api/health', { cache: 'no-store' })
     .then(function(r){ return r.ok ? r.json() : null })
     .then(function(j){
-      BACKEND_OK = !!(j && j.ok);
+      if (!(j && j.ok)) return markStatic();
+      BACKEND_OK = true;
       var t = document.getElementById('verTag');
-      if (t) t.textContent = BACKEND_OK ? ('v' + (j.version || '0.4.6') + ' · 本地后端') : '静态模式';
-      return BACKEND_OK;
+      if (t) t.textContent = 'v' + (j.version || '0.46.0') + ' · 本地后端';
+      return true;
     })
-    .catch(function(){ BACKEND_OK = false; return false });
+    .catch(function(){ return markStatic() });
 }
 
 // 把后端返回的结果直接铺到界面上（ABC 由后端生成好了）
@@ -6439,11 +6448,13 @@ async function handleFile(file){
       // autoSave=true：这是用户刚拖进来的 MIDI，值得在曲谱库里留一份。
       /* v0.24.0：上一首的 /api/rebuild 还在路上（editBusy）时等它作废再补，不然这次重排直接被 return 掉 */
       var gMid = scoreGen;
-      (function tryRb(n){
-        if (gMid !== scoreGen) return;
-        if (editBusy){ if (n < 24) setTimeout(function(){ tryRb(n + 1) }, 250); return; }
-        rebuildScore(null, true, true);
-      })(0);
+      if (BACKEND_OK !== false){
+        (function tryRb(n){
+          if (gMid !== scoreGen) return;
+          if (editBusy){ if (n < 24) setTimeout(function(){ tryRb(n + 1) }, 250); return; }
+          rebuildScore(null, true, true);
+        })(0);
+      }
       setTimeout(warmReal, 900);     /* v0.23.0：拖 MIDI 进来也趁闲时预热音色，点试听不用等 */
 
     } else if (await probeBackend()){
@@ -6571,9 +6582,184 @@ function _fmtWhen(t){
 var _histCache = [];
 var _histLoading = false;
 
+/* ---------- v0.46.0 手机离线版：本地曲谱库（IndexedDB） ----------
+   纯静态托管 / PWA 没有后端，曲谱就存在手机浏览器本地的 pickscore_local 库里：
+   导入 MIDI 或本地音频识别完成后自动存一份；曲谱库支持打开、改名、删除和搜索/日期筛选。
+   数据只在本机，不上传；清除浏览器数据会一起清掉。 */
+var LOCAL_DB = 'pickscore_pwa', LOCAL_STORE = 'scores';
+var _localDbPromise = null;
+function _localDb(){
+  if (_localDbPromise) return _localDbPromise;
+  _localDbPromise = new Promise(function(res, rej){
+    if (!window.indexedDB) return rej(new Error('IndexedDB 不可用'));
+    var rq = indexedDB.open(LOCAL_DB, 1);
+    rq.onupgradeneeded = function(){
+      var db = rq.result;
+      if (!db.objectStoreNames.contains(LOCAL_STORE)) db.createObjectStore(LOCAL_STORE, { keyPath: 'id' });
+    };
+    rq.onsuccess = function(){ res(rq.result) };
+    rq.onerror = function(){ rej(rq.error || new Error('打开本地曲库失败')) };
+  });
+  return _localDbPromise;
+}
+function _localAll(){
+  return _localDb().then(function(db){
+    return new Promise(function(res, rej){
+      var tx = db.transaction(LOCAL_STORE, 'readonly');
+      var rq = tx.objectStore(LOCAL_STORE).getAll();
+      rq.onsuccess = function(){ res(rq.result || []) };
+      rq.onerror = function(){ rej(rq.error || new Error('读取本地曲库失败')) };
+    });
+  });
+}
+function _localGet(id){
+  return _localDb().then(function(db){
+    return new Promise(function(res, rej){
+      var tx = db.transaction(LOCAL_STORE, 'readonly');
+      var rq = tx.objectStore(LOCAL_STORE).get(id);
+      rq.onsuccess = function(){ res(rq.result || null) };
+      rq.onerror = function(){ rej(rq.error || new Error('读取失败')) };
+    });
+  });
+}
+function _localPut(blob){
+  return _localDb().then(function(db){
+    return new Promise(function(res, rej){
+      var tx = db.transaction(LOCAL_STORE, 'readwrite');
+      tx.objectStore(LOCAL_STORE).put(blob);
+      tx.oncomplete = function(){ res(blob.id) };
+      tx.onerror = function(){ rej(tx.error || new Error('保存本地曲谱失败')) };
+      tx.onabort = function(){ rej(tx.error || new Error('保存被中止')) };
+    });
+  });
+}
+function _localDelete(id){
+  return _localDb().then(function(db){
+    return new Promise(function(res, rej){
+      var tx = db.transaction(LOCAL_STORE, 'readwrite');
+      tx.objectStore(LOCAL_STORE).delete(id);
+      tx.oncomplete = function(){ res(true) };
+      tx.onerror = function(){ rej(tx.error || new Error('删除失败')) };
+    });
+  });
+}
+function _localMeta(blob){
+  var r = blob.result || {};
+  var notes = r.notes || [];
+  return {
+    id: blob.id,
+    title: blob.title || '未命名',
+    noteCount: notes.length,
+    keyName: r.keyName || 'C',
+    bpm: r.bpm || 100,
+    timeSig: r.timeSig || { beats: 4, unit: 4 },
+    audioSec: 0,
+    updatedAt: blob.updatedAt || blob.createdAt || 0,
+    createdAt: blob.createdAt || 0,
+    sizeKB: Math.max(1, Math.round(JSON.stringify(blob).length / 1024)),
+    shared: false,
+    local: true
+  };
+}
+function _localRefreshCache(){
+  return _localAll().then(function(blobs){
+    _histCache = blobs.map(_localMeta).sort(function(a, b){
+      return (b.updatedAt || 0) - (a.updatedAt || 0);
+    });
+    return _histCache;
+  });
+}
+function _localLoadHist(){
+  _histLoading = true;
+  var box = document.getElementById('histList');
+  if (box) box.innerHTML = '<div class="hist-empty">读取中…</div>';
+  return _localRefreshCache().then(function(){
+    _histLoading = false;
+    drawHist();
+  }).catch(function(e){
+    _histLoading = false;
+    var hc = document.getElementById('histCount');
+    if (hc) hc.textContent = '';
+    if (box) box.innerHTML = '<div class="hist-empty">本地曲库不可用：' + (e && e.message ? e.message : e) +
+      '<br>可能是浏览器隐私模式禁用了本地存储。</div>';
+  });
+}
+function localSaveCurrent(){
+  if (!state.abc || !state.notes || !state.notes.length) return Promise.resolve('');
+  var oldId = (state.scoreId && state.scoreId.indexOf('loc') === 0) ? state.scoreId : '';
+  return (oldId ? _localGet(oldId) : Promise.resolve(null)).then(function(old){
+    var now = Math.floor(Date.now() / 1000);
+    var id = oldId || ('loc' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6));
+    var blob = {
+      id: id,
+      title: state.title || '未命名',
+      createdAt: (old && old.createdAt) || now,
+      updatedAt: now,
+      result: {
+        abc: state.abc,
+        notes: state.notes,
+        bpm: state.bpm || 100,
+        keyName: state.keyName || 'C',
+        keyFifths: state.keyFifths || 0,
+        timeSig: state.timeSig || { beats: 4, unit: 4 },
+        gridSubdiv: state.gridSubdiv || 4,
+        totalUnits: state.duration || 0,
+        hand: state.handMode || 'both',
+        barsPerLine: state.barsPerLine || 0,
+        handSpan: state.handSpan || 12,
+        finger: !!state.finger,
+        jianpuSvg: null,
+        lyrics: state.lyrics || '',
+        marks: state.marks || null,
+        chords: state.chords || [],
+        pedals: state.pedals || [],
+        tempos: state.tempos || null,
+        gridTimes: state.gridTimes || null,
+        engine: 'local',
+        engineLabel: '本地 PWA',
+        scoreId: id
+      }
+    };
+    return _localPut(blob).then(function(){
+      state.scoreId = id;
+      return _localRefreshCache().then(function(){
+        if (document.getElementById('histList')) drawHist();
+        return id;
+      });
+    });
+  }).catch(function(e){
+    console.warn('本地曲库保存失败', e);
+    return '';
+  });
+}
+function localOpenHistScore(id, my){
+  var box = document.getElementById('histList');
+  return _localGet(id).then(function(blob){
+    if (my !== _histOpenSeq) return;
+    if (!blob) throw new Error('本地曲谱不存在');
+    if (box) box.style.opacity = '';
+    var res = blob.result || {};
+    res.scoreId = blob.id;
+    res.shareToken = '';
+    applyBackendResult(res, blob.title);
+    drawHist();
+    var sec = document.getElementById('result');
+    if (sec) sec.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }).catch(function(e){
+    if (my !== _histOpenSeq) return;
+    if (box) box.style.opacity = '';
+    alert('这条谱打不开：' + (e && e.message ? e.message : e));
+  });
+}
+
 function loadHist(){
   var box = document.getElementById('histList');
   if (!box || _histLoading) return;
+  if (BACKEND_OK === null){
+    probeBackend().then(function(){ loadHist() });
+    return;
+  }
+  if (BACKEND_OK === false){ _localLoadHist(); return; }
   _histLoading = true;
   box.innerHTML = '<div class="hist-empty">读取中…</div>';
   fetch(API_BASE + '/api/scores', { cache: 'no-store' })
@@ -6744,7 +6930,7 @@ function drawHist(){
     bDel.addEventListener('click', function(){ delHistScore(it) });
     act.appendChild(bOpen);
     act.appendChild(bRen);
-    act.appendChild(bSha);
+    if (BACKEND_OK !== false) act.appendChild(bSha);
     act.appendChild(bDel);
 
     row.appendChild(main);
@@ -6760,6 +6946,7 @@ function openHistScore(id){
   var my = ++_histOpenSeq;
   stopAudio();
   var box = document.getElementById('histList');
+  if (BACKEND_OK === false){ localOpenHistScore(id, my); return; }
   if (box) box.style.opacity = '.55';
   fetch(API_BASE + '/api/scores/' + encodeURIComponent(id), { cache: 'no-store' })
     .then(function(r){ if (!r.ok) throw new Error('HTTP ' + r.status); return r.json() })
@@ -6801,6 +6988,23 @@ function startRenameHist(it, ti){
     done = true;
     var v = (inp.value || '').replace(/\s+/g, ' ').trim().slice(0, 60);
     if (!save || !v || v === old){ drawHist(); return }
+    if (BACKEND_OK === false){
+      _localGet(it.id).then(function(blob){
+        if (!blob) throw new Error('本地曲谱不存在');
+        blob.title = v;
+        blob.updatedAt = Math.floor(Date.now() / 1000);
+        return _localPut(blob);
+      }).then(function(){
+        if (state.scoreId === it.id){
+          state.title = v;
+          var rt0 = document.getElementById('resTitle');
+          if (rt0) rt0.textContent = v;
+        }
+        return _localRefreshCache();
+      }).then(function(){ drawHist() })
+      .catch(function(e){ alert('改名失败：' + (e && e.message ? e.message : e)); drawHist() });
+      return;
+    }
     fetch(API_BASE + '/api/scores/' + encodeURIComponent(it.id), {
       method: 'PATCH', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ title: v })
@@ -6828,6 +7032,14 @@ function startRenameHist(it, ti){
 
 function delHistScore(it){
   if (!confirm('删除「' + (it.title || '未命名') + '」？删了就找不回来了。')) return;
+  if (BACKEND_OK === false){
+    _localDelete(it.id).then(function(){
+      if (state.scoreId === it.id) state.scoreId = '';
+      _histCache = _histCache.filter(function(x){ return x.id !== it.id });
+      drawHist();
+    }).catch(function(e){ alert('删除失败：' + (e && e.message ? e.message : e)) });
+    return;
+  }
   fetch(API_BASE + '/api/scores/' + encodeURIComponent(it.id), { method: 'DELETE' })
     .then(function(r){ if (!r.ok) throw new Error('HTTP ' + r.status); return r.json() })
     .then(function(){
@@ -7008,11 +7220,11 @@ function shareCurrentScore(){
     toastEdit && toastEdit('还没有曲谱可以分享，先传一段音频或 MIDI');
     return;
   }
-  if (state.scoreId){ requestShare(state.scoreId, state.title || '未命名'); return; }
   if (BACKEND_OK === false){
-    toastEdit && toastEdit('分享要本地后端在跑（server\\启动.bat）');
+    toastEdit && toastEdit('手机离线版暂不支持生成分享链接；可以先导出简谱长图发给别人');
     return;
   }
+  if (state.scoreId){ requestShare(state.scoreId, state.title || '未命名'); return; }
   if (editBusy){
     toastEdit && toastEdit('谱面正在重排，稍等一秒再点分享');
     return;
@@ -7646,6 +7858,47 @@ function initUI(){
   initJpPubUI();                                     /* v0.39.0：歌词 · 反复 / 跳房子 / 跳转记号 */
   bindJpEdit();                                      /* v0.36.0：点简谱改谱 */
   bindEditKeys();                                    /* v0.36.0：改谱键盘快捷键 */
+  initPwa();                                         /* v0.46.0：手机 PWA 安装入口 + 离线 Service Worker */
+}
+
+/* v0.46.0 手机 PWA：
+   · 安卓 Chrome / Edge：捕获 beforeinstallprompt，点「安装 App」直接弹出安装；
+   · iPhone / iPad：Safari 底部「分享 → 添加到主屏幕」（浏览器不允许网页主动弹安装框，给步骤提示）；
+   · Service Worker 负责静态资源离线缓存，首次打开后断网也能看谱 / 试听 / 跟弹。 */
+var _pwaDeferredPrompt = null;
+function initPwa(){
+  var standalone = (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) ||
+                   navigator.standalone === true;
+  if (standalone) document.body.classList.add('standalone');
+  var bi = document.getElementById('btnInstall');
+  window.addEventListener('beforeinstallprompt', function(e){
+    e.preventDefault();
+    _pwaDeferredPrompt = e;
+  });
+  if (bi){
+    if (standalone) bi.hidden = true;
+    else bi.hidden = false;
+    bi.addEventListener('click', function(){
+      if (_pwaDeferredPrompt){
+        var ev = _pwaDeferredPrompt;
+        _pwaDeferredPrompt = null;
+        try { ev.prompt() } catch (e) {}
+        if (ev.userChoice && ev.userChoice.then) ev.userChoice.then(function(){ bi.hidden = true });
+        return;
+      }
+      var ua = navigator.userAgent || '';
+      if (/iPhone|iPad|iPod/i.test(ua) || (/Macintosh/i.test(ua) && navigator.maxTouchPoints > 1)){
+        alert('iPhone / iPad：点 Safari 底部中间的「分享」按钮，往下滑选「添加到主屏幕」，就会出现在桌面上。');
+      } else {
+        alert('安卓手机：点浏览器右上角菜单（⋮），选「安装应用」或「添加到主屏幕」。');
+      }
+    });
+  }
+  if ('serviceWorker' in navigator){
+    try {
+      navigator.serviceWorker.register('./sw.js').catch(function(){});
+    } catch (e) {}
+  }
 }
 
 var DEMO_ABC = [
