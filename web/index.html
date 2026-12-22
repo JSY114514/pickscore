@@ -7,14 +7,14 @@
 <title>拾谱 · 把声音变成谱子</title>
 <link rel="preconnect" href="https://miaoda.feishu.cn" crossorigin>
 <link rel="stylesheet" href="https://miaoda.feishu.cn/fonts/css2?family=Noto+Serif+SC:wght@500;700;900&family=Noto+Sans+SC:wght@300;400;500;700&display=swap">
-<link rel="stylesheet" href="./style.css?v=0.43.0">
+<link rel="stylesheet" href="./style.css?v=0.44.0">
 </head>
 
 <body>
 <header class="nav">
   <div class="wrap nav-in">
     <div class="brand"><span class="dot"></span>拾谱 <em>PICKSCORE</em></div>
-    <div class="nav-links"><span>把声音变成谱子</span><span id="verTag">v0.43.0</span></div>
+    <div class="nav-links"><span>把声音变成谱子</span><span id="verTag">v0.44.0</span></div>
   </div>
 </header>
 
@@ -271,7 +271,19 @@
           <span class="vkb-range" id="vkbRange"></span>
           <span class="vkb-legend"><i class="r"></i>右手<i class="l"></i>左手</span>
           <em class="vkb-tip" id="vkbTip">试听时亮起正在弹的键 · 点琴键可以试音</em>
+          <label class="vkb-chk" title="跟弹练习：播放时用电脑键盘或点琴键跟着弹，按拍点实时打分（完美 / 不错 / 漏 / 错 + 连击 + 准确率）；Z–M = 低八度，Q–U = 高八度，[ ] 换八度"><input type="checkbox" id="practiceChk"><span>跟弹练习</span></label>
           <label class="vkb-chk" title="显示 / 隐藏试听键盘"><input type="checkbox" id="vkbChk" checked><span>显示键盘</span></label>
+        </div>
+        <div class="prbar" id="prBar" hidden>
+          <span class="pr-item">准确率 <b id="prAcc">--</b></span>
+          <span class="pr-item">完美 <b id="prPerfect">0</b></span>
+          <span class="pr-item">不错 <b id="prGood">0</b></span>
+          <span class="pr-item">漏 <b id="prMiss">0</b></span>
+          <span class="pr-item">错 <b id="prWrong">0</b></span>
+          <span class="pr-item">连击 <b id="prCombo">0</b></span>
+          <span class="pr-oct" id="prOct">键盘 C3–E5</span>
+          <em class="pr-tip" id="prTip">Z–M 低八度 · Q–U 高八度 · [ ] 换八度</em>
+          <button class="btn ghost pr-reset" id="prReset" type="button" title="重新开始跟弹统计（从头播放）">重来</button>
         </div>
         <div class="vkb" id="vkb"></div>
       </div>
@@ -389,7 +401,7 @@
   </section>
 
   <div class="wrap foot">
-    <span>拾谱 PICKSCORE · v0.43.0</span>
+    <span>拾谱 PICKSCORE · v0.44.0</span>
     <span>Transkun 转录（音符 F1 0.988）· 自研简谱渲染 · 双手大谱表与踏板</span>
   </div>
 </main>
@@ -453,6 +465,6 @@
   </div>
 </div>
 
-<script src="./app.js?v=0.43.0"></script>
+<script src="./app.js?v=0.44.0"></script>
 </body>
 </html>
