@@ -1188,3 +1188,207 @@ body.standalone .work{padding-top:18px}
   .qtag{display:none}
   .qcbtn{padding:7px 10px}
 }
+
+/* ===================== v0.54.0 动效系统 =====================
+   原则：
+   · 进场 / 反馈只动 transform + opacity（合成层），不碰 width / top / left；
+   · 状态过渡写明确属性，不用 transition:all，避免误触发布局；
+   · 长列表 / 播放中高频路径不强制回流（vkb 重击改 WAAPI，瀑布流复用帧内布局）；
+   · 统一缓动与时长，并在 prefers-reduced-motion 下整体降级。 */
+:root{
+  --ease-out:cubic-bezier(.22,1,.36,1);
+  --ease-soft:cubic-bezier(.4,0,.2,1);
+  --ease-spring:cubic-bezier(.2,.9,.28,1.12);
+  --dur-1:.14s;
+  --dur-2:.22s;
+  --dur-3:.34s;
+}
+
+@keyframes riseIn{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+@keyframes panelIn{from{opacity:0;transform:translateY(7px)}to{opacity:1;transform:none}}
+@keyframes sheetIn{from{opacity:0;transform:translateY(32px) scale(.99)}to{opacity:1;transform:none}}
+@keyframes maskIn{from{opacity:0}to{opacity:1}}
+@keyframes editorIn{from{opacity:0;transform:translateY(5px) scale(.985)}to{opacity:1;transform:none}}
+@keyframes hintPop{from{transform:translateY(-2px) scale(1.008);opacity:.86}to{transform:none;opacity:1}}
+@keyframes barSheen{from{transform:translateX(-100%)}to{transform:translateX(100%)}}
+@keyframes midiPing{0%{transform:scale(.55);opacity:.75}70%,100%{transform:scale(1.9);opacity:0}}
+@keyframes qWrapIn{from{opacity:0;transform:translateY(-6px)}to{opacity:1;transform:none}}
+@keyframes qRowIn{from{opacity:0;transform:translateY(-5px)}to{opacity:1;transform:none}}
+@keyframes qSettle{0%{transform:scale(1.012);box-shadow:0 6px 18px -6px rgba(111,227,196,.55)}100%{transform:none;box-shadow:none}}
+@keyframes prTgtGlow{from{opacity:.36;transform:scale(.96)}to{opacity:1;transform:scale(1)}}
+@keyframes prTgtDot{from{transform:scale(.86);opacity:.7}to{transform:scale(1.22);opacity:1}}
+
+/* 首屏：轻量错峰上浮，不拖慢可交互时间 */
+@media (prefers-reduced-motion: no-preference){
+  .hero .tag{animation:riseIn .42s var(--ease-out) both}
+  .hero h1{animation:riseIn .52s var(--ease-out) .04s both}
+  .hero .sub{animation:riseIn .52s var(--ease-out) .1s both}
+  .work{animation:riseIn .5s var(--ease-out) .12s both}
+}
+
+/* 标签 / 面板 / 卡片 */
+.tab{
+  transition:color var(--dur-2) var(--ease-out),background-color var(--dur-2) var(--ease-out),
+    border-color var(--dur-2) var(--ease-out),box-shadow var(--dur-2) var(--ease-out),transform var(--dur-1) var(--ease-soft);
+}
+.tab:active{transform:scale(.985)}
+.tab.on{box-shadow:inset 0 1px 0 rgba(255,255,255,.08),0 8px 20px -14px rgba(111,227,196,.5)}
+.panel.on{animation:panelIn var(--dur-3) var(--ease-out) both}
+.result.on{animation:panelIn .38s var(--ease-out) both}
+
+/* 上传区 */
+.drop{
+  transition:border-color var(--dur-2) var(--ease-soft),background-color var(--dur-2) var(--ease-soft),
+    box-shadow .28s var(--ease-out),transform var(--dur-2) var(--ease-out);
+}
+.drop:hover{transform:translateY(-1px)}
+.drop.hot{transform:scale(1.006)}
+.drop .ico{display:block;transition:transform .3s var(--ease-spring)}
+.drop:hover .ico,.drop.hot .ico{transform:translateY(-3px) scale(1.07)}
+
+/* 输入 / 按钮 / 分段 / 勾选 */
+input[type=text]{transition:border-color .18s var(--ease-soft),background-color .18s var(--ease-soft),box-shadow .18s var(--ease-soft)}
+input[type=text]:focus{box-shadow:0 0 0 3px rgba(140,180,255,.12)}
+.btn{
+  transition:background-color .18s var(--ease-soft),border-color .18s var(--ease-soft),color .18s var(--ease-soft),
+    transform var(--dur-1) var(--ease-out),box-shadow .2s var(--ease-out);
+}
+.btn:hover{box-shadow:0 8px 22px -14px rgba(0,0,0,.85)}
+.btn:active{transform:translateY(0) scale(.985)}
+.btn.primary:hover{filter:none;box-shadow:0 16px 38px -12px rgba(111,227,196,.8);transform:translateY(-1px) scale(1.01)}
+.btn.primary:active{transform:translateY(0) scale(.985)}
+.btn:focus-visible,button:focus-visible,a:focus-visible,select:focus-visible,input:focus-visible,textarea:focus-visible{
+  outline:2px solid rgba(111,227,196,.75);outline-offset:2px;
+}
+.viewseg button{transition:color .16s var(--ease-soft),background-color .16s var(--ease-soft),transform .1s var(--ease-soft)}
+.viewseg button:active{transform:scale(.97)}
+.viewseg button.on{box-shadow:inset 0 1px 0 rgba(255,255,255,.08),0 4px 12px -8px rgba(0,0,0,.7)}
+.tools select,.tools .speedbox{transition:border-color .18s var(--ease-soft),background-color .18s var(--ease-soft)}
+.chip{
+  transition:color .18s var(--ease-soft),border-color .18s var(--ease-soft),background-color .18s var(--ease-soft),
+    transform .12s var(--ease-soft);
+}
+.chip:active{transform:scale(.985)}
+.chip input{transition:background-color .15s var(--ease-soft),border-color .15s var(--ease-soft)}
+.pbtn,.share-x,.hist-x,.jppub-del,.qcbtn,.hist-chip,.hist-row .hb{
+  transition:background-color .16s var(--ease-soft),border-color .16s var(--ease-soft),color .16s var(--ease-soft),
+    transform .1s var(--ease-soft),box-shadow .16s var(--ease-out);
+}
+.pbtn:active,.share-x:active,.hist-x:active,.jppub-del:active,.qcbtn:active,.hist-chip:active,.hist-row .hb:active{
+  transform:scale(.95);
+}
+
+/* 进度 / 流水线 / 提示 */
+.bar i{position:relative;overflow:hidden;transition:width .34s var(--ease-out)}
+.progress.on .bar i::after{
+  content:"";position:absolute;inset:0;pointer-events:none;
+  background:linear-gradient(90deg,transparent,rgba(255,255,255,.55),transparent);
+  transform:translateX(-100%);animation:barSheen 1.6s var(--ease-soft) infinite;
+}
+.pipe span{
+  transition:color var(--dur-2) var(--ease-soft),background-color var(--dur-2) var(--ease-soft),
+    border-color var(--dur-2) var(--ease-soft),opacity var(--dur-2) var(--ease-soft),transform var(--dur-2) var(--ease-soft);
+}
+.edithint{transition:background-color .25s var(--ease-soft),color .25s var(--ease-soft),border-color .25s var(--ease-soft),box-shadow .25s var(--ease-out)}
+.edithint.on{background:#DCEBFA;color:#1D4A6B;box-shadow:0 0 0 3px rgba(140,200,255,.16)}
+
+/* 曲谱库 */
+.hist-list{animation:panelIn .26s var(--ease-out)}
+.hist-row{
+  transition:background-color .16s var(--ease-soft),border-color .16s var(--ease-soft),
+    box-shadow .16s var(--ease-out),transform .12s var(--ease-soft);
+}
+.hist-row:hover{box-shadow:inset 2px 0 0 rgba(111,227,196,.55)}
+.hist-row:active{transform:scale(.997)}
+.hist-chip.on{box-shadow:0 0 0 2px rgba(111,227,196,.1)}
+
+/* MIDI 状态条：已连接呼吸环 / 忙碌脉冲 */
+.midi-bar{transition:border-color var(--dur-2) var(--ease-soft),background-color var(--dur-2) var(--ease-soft),box-shadow var(--dur-2) var(--ease-out)}
+.midi-bar.on{box-shadow:0 0 18px -12px rgba(111,227,196,.7)}
+.midi-dot{position:relative;transition:background-color var(--dur-2) var(--ease-soft),box-shadow var(--dur-2) var(--ease-soft)}
+.midi-dot::after{
+  content:"";position:absolute;inset:-3px;border-radius:50%;pointer-events:none;opacity:0;
+  border:1px solid rgba(111,227,196,.65);
+}
+.midi-bar.on .midi-dot::after{animation:midiPing 2s var(--ease-out) infinite}
+.midi-bar.busy .midi-dot{animation:pipePulse 1.1s ease-in-out infinite}
+
+/* 88 键键盘：重击改用 WAAPI（.hit 仍打标，兼容测试与无 WAAPI 环境用 .hitcss 兜底） */
+@keyframes vkbHit{
+  0%{transform:translateY(2.5px) scaleY(.955)}
+  55%{transform:translateY(0) scaleY(1.02)}
+  100%{transform:none}
+}
+.vkb .pk.hit{animation:none}
+.vkb .pk.hit.hitcss{animation:vkbHit .19s var(--ease-out) both}
+.vkb .pk.tgt::before{
+  content:"";position:absolute;inset:1px;border-radius:inherit;pointer-events:none;opacity:0;
+  background:radial-gradient(ellipse at 50% 82%,rgba(255,226,166,.72),rgba(255,226,166,0) 72%);
+}
+.vkb .bk.tgt::before{
+  background:radial-gradient(ellipse at 50% 78%,rgba(255,214,130,.7),rgba(255,214,130,0) 75%);
+}
+.vkb .pk.tgt.tgtNow{
+  animation:none;filter:none;
+  box-shadow:inset 0 0 14px rgba(255,226,166,.35);
+}
+.vkb .bk.tgt.tgtNow{box-shadow:inset 0 0 12px rgba(255,226,166,.55),0 0 12px rgba(255,226,166,.35)}
+.vkb .pk.tgt.tgtNow::before{opacity:1;animation:prTgtGlow .52s ease-in-out infinite alternate}
+.vkb .pk.tgt.tgtNow::after{opacity:1;animation:prTgtDot .42s ease-in-out infinite alternate}
+
+/* 跟弹 HUD */
+.prbar{
+  transition:border-color .24s var(--ease-out),background-color .24s var(--ease-out),box-shadow .24s var(--ease-out);
+}
+.prbar.pr-good{box-shadow:inset 0 0 0 1px rgba(111,227,196,.25),0 0 16px -8px rgba(111,227,196,.5)}
+.prbar.pr-bad{box-shadow:inset 0 0 0 1px rgba(255,154,168,.25),0 0 16px -8px rgba(255,154,168,.5)}
+.pr-prog i{transition:width .2s var(--ease-out)}
+.pr-seg{
+  transition:background-color .16s var(--ease-soft),border-color .16s var(--ease-soft),
+    box-shadow .16s var(--ease-out),transform .12s var(--ease-out);
+}
+.pr-seg:active{transform:scaleY(.72)}
+
+/* 改谱面板 */
+.note-edit{animation:editorIn .18s var(--ease-out) both}
+.note-edit button{
+  transition:background-color .15s var(--ease-soft),border-color .15s var(--ease-soft),color .15s var(--ease-soft),
+    transform .1s var(--ease-soft);
+}
+.note-edit button:active{transform:scale(.96)}
+.note-edit .ne-key{transition:background-color .1s var(--ease-soft),transform .08s var(--ease-soft)}
+.note-edit .ne-key:active{transform:scale(.975)}
+
+/* 分享 / 歌词反复杂记弹窗：遮罩淡入 + 桌面上浮弹簧，手机底部抽屉 */
+.share-mask:not([hidden]){animation:maskIn .2s var(--ease-out) both}
+.share-dlg{animation:shareIn .28s var(--ease-spring) both}
+@keyframes shareIn{from{opacity:0;transform:translateY(12px) scale(.975)}to{opacity:1;transform:none}}
+@media(max-width:560px){
+  .share-dlg{animation:sheetIn .32s var(--ease-spring) both}
+}
+
+/* 转谱任务队列：进入 / 新行 / 拖动抬起 / 落位回弹 */
+.jobqueue.on{animation:qWrapIn .28s var(--ease-out) both}
+.qrow{
+  transition:background-color .18s var(--ease-soft),border-color .18s var(--ease-soft),
+    transform .16s var(--ease-out),box-shadow .18s var(--ease-out),opacity .16s var(--ease-soft);
+}
+.qrow.dragging{
+  transform:scale(1.015) translateY(-1px);opacity:.88;
+  box-shadow:0 8px 22px -6px rgba(0,0,0,.55),0 0 0 1px rgba(111,227,196,.35);
+  background:rgba(111,227,196,.10);
+}
+.qrow.qnew{animation:qRowIn .24s var(--ease-out) both}
+.qrow.qsettle{animation:qSettle .24s var(--ease-out) both}
+.qhandle{transition:color .15s var(--ease-soft),transform .15s var(--ease-out)}
+.qhandle:active{transform:scale(1.15)}
+
+/* 无障碍：系统开启「减少动态效果」时全部降级为瞬时状态 */
+@media (prefers-reduced-motion: reduce){
+  *,*::before,*::after{
+    animation-duration:.001ms!important;animation-iteration-count:1!important;
+    transition-duration:.001ms!important;scroll-behavior:auto!important;
+  }
+  .progress.on .bar i::after{display:none}
+  .vkb .pk.tgt.tgtNow,.vkb .pk.tgt.tgtNow::before,.vkb .pk.tgt.tgtNow::after{animation:none!important}
+}
