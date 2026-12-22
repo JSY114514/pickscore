@@ -695,6 +695,20 @@ var BLACK_SPELL = {
 
 function clamp(v,a,b){ return Math.max(a, Math.min(b, v)) }
 function log2(x){ return Math.log(x)/Math.LN10*Math.LOG10E ? Math.log(x)/Math.LN2 : Math.log(x)/Math.LN2 }
+/* v0.61.1：静态 vendor 资源按版本号带 query（配合后端一年 immutable 缓存），升级换版本即换 URL，不会拿到旧内核。
+   版本取 app.js 自身 script src 的 ?v=（与 index.html / Service Worker 预缓存一致），不依赖 #verTag：
+   那个节点连上后端后会被改写成「v0.61.1 · 本地后端」，甚至可能是后端版本号。 */
+var PS_ASSET_VER = (function(){
+  try {
+    var sc = document.currentScript || document.querySelector('script[src*="app.js"]');
+    var m = sc && String(sc.src || '').match(/[?&]v=([0-9A-Za-z._-]+)/);
+    if (m) return m[1];
+  } catch(e){}
+  var t = document.getElementById('verTag');
+  var m2 = ((t && t.textContent) || '').trim().match(/^v?(\d+(?:\.\d+)+)/);
+  return m2 ? m2[1] : 'dev';
+})();
+function psVer(){ return PS_ASSET_VER; }
 
 /* ---------- 1. 载入 abcjs（v0.38.0：先试本地 vendor，再切 CDN 兜底） ---------- */
 function loadAbcjs(){
@@ -705,7 +719,7 @@ function loadAbcjs(){
       s.src = src; s.async = true; s.onload = ok; s.onerror = fail;
       document.head.appendChild(s);
     }
-    inject('./vendor/abcjs-basic-min.js',
+    inject('./vendor/abcjs-basic-min.js?v=' + psVer(),
       resolve,
       function(){
         inject('https://fastly.jsdelivr.net/npm/abcjs@6.4.4/dist/abcjs-basic-min.js',
@@ -2193,6 +2207,7 @@ function renderJianpuView(force){
     }
     paintJpSel();
   }catch(e){
+    jpResetEls(box);
     box.innerHTML = '<div class="jp-empty">简谱渲染失败：' + (e.message || e) + '</div>';
   }
 }
@@ -2249,7 +2264,7 @@ function loadVerovio(){
     }
     if (window.verovio) return boot();
     var sc = document.createElement('script');
-    sc.src = 'vendor/verovio-toolkit-wasm.js';
+    sc.src = 'vendor/verovio-toolkit-wasm.js?v=' + psVer();
     sc.onload = boot;
     sc.onerror = function(){ fail(new Error('下载排版内核失败')) };
     document.head.appendChild(sc);
@@ -4009,7 +4024,11 @@ function exportJpPng(){
   var svgEl = host ? host.querySelector('svg') : null;
   if (!svgEl && host){
     // v0.48.0：简谱区在五线谱视图下是懒渲染的；导出前先强制排一次（或注入后端 SVG）
-    if (state.jianpuSvg) host.innerHTML = state.jianpuSvg;
+    if (state.jianpuSvg){
+      host.innerHTML = state.jianpuSvg;
+      jpResetEls(host);
+      host._svgSrc = state.jianpuSvg;
+    }
     else renderJianpuView(true);
     svgEl = host.querySelector('svg');
   }
@@ -8518,8 +8537,10 @@ function wfClear(){
 function wfOnScreen(){
   var cv = wf.cv || (wf.cv = document.getElementById('wfCv'));
   if (!cv || !cv.getBoundingClientRect) return true;
-  var r = cv.getBoundingClientRect(), vh = window.innerHeight || 800;
-  return !(r.bottom < -80 || r.top > vh + 120);
+  var r = cv.getBoundingClientRect(), vw = window.innerWidth || 1200;
+  if (!r.width && !r.height) return false;      /* 容器还没布局 / 已隐藏 */
+  return !(r.bottom < -80 || r.top > (window.innerHeight || 800) + 120 ||
+           r.right < -80 || r.left > vw + 80);
 }
 function wfTick(rel){
   if (!wf.on) return;
@@ -8568,6 +8589,10 @@ function wfInit(){
   var chk = document.getElementById('wfChk');
   if (chk) chk.addEventListener('change', function(){ wfSetOn(chk.checked, true) });
   var rt = 0;
+  /* v0.61.1：滚回视口时立刻失效可见性缓存，不等 200ms 节流窗口；滚动事件本身很轻（只写一个字段） */
+  window.addEventListener('scroll', function(){
+    if (wf.on && wf._visMs != null) wf._visMs = null;
+  }, { passive: true });
   window.addEventListener('resize', function(){
     if (rt) clearTimeout(rt);
     rt = setTimeout(function(){
@@ -10823,6 +10848,7 @@ function initUI(){
   bindJpEdit();                                      /* v0.36.0：点简谱改谱 */
   bindEditKeys();                                    /* v0.36.0：改谱键盘快捷键 */
   initPwa();                                         /* v0.46.0：手机 PWA 安装入口 + 离线 Service Worker */
+  window.__psReady = true;                           /* v0.61.1：交互（上传 / 改谱 / 试听）全部绑定完毕，自动化测试据此等待 */
 }
 
 /* v0.46.0 手机 PWA：
