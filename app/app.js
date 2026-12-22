@@ -2017,19 +2017,45 @@ function jpBarOf(unit){
   return Math.floor((unit || 0) / Math.max(1, barLenUnits()));
 }
 
-/* 简谱上选中音的蓝色高亮：数字的 fill 是 SVG 属性，CSS 类能盖住它 */
+/* 简谱上选中音的蓝色高亮：数字的 fill 是 SVG 属性，CSS 类能盖住它
+   v0.61.0 性能：按 [data-n] 建一次元素索引（box._jpEls），高亮只动上一次选中的元素，
+   不再每点一次音都全量 querySelectorAll('.jp-sel') + 每个索引再查一次 DOM。 */
+function jpElMap(box){
+  if (box._jpEls) return box._jpEls;
+  var m = {}, list = box.querySelectorAll('[data-n]');
+  for (var i = 0; i < list.length; i++){
+    var el = list[i], k = el.getAttribute('data-n');
+    (m[k] || (m[k] = [])).push(el);
+  }
+  box._jpEls = m;
+  if (!box._jpSelEls) box._jpSelEls = [];
+  return m;
+}
+function jpResetEls(box){
+  if (!box) return;
+  box._jpEls = null; box._jpSelEls = []; box._svgSrc = null;
+}
 function paintJpSel(){
   var box = document.getElementById('jpView');
   if (!box) return;
-  Array.prototype.forEach.call(box.querySelectorAll('.jp-sel'), function(el){
-    el.classList.remove('jp-sel');
-  });
+  var prev = box._jpSelEls || [];
+  for (var p = 0; p < prev.length; p++){
+    if (prev[p] && prev[p].classList) prev[p].classList.remove('jp-sel');
+  }
+  box._jpSelEls = [];
   if (!editSel || !state.notes) return;
+  var map = jpElMap(box), seen = [], next = [];
   selIdxs().forEach(function(i){
-    Array.prototype.forEach.call(box.querySelectorAll('[data-n="' + i + '"]'), function(el){
-      el.classList.add('jp-sel');
-    });
+    var arr = map[i];
+    if (!arr) return;
+    for (var j = 0; j < arr.length; j++){
+      if (seen.indexOf(arr[j]) < 0){
+        seen.push(arr[j]); next.push(arr[j]);
+        arr[j].classList.add('jp-sel');
+      }
+    }
   });
+  box._jpSelEls = next;
 }
 
 /* 点简谱上的第 idx 个音：同一起音时刻（和弦 / 同刻双手）整列一起选，Shift 加到多选 */
@@ -2125,12 +2151,19 @@ function renderJianpuView(force){
   if (!force && state.view !== 'jianpu' && box.style.display === 'none') return;
   // 后端给了排好的专业简谱（SVG）就优先用它：调号拍号、八度点、减时线、延音弧都在
   if (state.jianpuSvg){
-    box.innerHTML = state.jianpuSvg;
+    // v0.61.0：同一份 SVG 已经挂载（切视图 / 重绘选择）时不再整块重写 innerHTML；
+    // 长曲简谱 2~4 千个节点，重写一次会让主线程卡一下。
+    if (box._svgSrc !== state.jianpuSvg){
+      box.innerHTML = state.jianpuSvg;
+      jpResetEls(box);
+      box._svgSrc = state.jianpuSvg;
+    }
     bindJpEdit();          /* v0.36.0：简谱上的数字可点，直接改音 */
     paintJpSel();
     return;
   }
   if (!state.notes || !state.notes.length){
+    jpResetEls(box);
     box.innerHTML = '<div class="jp-empty">这份示例没有音符数据，简谱换不出来。<br>传一个 MIDI 或一段音频，简谱会跟五线谱一起排出来。</div>';
     return;
   }
@@ -2146,12 +2179,19 @@ function renderJianpuView(force){
     }
     var key0 = parts.join(';');
     if (renderJianpu._memo && renderJianpu._memo.key === key0){
-      box.innerHTML = renderJianpu._memo.svg;
+      if (box._svgSrc !== renderJianpu._memo.svg){
+        box.innerHTML = renderJianpu._memo.svg;
+        jpResetEls(box);
+        box._svgSrc = renderJianpu._memo.svg;
+      }
     } else {
       var svg0 = renderJianpu(state.notes, state.keyName || 'C', barLen0);
       renderJianpu._memo = { key: key0, svg: svg0 };
       box.innerHTML = svg0;
+      jpResetEls(box);
+      box._svgSrc = svg0;
     }
+    paintJpSel();
   }catch(e){
     box.innerHTML = '<div class="jp-empty">简谱渲染失败：' + (e.message || e) + '</div>';
   }
@@ -5840,12 +5880,16 @@ function practicePaintTargets(rel, force){
       if (n >= 16) break;
     }
   }
-  var old = practice.tgtPainted || {}, k;
-  for (k in old) if (old.hasOwnProperty(k) && want[k] == null) practiceSetTargetEl(+k, 0, false);
-  for (k in want) if (want.hasOwnProperty(k)) practiceSetTargetEl(+k, want[k], !!force);
+  var old = practice.tgtPainted || {}, k, changed = !!force;
+  for (k in old) if (old.hasOwnProperty(k) && want[k] == null){
+    practiceSetTargetEl(+k, 0, false); changed = true;
+  }
+  for (k in want) if (want.hasOwnProperty(k) && (force || old[k] !== want[k])){
+    practiceSetTargetEl(+k, want[k], !!force); changed = true;
+  }
   practice.tgt = want;
   practice.tgtPainted = want;
-  if (practice.on && !practice.finished){
+  if (changed && practice.on && !practice.finished){
     var sig = [];
     for (k in want) if (want.hasOwnProperty(k)) sig.push(k);
     sig = sig.sort(function(a, b){ return a - b }).join(',');
@@ -8468,23 +8512,36 @@ function wfClear(){
   wfDrawIdle();
 }
 
-/* 每帧（跟播 rAF）调用：rel = ctx.currentTime - t0（可为负，起播预备期音符还在上面落） */
+/* 每帧（跟播 rAF）调用：rel = ctx.currentTime - t0（可为负，起播预备期音符还在上面落）
+   v0.61.0：瀑布流滚出视口后不再每帧重绘 Canvas（只推进事件索引，滚回来 200ms 内恢复），
+   看谱面 / 试听键盘时省下整块 2D 重绘开销。 */
+function wfOnScreen(){
+  var cv = wf.cv || (wf.cv = document.getElementById('wfCv'));
+  if (!cv || !cv.getBoundingClientRect) return true;
+  var r = cv.getBoundingClientRect(), vh = window.innerHeight || 800;
+  return !(r.bottom < -80 || r.top > vh + 120);
+}
 function wfTick(rel){
   if (!wf.on) return;
   if (!wf.W && !wfResize()) return;
-  if (wf.dirty){ wfResize(); wf.dirty = false; wf.lastRel = null }
+  if (wf.dirty){ wfResize(); wf.dirty = false; wf.lastRel = null; wf._visMs = null }
   if (!wf.evs.length){
     if (!wf.idleShot){ wf.idleShot = true; wfDrawIdle() }
     return;
   }
   wf.idleShot = false;
   if (rel === wf.lastRel) return;          /* 暂停：音频时钟不走，画面也冻住 */
+  var nowMs = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+  if (wf._visMs == null || nowMs - wf._visMs > 200){
+    wf._visMs = nowMs;
+    wf._vis = wfOnScreen();
+  }
   var evs = wf.evs, i, n = 0;
   while (wf.idx < evs.length && evs[wf.idx].t <= rel + wf.look + 0.05) wf.act.push(evs[wf.idx++]);
   for (i = 0; i < wf.act.length; i++) if (wf.act[i].e > rel) wf.act[n++] = wf.act[i];
   wf.act.length = n;
   wf.lastRel = rel;
-  wfDraw(rel, false);
+  if (wf._vis !== false) wfDraw(rel, false);
 }
 
 function wfSetOn(on, persist){
