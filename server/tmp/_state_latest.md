@@ -15,6 +15,8 @@
 - **版本**：`_bump.py 0.46.0`；`_doc_v46.py` + PDF；`_push_v46.py` + `_publish_pwa_v46.py`。
 
 ## 分发 · 2026-12-22 · Windows 安装包 / 便携版（v0.46.0）
+- **2026-12-22 优化**：裁剪 TF 栈 / torch `*.lib` / cv2 / ~umpy.libs / onnx test / server cache / 重复 ffmpeg 后，包体 3.60 GB → **1.31 GB**（29,362 文件）；7z `-mx=5` 归档 410.86 MB；两个 EXE 均 **415.97 MB**（原 896.5 MB）；安装脚本加磁盘空间检查、`7zG` 进度窗与解压后校验；静默安装 104.9 s、启动 health 0.46.0 `pianoWarm=ready`、首页 200；便携解压 101.6 s。
+- 新哈希：安装包 `094DE6F4904F23ABB267AA544C951C2DCDEEE1AD7023E9D7FFFDDF5458CB21CD`；便携版 `BFEF6C39324FB591A783167470F7160169BBA2D3BE81D6C46CFBFE1DCF5AA949`。
 - 产物：`D:\拾谱\dist\拾谱PICKSCORE-v0.46.0-Windows安装包.exe`（896.5 MB）、`...便携版.exe`（896.5 MB）；源归档 `D:\拾谱\dist\_build\PICKSCORE.7z`（892 MB，无顶层目录）；脚本 `installer.iss` / `portable.iss`。
 - 结构：嵌入 `PICKSCORE.7z` + `7z.exe` + `7z.dll`，`CurStepChanged(ssPostInstall)` 解压并校验退出码；安装包默认 `D:\拾谱PICKSCORE`、带快捷方式/卸载；便携版默认 `D:\拾谱PICKSCORE便携版`、不写注册表/无卸载。
 - 验证：静默安装 223 s / 39,039 文件 / 3.60 GB；便携解压 225 s / 39,037 文件 / 3.59 GB；内置 python 启动 `/api/health` = 0.46.0，`/` = 200。
