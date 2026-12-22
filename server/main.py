@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-拾谱后端 v0.42.0
+拾谱后端 v0.43.0
 两条引擎，自动选路：
   piano  —— Transkun v2（半 CRF 事件级钢琴转录，MAESTRO v3 onset+offset F1 0.983）
   basic  —— basic-pitch（通用单声部 / 轻复音，兜底）
@@ -17,6 +17,7 @@ from fastapi import FastAPI, UploadFile, File, HTTPException, Response
 from fastapi.responses import RedirectResponse, JSONResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel
 
@@ -29,7 +30,7 @@ TMP = BASE_DIR / "tmp"
 TMP.mkdir(exist_ok=True)
 CACHE_DIR = BASE_DIR / "cache"          # 同一份音频 + 同一套参数，第二次直接秒出
 CACHE_DIR.mkdir(exist_ok=True)
-CACHE_VERSION = "0.42.0"           # 0.11.0：MusicXML 改为按格自建，旧缓存里的谱面时间轴是错的，必须重算
+CACHE_VERSION = "0.43.0"           # 0.11.0：MusicXML 改为按格自建，旧缓存里的谱面时间轴是错的，必须重算
 
 
 def _code_stamp() -> str:
@@ -100,11 +101,8 @@ def score_save(result: dict, title: str = "", audio_sha1: str = "", sid: str = "
     now = time.time()
     if not sid and audio_sha1:
         for p in SCORE_DIR.glob("*.json"):
-            try:
-                d = json.loads(p.read_text(encoding="utf-8"))
-            except Exception:
-                continue
-            if d.get("audioSha1") == audio_sha1:
+            m = _score_meta(p)
+            if m and m.get("audioSha1") == audio_sha1:
                 sid = p.stem
                 break
     if not sid:
@@ -148,10 +146,25 @@ def score_save(result: dict, title: str = "", audio_sha1: str = "", sid: str = "
     return sid
 
 
+_SCORE_META_CACHE = {}                 # path str -> (mtime_ns, size, meta)
+_SCORE_META_LOCK = threading.Lock()
+
+
 def _score_meta(p: pathlib.Path):
+    """曲谱库列表用的轻量元信息；按 (mtime_ns, size) 缓存，文件没变就不再解析整份 1 MB JSON。"""
+    try:
+        st = p.stat()
+    except OSError:
+        return None
+    ck = p.as_posix()
+    stamp = (st.st_mtime_ns, st.st_size)
+    with _SCORE_META_LOCK:
+        hit = _SCORE_META_CACHE.get(ck)
+    if hit and hit[0] == stamp:
+        return dict(hit[1])
     try:
         d = json.loads(p.read_text(encoding="utf-8"))
-        return {
+        meta = {
             "id": p.stem,
             "title": d.get("title") or "未命名",
             "createdAt": round(d.get("createdAt") or 0, 1),
@@ -162,11 +175,16 @@ def _score_meta(p: pathlib.Path):
             "keyName": d.get("keyName") or "",
             "timeSig": d.get("timeSig") or {},
             "engine": d.get("engine") or "",
-            "sizeKB": round(p.stat().st_size / 1024),
+            "sizeKB": round(st.st_size / 1024),
             "audioSha1": d.get("audioSha1") or "",
             "shared": bool(d.get("share")),   # v0.42.0：曲谱库列表显示「已分享」标记
         }
+        with _SCORE_META_LOCK:
+            _SCORE_META_CACHE[ck] = (stamp, dict(meta))
+        return dict(meta)
     except Exception:
+        with _SCORE_META_LOCK:
+            _SCORE_META_CACHE.pop(ck, None)
         return None
 
 
@@ -188,7 +206,7 @@ SEG_HOP = CFG["seg_hop"]                # 每段前进步长，8→12 可省 1/3
 SEP_MODEL = CFG["sep_model"]            # 人声/伴奏分离，2-stem，CPU 可跑
 DEMUCS_MODEL = CFG["demucs_model"]      # 6-stem，能单独把钢琴轨拿出来的就是它
 
-app = FastAPI(title="拾谱 API", version="0.42.0")
+app = FastAPI(title="拾谱 API", version="0.43.0")
 
 # 网页版（豆包托管 / 本地 html）要能跨域调本机后端；后端只监听 127.0.0.1，不对外
 app.add_middleware(
@@ -198,6 +216,18 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+# 谱库 JSON 单条约 1–2 MB（五线谱 + 简谱 SVG + MusicXML 全在里面），压缩后浏览器 /
+# 手机加载快一个数量级；小于 1 KB 的进度 / 健康接口不压缩。
+# 音色样本是浏览器反复请求的二进制 wav，不压缩（省 CPU，也让浏览器按原样缓存）。
+class _SmartGZipMiddleware(GZipMiddleware):
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") == "http" and str(scope.get("path", "")).startswith("/api/sample/"):
+            await self.app(scope, receive, send)
+            return
+        await super().__call__(scope, receive, send)
+
+
+app.add_middleware(_SmartGZipMiddleware, minimum_size=1024, compresslevel=6)
 
 _JOB_SEM = threading.Semaphore(1)          # 本机 8 GB 内存，两个重任务并行就换页了
 _JOB_START = [0.0]                         # 当前任务开始时间，用来识别卡死的僵尸任务
@@ -436,7 +466,7 @@ def _cleanup_old_tmp(days=None):
 
 @app.on_event("startup")
 def _on_start():
-    _LOG.info("拾谱后端 0.42.0 启动，tmp=%s", TMP)
+    _LOG.info("拾谱后端 0.43.0 启动，tmp=%s", TMP)
     _cleanup_old_tmp()
     # 冷启动预热：piano 模型是懒加载的，第一次点「开始」要干等 15~20 s。
     # 这里起个后台线程先把权重读进内存，用户上传的时候已经就绪。
@@ -2524,7 +2554,7 @@ def download_audio(url: str, outdir: pathlib.Path, cancel=None) -> pathlib.Path:
 def health():
     import importlib.util as _iu
     return {
-        "ok": True, "name": "pickscore", "version": "0.42.0",
+        "ok": True, "name": "pickscore", "version": "0.43.0",
         "engines": ["auto", "piano", "basic"],
         "modes": ["fast", "refine"],
         "separators": {
@@ -2562,10 +2592,16 @@ def health():
 def api_scores():
     """曲谱库列表：转过的谱都在这儿，按最近改动倒序。"""
     items = []
+    seen = set()
     for p in SCORE_DIR.glob("*.json"):
+        seen.add(p.as_posix())
         m = _score_meta(p)
         if m:
             items.append(m)
+    # 旧谱被挤出 / 手动删除后，顺手清掉元信息缓存里的僵尸项
+    with _SCORE_META_LOCK:
+        for k in [k for k in _SCORE_META_CACHE if k not in seen]:
+            _SCORE_META_CACHE.pop(k, None)
     items.sort(key=lambda z: z.get("updatedAt") or 0, reverse=True)
     return {"ok": True, "items": items[:60], "keep": SCORE_KEEP}
 
@@ -2574,7 +2610,10 @@ def api_scores():
 def api_score_get(sid: str):
     p = _score_path(sid)
     try:
-        return JSONResponse(json.loads(p.read_text(encoding="utf-8")))
+        # 直接回原文件字节：省掉 json.loads + JSONResponse 重新序列化 1–2 MB 的 CPU 开销，
+        # 上层 GZipMiddleware 会压缩传输。
+        return Response(content=p.read_bytes(),
+                        media_type="application/json; charset=utf-8")
     except Exception:
         traceback.print_exc()
         raise HTTPException(status_code=500, detail="这条谱读不出来，文件可能损坏")
@@ -2585,6 +2624,8 @@ def api_score_del(sid: str):
     p = _score_path(sid)
     try:
         p.unlink()
+        with _SCORE_META_LOCK:
+            _SCORE_META_CACHE.pop(p.as_posix(), None)
         _share_drop_sid(sid)          # v0.42.0：删谱后它的分享链接同步失效
     except OSError:
         traceback.print_exc()
