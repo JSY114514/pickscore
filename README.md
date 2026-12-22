@@ -19,18 +19,19 @@
 
 <img src="docs/assets/home.jpg" width="820" alt="拾谱首页">
 
-## 下载安装（v0.50.0）
+## 下载安装（v0.51.0）
 
-- **Windows 一键安装包（推荐）**：[`拾谱PICKSCORE-v0.50.0-Windows安装包.exe`](https://github.com/JSY114514/pickscore/releases/download/v0.50.0/PICKSCORE-v0.50.0-Windows-Setup.exe)（约 416 MB，解压后约 1.3 GB）。双击按向导安装，默认装到 `D:\拾谱PICKSCORE`（可在安装页改路径，目标盘建议预留 2 GB），自动创建桌面 / 开始菜单快捷方式与卸载项，完成页勾选「立即启动拾谱」即可；已内置 Python 3.11 运行环境、模型与 ffmpeg，无需另装 Python。
-- **Windows 便携一键启动版**：[`拾谱PICKSCORE-v0.50.0-Windows便携版.exe`](https://github.com/JSY114514/pickscore/releases/download/v0.50.0/PICKSCORE-v0.50.0-Windows-Portable.exe)（约 416 MB）。双击选一个目录解压（默认 `D:\拾谱PICKSCORE便携版`），完成页勾选「立即启动拾谱」；不写注册表、不带卸载器，整个文件夹可拷到 U 盘 / 别的电脑，之后双击文件夹里的 `启动拾谱.bat` 即可。
+- **Windows 一键安装包（推荐）**：[`拾谱PICKSCORE-v0.51.0-Windows安装包.exe`](https://github.com/JSY114514/pickscore/releases/download/v0.51.0/PICKSCORE-v0.51.0-Windows-Setup.exe)（约 416 MB，解压后约 1.3 GB）。双击按向导安装，默认装到 `D:\拾谱PICKSCORE`（可在安装页改路径，目标盘建议预留 2 GB），自动创建桌面 / 开始菜单快捷方式与卸载项，完成页勾选「立即启动拾谱」即可；已内置 Python 3.11 运行环境、模型与 ffmpeg，无需另装 Python。
+- **Windows 便携一键启动版**：[`拾谱PICKSCORE-v0.51.0-Windows便携版.exe`](https://github.com/JSY114514/pickscore/releases/download/v0.51.0/PICKSCORE-v0.51.0-Windows-Portable.exe)（约 416 MB）。双击选一个目录解压（默认 `D:\拾谱PICKSCORE便携版`），完成页勾选「立即启动拾谱」；不写注册表、不带卸载器，整个文件夹可拷到 U 盘 / 别的电脑，之后双击文件夹里的 `启动拾谱.bat` 即可。
 - **手机（安卓 / iPhone）**：打开 <https://jsy114514.github.io/pickscore/app/>。安卓 Chrome 点「安装 App」；iPhone 用 Safari 点底部分享 →「添加到主屏幕」。与 App 一样独立窗口运行、离线可看谱/试听/跟弹和保存本机曲谱库。
 - **系统要求**：Windows 10 / 11 x64；macOS / Linux 目前请按 [INSTALL.md](INSTALL.md) 从源码运行。首次启动会加载模型，约 20–40 秒后可用。
-- 所有版本下载：[GitHub Releases · v0.50.0](https://github.com/JSY114514/pickscore/releases/tag/v0.50.0)
+- 所有版本下载：[GitHub Releases · v0.51.0](https://github.com/JSY114514/pickscore/releases/tag/v0.51.0)
 ## 能做什么
 
 - **三种输入**：拖入音频文件（mp3 / wav / m4a…）、拖入 MIDI、粘贴抖音分享链接；Windows 下整页可拖拽。
 - **两套谱面同步生成**：五线谱（钢琴大谱表）+ 纯 Python 手绘的数字简谱 SVG；另有 Verovio 出版级排版视图「专业谱面」。
 - **左右手真分谱**：双手合谱 / 右手分谱 / 左手分谱一键切换，五线谱、简谱、专业谱面、打印和试听一起切；标题自动加「· 右手分谱 / 左手分谱」。
+- **MIDI 键盘直连（v0.51.0）**：试听键盘上方点「连接 MIDI 键盘」（Web MIDI，支持 USB / 蓝牙 MIDI 键盘与热插拔，多输入设备可下拉切换）——① 改谱面板打开并选中音符时，直接按真实琴键就把当前音改成该音高（连续扫键 150ms 合并重排，越界自动翻小键盘八度，和弦扫键也可用）；② 勾上「跟弹练习」后，按真实琴键按实际音高实时评分，HUD 显示「MIDI 直连 · 设备名」，不用再设电脑键盘八度；③ 都没开时按琴键只试音 + 亮键。按住的键在 88 键试听键盘和改谱面板小键盘上同步金色描边；通道 10 鼓轨 / CC123 清键已处理；不支持的浏览器（如 iPhone Safari）会禁用按钮并给出中文提示，不影响原有电脑键盘跟弹。需要 `http://127.0.0.1` / `localhost` 或 HTTPS，建议电脑 Chrome / Edge 或安卓 Chrome。
 - **线程 / 进程安全护栏与负载估算（v0.50.0）**：在手动选择基础上，下方逐项解释两个选项的作用与风险，并实时算出当前选择的预计 CPU 满载、内存峰值 / 剩余与负载等级（正常 / 偏高 / 可能超载）；按逻辑核与内存（每任务峰值约 1.4 GB、预留 1.8 GB）动态给出安全上限与推荐值。超过安全上限的选项直接禁用，后端 `POST /api/runtime` 也会返回 400 并说明原因；旧 `settings.json` 里的超限值启动时自动收窄，避免内存溢出或整机卡死。
 - **手动控制线程 / 进程（v0.49.0）**：上传页新增「线程数」（自动或 1–8）与「进程数（并行任务）」（自动或 1–4）两个下拉；硬件读不到时自动按保守值运行并在下方提示，用户可随时手动指定。在线模式改动即时生效并写入 `server/settings.json`（下次启动仍保留），离线 PWA 保存在本机并影响本地识别 Worker 数；下方实时显示「后端实际线程 / 并行任务 / 本地 Worker」与来源（自动 / 手动 / 兜底）。
 - **性能专项（v0.48.0）**：左右手分谱前后端双层缓存（同一份音符重复分谱 200 ms → 约 1.6 ms）；ABC / 简谱 / MusicXML 三套谱面共用一次 `split_hands`（2500 音长曲三端重排 1.26 s → 0.38 s）；简谱视图在五线谱模式下懒渲染，切回时复用已排好的 1–3 MB 谱面并走 ETag / 304（重复打开一条谱约 2 ms）；手机端已按同一套缓存逻辑同步。

@@ -2466,6 +2466,7 @@ function proHighlight(t){
 var scorePages = [], scoreObserver = null, scoreWidth = 0;
 var pageMeta = [];            // 每页的 {txt, map, lut} —— 点音符定位用
 var editSel = null, editHist = [], editBusy = false;
+var midiEditTimer = null;      /* v0.51.0：MIDI 键盘连续按键改音时合并重排，避免每个音都打一次 /api/rebuild */
 
 /* 五线谱现在是钢琴大谱表：一条 ABC 里两条声部（V:1 高音 / V:2 低音），
    分页必须两条轨一起切。只切一条，第二轨的小节就会整体错位。
@@ -3041,6 +3042,11 @@ function ensureEditor(){
       '<span id="neKbdLbl">C3 – B4</span>' +
       '<button data-op="kbd+" title="键盘右移一个八度">八度 ›</button>' +
     '</div>' +
+    '<div class="ne-row ne-midi" id="neMidiRow">' +
+      '<span class="ne-lb">MIDI 键盘</span>' +
+      '<span id="neMidiNow" class="ne-now">未连接</span>' +
+      '<button data-op="midi" id="neMidiBtn" title="连接 USB / 蓝牙 MIDI 键盘（Web MIDI）：连接后直接按琴键即可把当前选中的音改成该音高">连接</button>' +
+    '</div>' +
     '<div class="ne-row">' +
       '<button data-op="down" title="降半音 ♭">♭ −1</button>' +
       '<button data-op="up" title="升半音 ♯">♯ +1</button>' +
@@ -3083,7 +3089,7 @@ function ensureEditor(){
       '<button data-op="ts-2/4">2/4</button><button data-op="ts-3/4">3/4</button>' +
       '<button data-op="ts-4/4">4/4</button><button data-op="ts-6/8">6/8</button></div>' +
     '<div class="ne-row ne-ts"><span class="ne-lb">调号</span><select id="neKey">' + keyHtml + '</select></div>' +
-    '<div class="ne-hint">点琴键 = 改当前音高 · 点时值格子改时值 · 手别可手动锁定左/右/自动 · Shift+点谱面音符可多选批量 · 可插音/插休止/复制粘贴小节</div>';
+    '<div class="ne-hint">点琴键或按 MIDI 键盘 = 改当前音高 · 点时值格子改时值 · 手别可手动锁定左/右/自动 · Shift+点谱面音符可多选批量 · 可插音/插休止/复制粘贴小节</div>';
   d.addEventListener('click', function(ev){
     var t = ev.target;
     var b = t.closest ? t.closest('button') : null;
@@ -3139,6 +3145,7 @@ function paintKbd(){
     el.classList.toggle('on', !!cur && cur.midi === m);
     el.classList.toggle('ton', !!cur && cur.midi !== m && chordMidis.indexOf(m) >= 0);
   });
+  if (typeof midiPaintHeld === 'function') midiPaintHeld();
 }
 
 function refreshEditor(){
@@ -3219,6 +3226,7 @@ function refreshEditor(){
   if (bu) bu.disabled = !editHist.length;
   if (br) br.disabled = !editRedo.length;
   drawKbd();
+  if (typeof midiRender === 'function') midiRender();
 }
 
 function placeEditor(d, x, y){
@@ -3280,11 +3288,13 @@ function toastEdit(msg){
 
 /* 连点琴键 / 连续改时值：上一次重排还在路上就等它落地再发下一次（rebuildScore 忙时直接 return） */
 function rebuildSoon(msg, done){
+  if (midiEditTimer){ clearTimeout(midiEditTimer); midiEditTimer = null; }   /* v0.51.0：显式重排优先，取消挂起的 MIDI 合并重排 */
   if (editBusy){ setTimeout(function(){ rebuildSoon(msg, done) }, 90); return }
   rebuildScore(msg, false, false, done);
 }
 
-function setPitchTo(m){
+/* v0.51.0：defer=true = MIDI 键盘连续按键改音，先即时更新面板，停止按键 150ms 后再统一重排 */
+function setPitchTo(m, defer){
   var i = selIdx();
   if (i < 0) return;
   m = Math.max(21, Math.min(108, Math.round(m)));
@@ -3292,8 +3302,21 @@ function setPitchTo(m){
   if (!n || n.midi === m) return;
   snapshot();
   state.notes[i].midi = m;
+  if (m < kbdLo || m > kbdLo + 23) kbdLo = Math.max(24, Math.min(84, Math.floor(m / 12) * 12 - 12));
   refreshEditor();
-  rebuildSoon('已改音高 → ' + noteName(m), refreshEditor);
+  if (defer){
+    if (midiEditTimer) clearTimeout(midiEditTimer);
+    var g0 = scoreGen;
+    midiEditTimer = setTimeout(function(){
+      midiEditTimer = null;
+      if (g0 !== scoreGen) return;
+      var ii = selIdx();
+      var txt = (ii >= 0 && state.notes[ii]) ? ('MIDI 键盘 → ' + noteName(state.notes[ii].midi)) : 'MIDI 键盘已改音';
+      rebuildSoon(txt, refreshEditor);
+    }, 150);
+  } else {
+    rebuildSoon('已改音高 → ' + noteName(m), refreshEditor);
+  }
 }
 
 function setDurTo(du, msg){
@@ -3561,6 +3584,7 @@ function doEdit(op){
   var d = document.getElementById('noteEdit');
   if (!d) return;
   if (op === 'close'){ d.style.display = 'none'; editSel = null; editCur = -1; if (typeof paintJpSel === 'function') paintJpSel(); return }
+  if (op === 'midi'){ if (typeof midiConnect === 'function') midiConnect(); return }   /* v0.51.0：面板内直接连 MIDI 键盘，离线也能先连 */
   if (!BACKEND_OK){ toastEdit('改谱要本地后端在跑（server\\启动.bat）'); return }
   if (op === 'kbd-'){ kbdLo = Math.max(24, kbdLo - 12); drawKbd(); return }
   if (op === 'kbd+'){ kbdLo = Math.min(84, kbdLo + 12); drawKbd(); return }
@@ -5179,6 +5203,7 @@ function vkbRender(){
     (vkb.el[mm] = vkb.el[mm] || []).push(el);
   });
   if (rl) rl.textContent = '88 键 · A0 – C8';
+  if (typeof midiPaintHeld === 'function') midiPaintHeld();   /* v0.51.0：重画键盘后恢复 MIDI 按住高亮 */
 }
 
 /* 重击脉冲（v0.30.1）：同一个键每被弹响一次都重播 hit 动画，重复音不再是「一直亮着」。 */
@@ -5239,8 +5264,9 @@ function pianoTick(rel){
   }
 }
 
-/* 点琴键试音：用当前音色（真实音色优先）短促弹一下，不参与排程。 */
-function pianoTap(midi){
+/* 点琴键试音：用当前音色（真实音色优先）短促弹一下，不参与排程。
+   v0.51.0：vel 可传 MIDI 力度（1–127），力度越轻声音越小；不传时保持原来的 0.32 音量。 */
+function pianoTap(midi, vel){
   var ctx = ensureCtx();
   if (!ctx) return;
   var tb = synth.timbre || 'piano';
@@ -5248,6 +5274,8 @@ function pianoTap(midi){
   var pick = pickSample(ctx, T, tb, midi);
   var buf = pick.buf, rate = pick.rate || 1;
   if (!buf) return;
+  var vk = (vel == null) ? 1 : Math.max(0.35, Math.min(1, vel / 110));
+  var peak = 0.32 * vk;
   var src = ctx.createBufferSource();
   src.buffer = buf;
   if (rate !== 1) src.playbackRate.value = rate;
@@ -5256,8 +5284,8 @@ function pianoTap(midi){
   var dur = (buf.duration || 1.2) / rate;
   var hold = Math.max(0.12, Math.min(1.0, dur * 0.85)), rel = 0.22;
   g.gain.setValueAtTime(0.0001, now);
-  g.gain.linearRampToValueAtTime(0.32, now + 0.005);
-  g.gain.setValueAtTime(0.32, now + hold);
+  g.gain.linearRampToValueAtTime(peak, now + 0.005);
+  g.gain.setValueAtTime(peak, now + hold);
   g.gain.exponentialRampToValueAtTime(0.0001, now + hold + rel);
   src.connect(g); g.connect(ctx.destination);
   src.start(now);
@@ -5332,6 +5360,7 @@ function practiceOctLabel(){
 }
 
 function practiceDefaultTip(){
+  if (typeof midi !== 'undefined' && midi.connected) return 'MIDI 键盘直连 · 按键即评分 · 电脑键盘 Z–M / Q–U 也可用';
   return 'Z–M 低八度 · Q–U 高八度 · [ ] 换八度';
 }
 
@@ -5429,7 +5458,16 @@ function practiceRender(){
   if (be) be.title = b ? ('最佳 ' + b.acc + '% · 最大连击 ' + b.combo + ' · 已完成 ' + (b.runs || 0) + ' 遍 · 最近 ' + (b.lastAcc != null ? b.lastAcc + '%' : '--') + '；完成一轮后自动记录，同曲只留最好成绩') : '完成一轮后自动记录最佳成绩';
   var rm = document.getElementById('prRetryMiss');
   if (rm) rm.hidden = !(practice.finished && practice.missedT.length > 0);
-  set('prOct', practiceOctLabel());
+  var po = document.getElementById('prOct');
+  if (po){
+    if (typeof midi !== 'undefined' && midi.connected){
+      po.textContent = 'MIDI 直连 · ' + midiShortName(midi.deviceName, 12);
+      po.title = '已连接 ' + (midi.deviceName || 'MIDI 键盘') + '；MIDI 输入按实际音高直接评分，不用设八度（电脑键盘仍可用 [ / ] 换八度）';
+    } else {
+      po.textContent = practiceOctLabel();
+      po.title = '电脑键盘与屏幕琴键的八度范围（[ / ] 切换）';
+    }
+  }
 }
 
 /* 取这次试听里「耳朵能听见的」音：被独奏 / 音量 0 关掉的那只手不算任务 */
@@ -5531,10 +5569,10 @@ function practiceFlashKey(midi){
   for (var i = 0; i < els.length; i++) vkbTapFlash(els[i]);
 }
 
-function practiceKeyDown(midi){
-  practiceFlashKey(midi);
-  pianoTap(midi);
-  practicePress(midi);
+function practiceKeyDown(midiNote, vel){
+  practiceFlashKey(midiNote);
+  pianoTap(midiNote, vel);
+  practicePress(midiNote);
 }
 
 function practiceSetOn(on, persist){
@@ -5605,6 +5643,256 @@ function practiceInit(){
     if (!state.notes || !state.notes.length) return;
     practiceKeyDown(practiceBase() + rel);
   });
+}
+
+/* ---------- 7.6.2 MIDI 键盘直连（v0.51.0 · Web MIDI API） ----------
+   · 改谱面板打开并选中音符时：按真实 MIDI 琴键 = 把当前音改成该音高（连续扫键 150ms 合并一次重排）。
+   · 跟弹练习打开时：按真实 MIDI 琴键 = 按实际音高直接评分（不走电脑键盘的八度偏移）。
+   · 两者都没开：按琴键只做试音 + 亮键，方便确认设备通不通。
+   · 只读当前选中的一个输入设备；热插拔自动重连；通道 10（鼓）与 CC120/123 清键单独处理。
+   · 需要安全上下文（http://127.0.0.1、http://localhost 或 HTTPS）；不支持的浏览器/环境给出中文提示，不报错。 */
+var MIDI_STORE = 'ps_midiInput';
+var midi = {
+  supported: false, access: null, inputs: [], input: null, inputId: '',
+  connecting: false, connected: false, error: '', held: {}, deviceName: '', stateTimer: null
+};
+
+function midiIsSupported(){
+  return typeof navigator !== 'undefined' && !!navigator && typeof navigator.requestMIDIAccess === 'function';
+}
+function midiIsSecure(){
+  return !(typeof window !== 'undefined' && window.isSecureContext === false);
+}
+function midiEsc(s){
+  return String(s == null ? '' : s).replace(/[&<>"']/g, function(c){
+    return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c];
+  });
+}
+function midiShortName(s, max){
+  s = String(s || 'MIDI 键盘');
+  if (s.length <= max) return s;
+  return s.slice(0, Math.max(1, max - 1)) + '…';
+}
+function midiInputArray(access){
+  var out = [];
+  if (!access || !access.inputs) return out;
+  try {
+    if (typeof access.inputs.forEach === 'function') access.inputs.forEach(function(inp){ out.push(inp) });
+    else if (access.inputs.length != null) for (var i = 0; i < access.inputs.length; i++) out.push(access.inputs[i]);
+  } catch(e){}
+  return out;
+}
+function midiClearHeld(){
+  midi.held = {};
+  if (typeof midiPaintHeld === 'function') midiPaintHeld();
+}
+/* 按住高亮：给 88 键试听键盘和改谱面板里的小键盘同时加 .mdn；松键/拔线统一清掉 */
+function midiPaintHeld(){
+  if (typeof midi === 'undefined' || !midi) return;
+  var on = document.querySelectorAll('.vkb .pk.mdn, .note-edit .ne-key.mdn');
+  for (var i = 0; i < on.length; i++) on[i].classList.remove('mdn');
+  for (var k in midi.held){
+    if (!midi.held.hasOwnProperty(k) || !(midi.held[k] > 0)) continue;
+    var els = document.querySelectorAll('.vkb .pk[data-m="' + k + '"], .note-edit .ne-key[data-m="' + k + '"]');
+    for (var j = 0; j < els.length; j++) els[j].classList.add('mdn');
+  }
+}
+function midiRender(){
+  if (typeof midi === 'undefined' || !midi) return;
+  var bar = document.getElementById('midiBar'), btn = document.getElementById('midiBtn');
+  var st = document.getElementById('midiStatus'), sel = document.getElementById('midiSel');
+  var ne = document.getElementById('neMidiNow'), neb = document.getElementById('neMidiBtn'), row = document.getElementById('neMidiRow');
+  var supported = midiIsSupported(), secure = midiIsSecure();
+  var cls = '', text = '', btnTxt = '连接 MIDI 键盘', dis = false;
+  if (midi.connecting){
+    cls = 'busy'; text = '正在请求 MIDI 权限并检测设备…'; btnTxt = '连接中…'; dis = true;
+  } else if (midi.connected && midi.input){
+    cls = 'on'; text = '已连接 · ' + (midi.deviceName || 'MIDI 键盘'); btnTxt = '重新检测';
+  } else if (!supported){
+    text = secure ? '当前浏览器不支持 Web MIDI · 请用电脑 Chrome / Edge 或安卓 Chrome 打开'
+                  : '当前页面不是 HTTPS / localhost，浏览器不允许连接 MIDI 键盘';
+    btnTxt = '不支持'; dis = true;
+  } else if (!secure){
+    text = '当前页面不是 HTTPS / localhost，浏览器不允许连接 MIDI 键盘'; btnTxt = '不可用'; dis = true;
+  } else if (midi.error){
+    cls = 'err'; text = midi.error; btnTxt = '重新连接';
+  } else if (midi.access && !midi.inputs.length){
+    text = '已授权，但未检测到 MIDI 输入设备 · 插上键盘会自动出现'; btnTxt = '重新检测';
+  } else {
+    text = '未连接 · 支持 USB / 蓝牙 MIDI 键盘热插拔';
+  }
+  if (bar){
+    bar.classList.toggle('on', cls === 'on');
+    bar.classList.toggle('busy', cls === 'busy');
+    bar.classList.toggle('err', cls === 'err');
+  }
+  if (btn){
+    btn.textContent = btnTxt;
+    btn.disabled = dis;
+    btn.title = cls === 'on'
+      ? '已连接，点击可重新检测设备；换了设备可在右侧下拉里选择输入'
+      : '连接 USB / 蓝牙 MIDI 键盘（Web MIDI）：连接后可直接按琴键修改当前选中的音，也能用真实琴键跟弹练习';
+  }
+  if (st){ st.textContent = text; st.title = text; }
+  if (sel){
+    var list = midi.inputs || [];
+    if (list.length > 1){
+      sel.hidden = false;
+      var html = '';
+      list.forEach(function(inp){
+        var nm = inp.name || inp.manufacturer || 'MIDI 输入';
+        html += '<option value="' + midiEsc(inp.id) + '">' + midiEsc(nm) + '</option>';
+      });
+      sel.innerHTML = html;
+      var curId = (midi.input && midi.input.id) || midi.inputId || (list[0] && list[0].id) || '';
+      sel.value = curId;
+    } else {
+      sel.hidden = true;
+      sel.innerHTML = '';
+    }
+  }
+  if (ne){
+    ne.textContent = midi.connected ? ('已连接 · ' + midiShortName(midi.deviceName, 18))
+                   : (midi.connecting ? '正在连接…' : (midi.error ? '连接失败' : '未连接'));
+    ne.title = midi.connected ? ('已连接 ' + (midi.deviceName || 'MIDI 键盘') + ' · 直接按琴键改当前音高') : ne.textContent;
+  }
+  if (row) row.classList.toggle('on', !!midi.connected);
+  if (neb){
+    neb.textContent = midi.connected ? '已连接'
+                    : (midi.connecting ? '连接中…' : (midi.error ? '重连' : '连接'));
+    neb.disabled = !!midi.connecting || !supported || !secure;
+  }
+  if (typeof practice !== 'undefined' && practice && practice.on && typeof practiceRender === 'function') practiceRender();
+}
+
+/* 枚举/选择输入设备：优先保留当前还插着的设备；否则按上次选择（localStorage）/ 第一个设备 */
+function midiBindInputs(){
+  var acc = midi.access;
+  if (!acc) return;
+  var all = midiInputArray(acc).filter(function(inp){
+    return inp && inp.type !== 'output' && inp.state !== 'disconnected';
+  });
+  all.sort(function(a, b){ return String(a.name || '').localeCompare(String(b.name || '')) });
+  midi.inputs = all;
+  var prevInput = midi.input;
+  var want = midi.inputId || '';
+  if (!want){ try { want = localStorage.getItem(MIDI_STORE) || '' } catch(e){} }
+  var target = null, i;
+  if (midi.input){
+    for (i = 0; i < all.length; i++) if (all[i] === midi.input || all[i].id === midi.input.id){ target = all[i]; break }
+  }
+  if (!target && want){
+    for (i = 0; i < all.length; i++) if (all[i].id === want){ target = all[i]; break }
+  }
+  if (!target && all.length) target = all[0];
+  if (midi.input && midi.input !== target){
+    try { midi.input.onmidimessage = null } catch(e){}
+  }
+  midi.input = target || null;
+  if (prevInput && prevInput !== target) midiClearHeld();   /* 换设备/拔线：旧设备按住的键不能留在新设备上 */
+  if (target){
+    target.onmidimessage = midiHandleMessage;
+    midi.inputId = target.id || '';
+    midi.deviceName = target.name || target.manufacturer || 'MIDI 键盘';
+    midi.connected = true;
+    midi.error = '';
+    try { if (midi.inputId) localStorage.setItem(MIDI_STORE, midi.inputId) } catch(e){}
+    if (midi.stateTimer){ clearTimeout(midi.stateTimer); midi.stateTimer = null; }
+  } else {
+    midi.inputId = want || midi.inputId || '';
+    midi.connected = false;
+    midi.deviceName = '';
+    midiClearHeld();
+  }
+  midiRender();
+}
+function midiOnAccessState(){
+  if (midi.stateTimer) clearTimeout(midi.stateTimer);
+  midi.stateTimer = setTimeout(function(){ midi.stateTimer = null; midiBindInputs() }, 40);
+}
+function midiSelectInput(id){
+  if (!id || id === midi.inputId) return;
+  if (midi.input){ try { midi.input.onmidimessage = null } catch(e){} midi.input = null; }
+  midi.inputId = id;
+  midi.connected = false;
+  midiClearHeld();
+  try { localStorage.setItem(MIDI_STORE, id) } catch(e){}
+  midiBindInputs();
+}
+function midiConnect(){
+  if (midi.connecting) return;
+  if (!midiIsSupported() || !midiIsSecure()){ midi.error = ''; midiRender(); return; }
+  if (midi.access){ midiBindInputs(); return; }
+  midi.connecting = true; midi.error = ''; midiRender();
+  var p;
+  try { p = navigator.requestMIDIAccess({ sysex: false }); }
+  catch(e){
+    midi.connecting = false;
+    midi.error = '连接 MIDI 失败：' + ((e && e.message) || e || '未知错误');
+    midiRender();
+    return;
+  }
+  Promise.resolve(p).then(function(access){
+    midi.access = access;
+    midi.connecting = false;
+    try { access.onstatechange = midiOnAccessState } catch(e){}
+    midiBindInputs();
+  }).catch(function(err){
+    midi.connecting = false;
+    var n = err && err.name;
+    if (n === 'SecurityError' || n === 'NotAllowedError') midi.error = '浏览器没有允许使用 MIDI · 请在地址栏左侧权限 / 站点设置里允许 MIDI 设备';
+    else if (n === 'NotFoundError') midi.error = '没有找到可用的 MIDI 输入设备';
+    else midi.error = '连接 MIDI 失败：' + ((err && err.message) || err || '未知错误');
+    midiRender();
+  });
+}
+function midiHandleMessage(ev){
+  var d = ev && ev.data;
+  if (!d || d.length < 2) return;
+  var st = d[0] & 0xF0, ch = d[0] & 0x0F, a = d[1] & 0x7F, b = d.length > 2 ? (d[2] & 0x7F) : 0;
+  if (ch === 9) return;                              /* 通道 10：鼓轨，不参与改音 / 跟练 */
+  if (st === 0x90 && b > 0){ midiNoteOn(a, b); return }
+  if (st === 0x80 || (st === 0x90 && b === 0)){ midiNoteOff(a); return }
+  if (st === 0xB0 && (a === 120 || a === 121 || a === 123)) midiClearHeld();   /* All Sound / Reset Controllers / All Notes Off */
+}
+function midiNoteOn(note, vel){
+  if (!(note >= 21 && note <= 108)) return;
+  midi.held[note] = (midi.held[note] || 0) + 1;
+  midiPaintHeld();
+  var d = document.getElementById('noteEdit');
+  var editing = !!(d && d.style.display === 'block' && typeof editSel !== 'undefined' && editSel && selIdxs().length);
+  if (editing){
+    if (typeof vkbTapFlash === 'function'){ var els = vkb.el && vkb.el[note]; if (els) for (var i = 0; i < els.length; i++) vkbTapFlash(els[i]) }
+    pianoTap(note, vel);
+    if (!BACKEND_OK){ toastEdit('改谱要本地后端在跑（server\\启动.bat）'); return }
+    setPitchTo(note, true);                         /* 合并 150ms 再重排，连续按键只打一次 /api/rebuild */
+    return;
+  }
+  if (typeof practice !== 'undefined' && practice && practice.on){
+    practiceKeyDown(note, vel);                     /* MIDI 用实际音高直接评分，不受电脑键盘八度影响 */
+    return;
+  }
+  if (typeof vkbTapFlash === 'function'){ var el2 = vkb.el && vkb.el[note]; if (el2) for (var j = 0; j < el2.length; j++) vkbTapFlash(el2[j]) }
+  pianoTap(note, vel);
+}
+function midiNoteOff(note){
+  if (midi.held[note] != null){
+    midi.held[note]--;
+    if (midi.held[note] <= 0) delete midi.held[note];
+  }
+  midiPaintHeld();
+}
+function midiInit(){
+  midi.supported = midiIsSupported();
+  var btn = document.getElementById('midiBtn');
+  if (btn) btn.addEventListener('click', function(ev){
+    ev.preventDefault();
+    midiConnect();
+    try { btn.blur() } catch(e){}
+  });
+  var sel = document.getElementById('midiSel');
+  if (sel) sel.addEventListener('change', function(){ midiSelectInput(sel.value) });
+  midiRender();
 }
 
 /* ---------- 7.7 瀑布流试听（v0.31.0 · Synthesia 式下落音符；和 7.6 试听键盘相互独立，两个都保留、可同时开） ----------
@@ -8387,6 +8675,7 @@ function initUI(){
   });
   document.getElementById('btnDemo').addEventListener('click', loadDemo);
   if (typeof vkbInit === 'function') vkbInit();      /* v0.30.0：试听键盘开关 + 点键试音 */
+  if (typeof midiInit === 'function') midiInit();   /* v0.51.0：MIDI 键盘直连（改音 + 跟弹练习） */
   if (typeof wfInit === 'function') wfInit();        /* v0.31.0：瀑布流试听开关 */
   initShareUI();                                     /* v0.35.0：曲谱分享弹窗 */
   initJpPubUI();                                     /* v0.39.0：歌词 · 反复 / 跳房子 / 跳转记号 */
