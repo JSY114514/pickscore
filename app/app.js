@@ -3089,6 +3089,7 @@ function ensureEditor(){
     '<div class="ne-row ne-midi" id="neMidiRow">' +
       '<span class="ne-lb">MIDI 键盘</span>' +
       '<span id="neMidiNow" class="ne-now">未连接</span>' +
+      '<label class="ne-midi-adv" title="用 MIDI 键盘改完当前音后自动选中下一个音（仅单音选中时生效；连续扫键停手 150ms 后只跳一次；按已正确的音高也会确认并跳）"><input type="checkbox" id="neMidiAdv"><span>下一音</span></label>' +
       '<button data-op="midi" id="neMidiBtn" title="连接 USB / 蓝牙 MIDI 键盘（Web MIDI）：连接后直接按琴键即可把当前选中的音改成该音高">连接</button>' +
     '</div>' +
     '<div class="ne-row">' +
@@ -3350,6 +3351,7 @@ function toastEdit(msg){
 /* 连点琴键 / 连续改时值：上一次重排还在路上就等它落地再发下一次（rebuildScore 忙时直接 return） */
 function rebuildSoon(msg, done){
   if (midiEditTimer){ clearTimeout(midiEditTimer); midiEditTimer = null; }   /* v0.51.0：显式重排优先，取消挂起的 MIDI 合并重排 */
+  if (typeof midi !== 'undefined' && midi && midi.advTimer){ clearTimeout(midi.advTimer); midi.advTimer = null; }
   if (editBusy){ setTimeout(function(){ rebuildSoon(msg, done) }, 90); return }
   rebuildScore(msg, false, false, done);
 }
@@ -3371,9 +3373,26 @@ function setPitchTo(m, defer){
     midiEditTimer = setTimeout(function(){
       midiEditTimer = null;
       if (g0 !== scoreGen) return;
+      /* v0.55.0：打开「下一音」且单音选中时，重排落地后自动选中下一个音（按起音/音高排序） */
+      var wantAdv = false;
+      try { wantAdv = !!(typeof midi !== 'undefined' && midi && midi.advance && selIdxs().length === 1 && selIdx() === i) } catch(e){}
       var ii = selIdx();
       var txt = (ii >= 0 && state.notes[ii]) ? ('MIDI 键盘 → ' + noteName(state.notes[ii].midi)) : 'MIDI 键盘已改音';
-      rebuildSoon(txt, refreshEditor);
+      if (wantAdv){
+        var advIdx = i;
+        rebuildSoon(txt, function(){
+          var changed = (advIdx >= 0 && state.notes[advIdx]) ? noteName(state.notes[advIdx].midi) : '';
+          var ni = midiNextNoteIdx(advIdx);
+          if (ni >= 0 && midiAdvanceTo(ni)){
+            toastEdit('已改音 → ' + changed + ' · 下一个 → ' + noteName(state.notes[ni].midi));
+          } else {
+            refreshEditor();
+            toastEdit('已改音 → ' + (changed || '完成') + ' · 已是最后一个音');
+          }
+        });
+      } else {
+        rebuildSoon(txt, refreshEditor);
+      }
     }, 150);
   } else {
     rebuildSoon('已改音高 → ' + noteName(m), refreshEditor);
@@ -3644,8 +3663,9 @@ function deleteSelNote(){
 function doEdit(op){
   var d = document.getElementById('noteEdit');
   if (!d) return;
+  if (typeof midi !== 'undefined' && midi && midi.advTimer){ clearTimeout(midi.advTimer); midi.advTimer = null; }
   if (op === 'close'){ d.style.display = 'none'; editSel = null; editCur = -1; if (typeof paintJpSel === 'function') paintJpSel(); return }
-  if (op === 'midi'){ if (typeof midiConnect === 'function') midiConnect(); return }   /* v0.51.0：面板内直接连 MIDI 键盘，离线也能先连 */
+  if (op === 'midi'){ try { ensureCtx() } catch(e){}; if (typeof midiConnect === 'function') midiConnect(); return }   /* v0.51.0：面板内直接连 MIDI 键盘，离线也能先连；v0.55.0 顺手解锁音频 */
   if (!BACKEND_OK){ toastEdit('改谱要本地后端在跑（server\\启动.bat）'); return }
   if (op === 'kbd-'){ kbdLo = Math.max(24, kbdLo - 12); drawKbd(); return }
   if (op === 'kbd+'){ kbdLo = Math.min(84, kbdLo + 12); drawKbd(); return }
@@ -4367,6 +4387,7 @@ function stopAudio(){
   if (ctx && ctx.state === 'suspended'){ try { ctx.resume() } catch(e){} }   /* 等音停住时按停止：别把 AudioContext 留在挂起态 */
   if (typeof practiceHeatMark === 'function'){ try { practiceHeatMark(null) } catch(e){} }
   if (typeof wfClear === 'function'){ try { wfClear() } catch(e){} }
+  if (typeof midiStopVoices === 'function'){ try { midiStopVoices(0.04) } catch(e){} }   /* v0.55.0：停播时顺手收掉 MIDI 试音声部，避免残留拖音 */
   try { followStop() } catch(e){}
   syncPlayBtn();
   if (!ctx || !m) return;
@@ -6238,16 +6259,21 @@ function practiceInit(){
   });
 }
 
-/* ---------- 7.6.2 MIDI 键盘直连（v0.51.0 · Web MIDI API） ----------
+/* ---------- 7.6.2 MIDI 键盘直连（v0.51.0；v0.55.0 MIDI 键盘 2.0：按住延音 / 踏板 / 力度 / 自动下一音） ----------
    · 改谱面板打开并选中音符时：按真实 MIDI 琴键 = 把当前音改成该音高（连续扫键 150ms 合并一次重排）。
+     打开「下一音」后，单音选中时改完停手 150ms 自动跳到下一个音（按的是原音高也会确认并跳）。
    · 跟弹练习打开时：按真实 MIDI 琴键 = 按实际音高直接评分（不走电脑键盘的八度偏移）。
-   · 两者都没开：按琴键只做试音 + 亮键，方便确认设备通不通。
-   · 只读当前选中的一个输入设备；热插拔自动重连；通道 10（鼓）与 CC120/123 清键单独处理。
+   · 两者都没开：按琴键 = 试音 + 亮键；v0.55.0 起按住即延音、松键收尾，支持 CC64 延音踏板。
+   · MIDI 试音用独立的按住声部（midi.voices），与整曲试听互不干扰；力度控制音量与按键光晕。
+   · 只读当前选中的一个输入设备；热插拔自动重连；通道 10（鼓）与 CC64 / CC120 / CC121 / CC123 单独处理。
    · 需要安全上下文（http://127.0.0.1、http://localhost 或 HTTPS）；不支持的浏览器/环境给出中文提示，不报错。 */
 var MIDI_STORE = 'ps_midiInput';
+var MIDI_ADV_STORE = 'ps_midiAdvance';
 var midi = {
   supported: false, access: null, inputs: [], input: null, inputId: '',
-  connecting: false, connected: false, error: '', held: {}, deviceName: '', stateTimer: null
+  connecting: false, connected: false, error: '', held: {}, deviceName: '', stateTimer: null,
+  pedal: false, pedalHeld: {}, vels: {}, voices: {}, lastNote: null, lastVel: 0,
+  advance: false, advTimer: null
 };
 
 function midiIsSupported(){
@@ -6277,18 +6303,157 @@ function midiInputArray(access){
 }
 function midiClearHeld(){
   midi.held = {};
+  midi.pedalHeld = {};
+  midi.vels = {};
+  midi.pedal = false;
+  midi.lastNote = null;
+  midi.lastVel = 0;
+  if (midi.advTimer){ clearTimeout(midi.advTimer); midi.advTimer = null; }
+  if (typeof midiStopVoices === 'function') midiStopVoices(0.03);
   if (typeof midiPaintHeld === 'function') midiPaintHeld();
+  if (typeof midiRenderActivity === 'function') midiRenderActivity();
 }
-/* 按住高亮：给 88 键试听键盘和改谱面板里的小键盘同时加 .mdn；松键/拔线统一清掉 */
+/* 按住高亮：给 88 键试听键盘和改谱面板里的小键盘同时加 .mdn（实体键）/ .mdp（踏板延音）；
+   --mdv 是 0.2–1 的力度系数，v0.55.0 起用于光晕强度 */
 function midiPaintHeld(){
   if (typeof midi === 'undefined' || !midi) return;
-  var on = document.querySelectorAll('.vkb .pk.mdn, .note-edit .ne-key.mdn');
-  for (var i = 0; i < on.length; i++) on[i].classList.remove('mdn');
-  for (var k in midi.held){
-    if (!midi.held.hasOwnProperty(k) || !(midi.held[k] > 0)) continue;
-    var els = document.querySelectorAll('.vkb .pk[data-m="' + k + '"], .note-edit .ne-key[data-m="' + k + '"]');
-    for (var j = 0; j < els.length; j++) els[j].classList.add('mdn');
+  var on = document.querySelectorAll('.vkb .pk.mdn, .note-edit .ne-key.mdn, .vkb .pk.mdp, .note-edit .ne-key.mdp');
+  for (var i = 0; i < on.length; i++){
+    on[i].classList.remove('mdn');
+    on[i].classList.remove('mdp');
+    try { on[i].style.removeProperty('--mdv'); on[i].style.removeProperty('--mdg') } catch(e){}
   }
+  function paintMap(map, cls, isCount){
+    for (var k in map){
+      if (!map.hasOwnProperty(k)) continue;
+      if (isCount && !(map[k] > 0)) continue;
+      var raw = isCount ? (midi.vels[k] || 80) : map[k];
+      var mv = Math.max(0.2, Math.min(1, (raw || 80) / 127));
+      var glow = (4 + mv * 12).toFixed(1) + 'px';
+      var els = document.querySelectorAll('.vkb .pk[data-m="' + k + '"], .note-edit .ne-key[data-m="' + k + '"]');
+      for (var j = 0; j < els.length; j++){
+        els[j].classList.add(cls);
+        try { els[j].style.setProperty('--mdv', mv.toFixed(2)); els[j].style.setProperty('--mdg', glow) } catch(e2){}
+      }
+    }
+  }
+  paintMap(midi.held, 'mdn', true);
+  paintMap(midi.pedalHeld, 'mdp', false);
+}
+/* 最近按键 / 踏板状态小徽章（诊断 + 反馈）：只在连接且有数据时显示 */
+function midiRenderActivity(){
+  if (typeof midi === 'undefined' || !midi) return;
+  var last = document.getElementById('midiLast'), ped = document.getElementById('midiPedal');
+  if (last){
+    if (midi.connected && midi.lastNote != null){
+      var nn = (typeof noteName === 'function') ? noteName(midi.lastNote) : String(midi.lastNote);
+      last.hidden = false;
+      last.textContent = nn + ' · ' + (midi.lastVel || 0);
+      last.title = '最近一次 MIDI 按键：' + nn + ' · 力度 ' + (midi.lastVel || 0) + '（1–127，越大越响、按键光晕越亮）';
+    } else {
+      last.hidden = true;
+      last.textContent = '';
+      last.removeAttribute('title');
+    }
+  }
+  if (ped){
+    ped.hidden = !(midi.connected && midi.pedal);
+    ped.title = (midi.connected && midi.pedal)
+      ? '延音踏板已踩下（CC64 ≥ 64）：松开的键继续延音，抬脚后收尾'
+      : '';
+  }
+}
+
+/* ---- MIDI 试音声部（v0.55.0）：按住即延音，松键收尾；多个音可同时响（和弦）；踏板踩下时松键不立即收尾 ---- */
+function midiVoiceCleanup(note, v){
+  var arr = midi.voices && midi.voices[note];
+  if (!arr) return;
+  var ix = arr.indexOf(v);
+  if (ix >= 0) arr.splice(ix, 1);
+  if (!arr.length) delete midi.voices[note];
+}
+function midiVoiceStop(note, v, fade){
+  if (!v || v.stopped) return;
+  v.stopped = true;
+  var ctx = audioCtx;
+  var now = ctx ? ctx.currentTime : 0;
+  fade = Math.max(0.015, fade == null ? 0.18 : fade);
+  try {
+    var g = v.g.gain;
+    if (typeof g.cancelAndHoldAtTime === 'function') g.cancelAndHoldAtTime(now);
+    else {
+      g.cancelScheduledValues(now);
+      g.setValueAtTime(Math.max(0.0001, g.value || 0.0001), now);
+    }
+    g.linearRampToValueAtTime(0.0001, now + fade);
+    try { v.src.stop(now + fade + 0.03) } catch(e){}
+  } catch(e2){}
+  midiVoiceCleanup(note, v);
+}
+function midiVoiceRelease(note, fade){
+  var arr = midi.voices[note];
+  if (!arr || !arr.length) return;
+  arr.slice().forEach(function(v){ midiVoiceStop(note, v, fade) });
+}
+function midiVoiceRestrike(note){
+  var arr = midi.voices[note];
+  if (!arr || !arr.length) return;
+  arr.slice().forEach(function(v){ midiVoiceStop(note, v, 0.025) });
+}
+function midiStopVoices(fade){
+  if (typeof midi === 'undefined' || !midi || !midi.voices) return;
+  var notes = Object.keys(midi.voices);
+  notes.forEach(function(k){
+    var arr = midi.voices[k];
+    if (!arr || !arr.length) return;
+    arr.slice().forEach(function(v){ midiVoiceStop(+k, v, fade == null ? 0.04 : fade) });
+    delete midi.voices[k];
+  });
+}
+/* 开始一个按住试音声部：真实音色优先；合成钢琴用 2.2 秒自然衰减长采样；不循环真实样本；力度控制峰值 */
+function midiVoiceStart(note, vel){
+  if (typeof midi === 'undefined' || !midi || !(note >= 21 && note <= 108)) return null;
+  var ctx = ensureCtx();
+  if (!ctx) return null;
+  try { if (ctx.state === 'suspended') ctx.resume() } catch(e){}
+  var tb = (typeof synth !== 'undefined' && synth && synth.timbre) || 'piano';
+  var T = TIMBRES[tb] || TIMBRES.piano;
+  var pick = pickSample(ctx, T, tb, note);
+  var buf = pick.buf, rate = pick.rate || 1;
+  if (!buf) return null;
+  if (!pick.real){
+    try {
+      var lb = getSample(ctx, T, note, 2.2);
+      if (lb && lb.duration > buf.duration){ buf = lb; rate = 1 }
+    } catch(e2){}
+  }
+  var now = ctx.currentTime;
+  var vk = (vel == null) ? 1 : Math.max(0.35, Math.min(1, vel / 110));
+  var peak = 0.32 * vk;
+  var src = ctx.createBufferSource();
+  src.buffer = buf;
+  if (rate !== 1) src.playbackRate.value = rate;
+  if (buf._loopB > buf._loopA && !pick.real){
+    src.loop = true;
+    src.loopStart = (buf._loopA || 0) / buf.sampleRate;
+    src.loopEnd = (buf._loopB || 0) / buf.sampleRate;
+  }
+  var g = ctx.createGain();
+  g.gain.setValueAtTime(0.0001, now);
+  g.gain.linearRampToValueAtTime(Math.max(0.0002, peak), now + 0.005);
+  src.connect(g);
+  g.connect(ctx.destination);
+  var v = { note: note, src: src, g: g, peak: peak, started: now, stopped: false };
+  try {
+    src.onended = function(){ midiVoiceCleanup(note, v) };
+    src.start(now);
+  } catch(e3){
+    try { src.disconnect(); g.disconnect() } catch(e4){}
+    return null;
+  }
+  if (!midi.voices) midi.voices = {};
+  (midi.voices[note] || (midi.voices[note] = [])).push(v);
+  return v;
 }
 function midiRender(){
   if (typeof midi === 'undefined' || !midi) return;
@@ -6355,6 +6520,9 @@ function midiRender(){
                     : (midi.connecting ? '连接中…' : (midi.error ? '重连' : '连接'));
     neb.disabled = !!midi.connecting || !supported || !secure;
   }
+  var adv = document.getElementById('neMidiAdv');
+  if (adv) adv.checked = !!midi.advance;
+  midiRenderActivity();
   if (typeof practice !== 'undefined' && practice && practice.on && typeof practiceRender === 'function') practiceRender();
 }
 
@@ -6417,6 +6585,7 @@ function midiConnect(){
   if (!midiIsSupported() || !midiIsSecure()){ midi.error = ''; midiRender(); return; }
   if (midi.access){ midiBindInputs(); return; }
   midi.connecting = true; midi.error = ''; midiRender();
+  try { var ac0 = ensureCtx(); if (ac0 && ac0.state === 'suspended') ac0.resume() } catch(e0){}   /* v0.55.0：点击连接仍在用户手势内，顺手解锁音频上下文 */
   var p;
   try { p = navigator.requestMIDIAccess({ sysex: false }); }
   catch(e){
@@ -6446,19 +6615,94 @@ function midiHandleMessage(ev){
   if (ch === 9) return;                              /* 通道 10：鼓轨，不参与改音 / 跟练 */
   if (st === 0x90 && b > 0){ midiNoteOn(a, b); return }
   if (st === 0x80 || (st === 0x90 && b === 0)){ midiNoteOff(a); return }
-  if (st === 0xB0 && (a === 120 || a === 121 || a === 123)) midiClearHeld();   /* All Sound / Reset Controllers / All Notes Off */
+  if (st === 0xB0){
+    if (a === 64){ midiSetPedal(b >= 64); return }  /* v0.55.0：CC64 延音踏板：>=64 踩下，<64 抬起 */
+    if (a === 120 || a === 121 || a === 123) midiClearHeld();   /* All Sound / Reset Controllers / All Notes Off */
+  }
+}
+function midiSetPedal(down){
+  down = !!down;
+  if (midi.pedal === down) return;
+  midi.pedal = down;
+  if (!down){
+    var keys = Object.keys(midi.pedalHeld || {});
+    midi.pedalHeld = {};
+    keys.forEach(function(k){
+      if (!(midi.held[k] > 0)) midiVoiceRelease(+k, 0.24);
+    });
+  }
+  midiPaintHeld();
+  midiRenderActivity();
+}
+/* v0.55.0：按 (起音, 音高, 原索引) 排序找下一个音，供改谱面板「下一音」自动跳转 */
+function midiNextNoteIdx(curIdx){
+  if (!state || !state.notes || curIdx < 0 || curIdx >= state.notes.length) return -1;
+  if (state.notes.length < 2) return -1;
+  var arr = [];
+  for (var i = 0; i < state.notes.length; i++){
+    var n = state.notes[i];
+    arr.push({ i: i, s: n.start || 0, m: n.midi || 0 });
+  }
+  arr.sort(function(a, b){ return (a.s - b.s) || (a.m - b.m) || (a.i - b.i) });
+  for (var j = 0; j < arr.length; j++){
+    if (arr[j].i === curIdx) return (j + 1 < arr.length) ? arr[j + 1].i : -1;
+  }
+  return -1;
+}
+function midiAdvanceTo(idx){
+  var d = document.getElementById('noteEdit');
+  if (!d || d.style.display !== 'block') return false;
+  if (!editSel || !state || !state.notes || !state.notes[idx]) return false;
+  var nn = state.notes[idx];
+  editSel = { idxs: [idx], v: editSel.v || 1, bar: Math.floor((nn.start || 0) / barLenUnits()) };
+  editCur = idx;
+  if (nn.midi < kbdLo || nn.midi > kbdLo + 23){
+    kbdLo = Math.max(24, Math.min(84, Math.floor(nn.midi / 12) * 12 - 12));
+  }
+  refreshEditor();
+  if (typeof paintJpSel === 'function') paintJpSel();
+  return true;
+}
+function midiScheduleAdvance(curIdx){
+  if (midi.advTimer){ clearTimeout(midi.advTimer); midi.advTimer = null; }
+  midi.advTimer = setTimeout(function(){
+    midi.advTimer = null;
+    if (!midi.advance) return;
+    var d = document.getElementById('noteEdit');
+    if (!d || d.style.display !== 'block') return;
+    if (selIdxs().length !== 1 || selIdx() !== curIdx) return;
+    var ni = midiNextNoteIdx(curIdx);
+    if (ni >= 0 && midiAdvanceTo(ni)){
+      toastEdit('下一个 → ' + noteName(state.notes[ni].midi));
+    } else {
+      toastEdit('已是最后一个音');
+    }
+  }, 150);
 }
 function midiNoteOn(note, vel){
   if (!(note >= 21 && note <= 108)) return;
+  if (midi.advTimer){ clearTimeout(midi.advTimer); midi.advTimer = null; }
+  delete midi.pedalHeld[note];                         /* 实体重按：从踏板延音转回实体按住 */
   midi.held[note] = (midi.held[note] || 0) + 1;
+  midi.vels[note] = vel;
+  midi.lastNote = note;
+  midi.lastVel = vel;
   midiPaintHeld();
+  midiRenderActivity();
   var d = document.getElementById('noteEdit');
   var editing = !!(d && d.style.display === 'block' && typeof editSel !== 'undefined' && editSel && selIdxs().length);
   if (editing){
     if (typeof vkbTapFlash === 'function'){ var els = vkb.el && vkb.el[note]; if (els) for (var i = 0; i < els.length; i++) vkbTapFlash(els[i]) }
-    pianoTap(note, vel);
+    midiVoiceRestrike(note);
+    midiVoiceStart(note, vel);
     if (!BACKEND_OK){ toastEdit('改谱要本地后端在跑（server\\启动.bat）'); return }
-    setPitchTo(note, true);                         /* 合并 150ms 再重排，连续按键只打一次 /api/rebuild */
+    var curIdx = selIdx(), curN = state.notes[curIdx];
+    if (midi.advance && selIdxs().length === 1 && curN && curN.midi === note){
+      /* 按的是当前已经正确的音高：也算确认；正在合并重排时由 setPitchTo 的计时器统一跳转 */
+      if (!midiEditTimer) midiScheduleAdvance(curIdx);
+    } else {
+      setPitchTo(note, true);                         /* 合并 150ms 再重排，连续按键只打一次 /api/rebuild */
+    }
     return;
   }
   if (typeof practice !== 'undefined' && practice && practice.on){
@@ -6466,17 +6710,28 @@ function midiNoteOn(note, vel){
     return;
   }
   if (typeof vkbTapFlash === 'function'){ var el2 = vkb.el && vkb.el[note]; if (el2) for (var j = 0; j < el2.length; j++) vkbTapFlash(el2[j]) }
-  pianoTap(note, vel);
+  midiVoiceRestrike(note);
+  midiVoiceStart(note, vel);
 }
 function midiNoteOff(note){
-  if (midi.held[note] != null){
-    midi.held[note]--;
-    if (midi.held[note] <= 0) delete midi.held[note];
+  if (!(note >= 21 && note <= 108)) return;
+  if (midi.held[note] == null) return;
+  var vv = midi.vels[note] || 80;
+  midi.held[note]--;
+  if (midi.held[note] <= 0){
+    delete midi.held[note];
+    delete midi.vels[note];
+    if (midi.pedal){
+      midi.pedalHeld[note] = vv;                     /* 踏板踩着：松键不熄灭、不立刻收尾 */
+    } else {
+      midiVoiceRelease(note, 0.18);
+    }
   }
   midiPaintHeld();
 }
 function midiInit(){
   midi.supported = midiIsSupported();
+  try { midi.advance = localStorage.getItem(MIDI_ADV_STORE) === '1' } catch(e){}
   var btn = document.getElementById('midiBtn');
   if (btn) btn.addEventListener('click', function(ev){
     ev.preventDefault();
@@ -6485,6 +6740,14 @@ function midiInit(){
   });
   var sel = document.getElementById('midiSel');
   if (sel) sel.addEventListener('change', function(){ midiSelectInput(sel.value) });
+  document.addEventListener('change', function(ev){
+    var t = ev.target;
+    if (t && t.id === 'neMidiAdv'){
+      midi.advance = !!t.checked;
+      try { localStorage.setItem(MIDI_ADV_STORE, midi.advance ? '1' : '0') } catch(e){}
+      if (midi.advance) toastEdit('已开启：MIDI 改完当前音后自动跳到下一个音');
+    }
+  });
   midiRender();
 }
 
