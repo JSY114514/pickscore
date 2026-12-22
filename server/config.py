@@ -50,8 +50,9 @@ DEFAULTS = {
     "jianpu_width": 1120,       # 简谱排版宽度（px）
     "journal": ["png", "svg"],  # 预留：曲谱导出格式
 
-    # 运行
-    "threads": 0,              # 0 = 自动（cpu//2，2~6）
+    # 运行（v0.47.0：0 = 自动按硬件探测规划；显式数字 = 手动覆盖）
+    "threads": 0,              # 0 = 自动（物理核×1.5，上限 8；4C8T → 6）
+    "processes": 0,            # 0 = 自动（按内存决定并行重任务槽位；8GB → 1）
     "log_level": "INFO",
     "keep_tmp": False,         # True 保留临时文件，排错时用
 
@@ -59,7 +60,7 @@ DEFAULTS = {
     "max_upload_mb": 300,      # 单次上传上限；手机录音十分钟 wav 约 50 MB，够用
     "max_url_download_mb": 200,# 链接下载上限，防一个链接把硬盘灌满
     "allow_private_hosts": False,  # 允许解析到内网/本机地址（默认关，防 SSRF）
-    "single_job": True,        # 同一时刻只跑一个重任务（本机 8G 内存，并行会换页）
+    "single_job": False,       # 兼容旧配置：true = 强制单任务（等价 processes=1）；false = 自动
     "cors_origins": "*",       # 允许网页跨域调用本地后端；只在本机 127.0.0.1 监听
     "tmp_keep_days": 2,        # 启动时清理 tmp 里超过 N 天的残留目录
 }
@@ -82,8 +83,35 @@ def load():
                 cfg[k] = type(DEFAULTS[k])(env) if not isinstance(DEFAULTS[k], bool) else env.lower() in ("1", "true", "yes")
             except Exception:
                 cfg[k] = env
-    if not cfg.get("threads"):
-        cfg["threads"] = max(2, min(6, (os.cpu_count() or 4) // 2))
+    # v0.47.0：硬件探测 → 自动匹配推理线程数与并行重任务槽位
+    try:
+        import hardware as HWMOD
+        hw = HWMOD.detect()
+        threads_over = int(cfg.get("threads") or 0)
+        procs_over = int(cfg.get("processes") or 0)
+        if cfg.get("single_job") and not procs_over:
+            procs_over = 1
+        plan = HWMOD.plan(hw, threads_over, procs_over)
+        HWMOD.apply_env(plan["threads"])
+        cfg["threads"] = plan["threads"]
+        cfg["processes"] = plan["processes"]
+        cfg["ffmpeg_threads"] = plan["ffmpegThreads"]
+        cfg["hardware"] = hw
+        cfg["runtime"] = plan
+    except Exception as _e:                      # 探测失败不能拖垮服务，退回保守值
+        print(f"[config] 硬件探测失败，使用保守值：{_e}")
+        if not cfg.get("threads"):
+            cfg["threads"] = max(2, min(6, (os.cpu_count() or 4) // 2))
+        if not cfg.get("processes"):
+            cfg["processes"] = 1
+        cfg["ffmpeg_threads"] = max(1, int(cfg["threads"]) // 2)
+        cfg["hardware"] = {"cpuLogical": os.cpu_count() or 4, "cpuPhysical": 0,
+                           "memTotalGB": 0, "memAvailGB": 0,
+                           "os": "unknown", "arch": "", "cpuName": "Unknown CPU"}
+        cfg["runtime"] = {"threads": cfg["threads"], "processes": cfg["processes"],
+                          "ffmpegThreads": cfg["ffmpeg_threads"],
+                          "threadsSource": "fallback", "processesSource": "fallback",
+                          "reason": "硬件探测失败，保守值"}
     return cfg
 
 

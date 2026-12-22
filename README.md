@@ -19,18 +19,19 @@
 
 <img src="docs/assets/home.jpg" width="820" alt="拾谱首页">
 
-## 下载安装（v0.46.0）
+## 下载安装（v0.47.0）
 
-- **Windows 一键安装包（推荐）**：[`拾谱PICKSCORE-v0.46.0-Windows安装包.exe`](https://github.com/JSY114514/pickscore/releases/download/v0.46.0/PICKSCORE-v0.46.0-Windows-Setup.exe)（约 416 MB，解压后约 1.3 GB）。双击按向导安装，默认装到 `D:\拾谱PICKSCORE`（可在安装页改路径，目标盘建议预留 2 GB），自动创建桌面 / 开始菜单快捷方式与卸载项，完成页勾选「立即启动拾谱」即可；已内置 Python 3.11 运行环境、模型与 ffmpeg，无需另装 Python。
-- **Windows 便携一键启动版**：[`拾谱PICKSCORE-v0.46.0-Windows便携版.exe`](https://github.com/JSY114514/pickscore/releases/download/v0.46.0/PICKSCORE-v0.46.0-Windows-Portable.exe)（约 416 MB）。双击选一个目录解压（默认 `D:\拾谱PICKSCORE便携版`），完成页勾选「立即启动拾谱」；不写注册表、不带卸载器，整个文件夹可拷到 U 盘 / 别的电脑，之后双击文件夹里的 `启动拾谱.bat` 即可。
+- **Windows 一键安装包（推荐）**：[`拾谱PICKSCORE-v0.47.0-Windows安装包.exe`](https://github.com/JSY114514/pickscore/releases/download/v0.47.0/PICKSCORE-v0.47.0-Windows-Setup.exe)（约 416 MB，解压后约 1.3 GB）。双击按向导安装，默认装到 `D:\拾谱PICKSCORE`（可在安装页改路径，目标盘建议预留 2 GB），自动创建桌面 / 开始菜单快捷方式与卸载项，完成页勾选「立即启动拾谱」即可；已内置 Python 3.11 运行环境、模型与 ffmpeg，无需另装 Python。
+- **Windows 便携一键启动版**：[`拾谱PICKSCORE-v0.47.0-Windows便携版.exe`](https://github.com/JSY114514/pickscore/releases/download/v0.47.0/PICKSCORE-v0.47.0-Windows-Portable.exe)（约 416 MB）。双击选一个目录解压（默认 `D:\拾谱PICKSCORE便携版`），完成页勾选「立即启动拾谱」；不写注册表、不带卸载器，整个文件夹可拷到 U 盘 / 别的电脑，之后双击文件夹里的 `启动拾谱.bat` 即可。
 - **手机（安卓 / iPhone）**：打开 <https://jsy114514.github.io/pickscore/app/>。安卓 Chrome 点「安装 App」；iPhone 用 Safari 点底部分享 →「添加到主屏幕」。与 App 一样独立窗口运行、离线可看谱/试听/跟弹和保存本机曲谱库。
 - **系统要求**：Windows 10 / 11 x64；macOS / Linux 目前请按 [INSTALL.md](INSTALL.md) 从源码运行。首次启动会加载模型，约 20–40 秒后可用。
-- 所有版本下载：[GitHub Releases · v0.46.0](https://github.com/JSY114514/pickscore/releases/tag/v0.46.0)
+- 所有版本下载：[GitHub Releases · v0.47.0](https://github.com/JSY114514/pickscore/releases/tag/v0.47.0)
 ## 能做什么
 
 - **三种输入**：拖入音频文件（mp3 / wav / m4a…）、拖入 MIDI、粘贴抖音分享链接；Windows 下整页可拖拽。
 - **两套谱面同步生成**：五线谱（钢琴大谱表）+ 纯 Python 手绘的数字简谱 SVG；另有 Verovio 出版级排版视图「专业谱面」。
 - **左右手真分谱**：双手合谱 / 右手分谱 / 左手分谱一键切换，五线谱、简谱、专业谱面、打印和试听一起切；标题自动加「· 右手分谱 / 左手分谱」。
+- **硬件自动适配（v0.47.0）**：电脑启动时自动探测 CPU 物理/逻辑核、内存与磁盘，按实测曲线分配 Transkun 推理线程数（如 4 核 8 线程 → 6 线程，上限 8）与并行重任务槽位（8 GB → 1、16 GB → 2、32 GB+ → 3），同一套线程数贯穿 beat_this / Demucs / ffmpeg；手机 PWA 读取核心数、设备内存档与存储配额，以 **天玑 7025 / 6 GB + 128 GB（8 核）** 为基线自动分配 4 个本地音频 Worker 线程（低配自动降到 1–2 线程）；版本标签悬停可看当前硬件匹配结果。
 - **手型跨度与手动分谱（v0.29.0；v0.34.1 收紧为一个八度）**：按手型选 8 / 10 / 12 半音（默认 12 = 一个八度，按 1·3·5 指法，一只手最多同时按住 3 个键），同一时刻或按住不放的音一只手够不着（跨度 > 12 半音或 > 3 键）自动拆给另一只手；改谱面板可手动把任意音锁到左/右手（跨度和锁定前后端同口径）。
 - **制谱级改谱（v0.29.0）**：除改音/时值/调号外，支持插入新音/休止并顺延后续音、复制/粘贴/贴下节小节（含三连音组安全重排）、Shift+点选多选批量升降八度/改手别/缩放时值/删除。
 - **A–B 循环慢练（v0.29.0）**：试听栏填小节 A/B 自动进入循环，到 B 末自动回 A，配合速度滑块局部反复慢练。

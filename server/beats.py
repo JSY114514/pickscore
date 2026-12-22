@@ -42,6 +42,14 @@ def _model():
             LOG.warning("缺少节拍模型权重 %s，回退到起音间隔估速", ckpt)
             return None
         try:
+            # v0.47.0：节拍模型先用硬件规划好的线程数，避免它首次加载时按默认核数开满
+            try:
+                import torch
+                _nt = int(os.environ.get("PS_THREADS", "0") or 0)
+                if _nt > 0:
+                    torch.set_num_threads(_nt)
+            except Exception:
+                pass
             from beat_this.inference import File2Beats
             _MODEL = File2Beats(checkpoint_path=str(ckpt), device="cpu")
             LOG.info("beat_this 模型已加载")

@@ -77,6 +77,11 @@ def separate_piano(wav_path: pathlib.Path, outdir: pathlib.Path) -> pathlib.Path
     import soundfile as sf
     import soxr
 
+    # v0.47.0：分离子进程沿用主进程按硬件规划的线程数，避免 Demucs 自己开满所有核
+    try:
+        torch.set_num_threads(max(1, int(CFG.get("threads") or 1)))
+    except Exception:
+        pass
     model = get_model(DEMUCS_MODEL)
     model.eval()
     audio, sr = sf.read(str(wav_path), dtype="float32", always_2d=True)

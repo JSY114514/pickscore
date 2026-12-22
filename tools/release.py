@@ -50,6 +50,8 @@ PWA_MAP = [
     ("web/style.css", "app/style.css"),
     ("web/manifest.webmanifest", "app/manifest.webmanifest"),
     ("web/sw.js", "app/sw.js"),
+    ("web/hw.js", "app/hw.js"),
+    ("web/detect-worker.js", "app/detect-worker.js"),
     ("web/vendor/abcjs-basic-min.js", "app/vendor/abcjs-basic-min.js"),
     ("web/vendor/verovio-toolkit-wasm.js", "app/vendor/verovio-toolkit-wasm.js"),
     ("web/icons/icon-192.png", "app/icons/icon-192.png"),
@@ -212,6 +214,7 @@ def sync_versions(ver: str, *, stats: dict | None = None, quiet: bool = False) -
     rel = "web/sw.js"
     old = (ROOT / rel).read_text(encoding="utf-8")
     new = re.sub(r"pickscore-pwa-v[0-9]+\.[0-9]+\.[0-9]+", f"pickscore-pwa-v{ver}", old)
+    new = re.sub(r"(\?v=)[0-9]+\.[0-9]+\.[0-9]+", rf"\g<1>{ver}", new)
     save_if(rel, old, new)
 
     # README 下载区

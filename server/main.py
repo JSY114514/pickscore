@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-拾谱后端 v0.46.0
+拾谱后端 v0.47.0
 两条引擎，自动选路：
   piano  —— Transkun v2（半 CRF 事件级钢琴转录，MAESTRO v3 onset+offset F1 0.983）
   basic  —— basic-pitch（通用单声部 / 轻复音，兜底）
@@ -30,7 +30,7 @@ TMP = BASE_DIR / "tmp"
 TMP.mkdir(exist_ok=True)
 CACHE_DIR = BASE_DIR / "cache"          # 同一份音频 + 同一套参数，第二次直接秒出
 CACHE_DIR.mkdir(exist_ok=True)
-CACHE_VERSION = "0.46.0"           # 0.11.0：MusicXML 改为按格自建，旧缓存里的谱面时间轴是错的，必须重算
+CACHE_VERSION = "0.47.0"           # 0.11.0：MusicXML 改为按格自建，旧缓存里的谱面时间轴是错的，必须重算
 
 
 def _code_stamp() -> str:
@@ -206,7 +206,7 @@ SEG_HOP = CFG["seg_hop"]                # 每段前进步长，8→12 可省 1/3
 SEP_MODEL = CFG["sep_model"]            # 人声/伴奏分离，2-stem，CPU 可跑
 DEMUCS_MODEL = CFG["demucs_model"]      # 6-stem，能单独把钢琴轨拿出来的就是它
 
-app = FastAPI(title="拾谱 API", version="0.46.0")
+app = FastAPI(title="拾谱 API", version="0.47.0")
 
 # 网页版（豆包托管 / 本地 html）要能跨域调本机后端；后端只监听 127.0.0.1，不对外
 app.add_middleware(
@@ -229,9 +229,12 @@ class _SmartGZipMiddleware(GZipMiddleware):
 
 app.add_middleware(_SmartGZipMiddleware, minimum_size=1024, compresslevel=6)
 
-_JOB_SEM = threading.Semaphore(1)          # 本机 8 GB 内存，两个重任务并行就换页了
-_JOB_START = [0.0]                         # 当前任务开始时间，用来识别卡死的僵尸任务
-_JOB_OWNER = [None]                        # v0.42.0：当前占槽的 job id（取消时立即归还槽位，不等线程退出）
+# v0.47.0：并行重任务槽位按硬件自动规划（8GB→1，16GB→2，32GB+→3；上限 4）
+JOB_SLOTS = max(1, int(CFG.get("processes") or 1))
+_JOB_SEM = threading.Semaphore(JOB_SLOTS)
+_JOB_ACTIVE = {}                           # owner -> 开始时间；支持多槽位
+_JOB_START = [0.0]                         # 最老任务开始时间，用来识别卡死的僵尸任务 / busySec
+_JOB_OWNER = [None]                        # 兼容旧字段：记录最近占槽的 owner
 _JOB_LOCK = threading.Lock()
 _JOB_STALE = 900                           # 超过 15 分钟仍不释放，判定为僵尸并接管
 # 以前是 2400 秒（40 分钟）。实测卡死一次要等 40 分钟才自愈，期间所有请求全是 409，
@@ -323,15 +326,17 @@ def _mark_cancel(job):
 
 
 def release_job_slot(job):
-    """v0.42.0：取消时立刻归还「单任务」槽位，不等旧线程跑到下一个检查点，
-    这样误选文件后马上重拖正确文件不会撞 409 / 干等上一份跑完。"""
+    """v0.42.0/v0.47.0：取消时立刻归还槽位，不等旧线程跑到下一个检查点，
+    这样误选文件后马上重拖正确文件不会撞 409 / 干等上一份跑完。支持多槽位。"""
     if not job:
         return False
     with _JOB_LOCK:
-        if _JOB_OWNER[0] != job:
+        if job not in _JOB_ACTIVE:
             return False
-        _JOB_OWNER[0] = None
-        _JOB_START[0] = 0.0
+        _JOB_ACTIVE.pop(job, None)
+        if _JOB_OWNER[0] == job:
+            _JOB_OWNER[0] = next(reversed(_JOB_ACTIVE), None) if _JOB_ACTIVE else None
+        _JOB_START[0] = min(_JOB_ACTIVE.values()) if _JOB_ACTIVE else 0.0
         try:
             _JOB_SEM.release()
         except ValueError:
@@ -343,9 +348,9 @@ def pg_cancel(job):
     hit = _mark_cancel(job)
     released = release_job_slot(job)
     stopped = None
-    if job and not hit and not released:
-        # 排队中被取消（新任务拿 409 时还没有 PROG 记录）：把正占着槽位的那一份也停掉，
-        # 否则用户点了取消，上一份其实还在后台跑，下一份又要等它跑完。
+    if job and not hit and not released and JOB_SLOTS <= 1:
+        # 单槽位时：排队中被取消（新任务拿 409 时还没有 PROG 记录）→ 把正占着槽位的那一份也停掉。
+        # 多槽位时不误伤其它并行任务，只取消自己 / 登记的 job。
         with _JOB_LOCK:
             owner = _JOB_OWNER[0]
         if owner and owner != job and isinstance(owner, str) and not owner.startswith("anon:"):
@@ -375,41 +380,49 @@ def api_cancel(job: str = ""):
 
 @contextlib.contextmanager
 def guard_job(name="任务", job=None):
-    """同一时刻只跑一个重任务；已在跑就直接告诉用户，而不是把内存打满。
+    """并行重任务槽位控制：按硬件自动决定同时跑 1 / 2 / 3 个（见 hardware.py）。
+    拿不到槽位直接 409，而不是把内存打满。
 
     v0.42.0：槽位记录占用的 job id（`_JOB_OWNER`）；取消时 `release_job_slot` 可
-    立刻归还，旧线程 finally 发现 owner 已不是自己就不再重复 release。"""
-    if CFG.get("single_job", True):
-        owner = job or ("anon:%s:%s" % (name, threading.get_ident()))
-        with _JOB_LOCK:
-            got = _JOB_SEM.acquire(blocking=False)
-            if not got:
-                age = time.time() - (_JOB_START[0] or time.time())
-                if age > _JOB_STALE:                       # 客户端中途断开会让任务挂住，别让整站瘫掉
-                    LOG.warning("上一个任务已挂 %.0f 分钟，判定僵尸，接管", age / 60.0)
-                    try:
-                        _JOB_SEM.release()
-                    except ValueError:
-                        pass
-                    got = _JOB_SEM.acquire(blocking=False)
-                if not got:
-                    raise HTTPException(status_code=409,
-                                        detail="后端正在处理上一个任务（已跑 %.0f 秒），等它结束再来（本机内存有限，不支持并行）" % age)
-            _JOB_OWNER[0] = owner
-            _JOB_START[0] = time.time()
-        try:
-            yield
-        finally:
-            with _JOB_LOCK:
-                if _JOB_OWNER[0] == owner:
-                    _JOB_OWNER[0] = None
-                    _JOB_START[0] = 0.0
-                    try:
-                        _JOB_SEM.release()
-                    except ValueError:
-                        pass
-    else:
+    立刻归还，旧线程 finally 发现 owner 已不是自己就不再重复 release。
+    v0.47.0：支持多槽位 `_JOB_ACTIVE`，僵尸任务只接管最老的那一个。"""
+    owner = job or ("anon:%s:%s" % (name, threading.get_ident()))
+    with _JOB_LOCK:
+        got = _JOB_SEM.acquire(blocking=False)
+        if not got and _JOB_ACTIVE:
+            oldest = min(_JOB_ACTIVE, key=_JOB_ACTIVE.get)
+            age = time.time() - (_JOB_ACTIVE[oldest] or time.time())
+            if age > _JOB_STALE:                       # 客户端中途断开会让任务挂住，别让整站瘫掉
+                LOG.warning("上一个任务已挂 %.0f 分钟，判定僵尸，接管槽位", age / 60.0)
+                _JOB_ACTIVE.pop(oldest, None)
+                try:
+                    _JOB_SEM.release()
+                except ValueError:
+                    pass
+                got = _JOB_SEM.acquire(blocking=False)
+        if not got:
+            age = time.time() - (_JOB_START[0] or time.time())
+            raise HTTPException(
+                status_code=409,
+                detail="后端 %d 个任务槽都满了（已跑 %.0f 秒），等其中一个结束或取消再来"
+                       % (JOB_SLOTS, age))
+        now = time.time()
+        _JOB_ACTIVE[owner] = now
+        _JOB_OWNER[0] = owner
+        _JOB_START[0] = min(_JOB_ACTIVE.values())
+    try:
         yield
+    finally:
+        with _JOB_LOCK:
+            if owner in _JOB_ACTIVE:
+                _JOB_ACTIVE.pop(owner, None)
+                if _JOB_OWNER[0] == owner:
+                    _JOB_OWNER[0] = next(reversed(_JOB_ACTIVE), None) if _JOB_ACTIVE else None
+                _JOB_START[0] = min(_JOB_ACTIVE.values()) if _JOB_ACTIVE else 0.0
+                try:
+                    _JOB_SEM.release()
+                except ValueError:
+                    pass
 
 
 def _safe_suffix(name, default=".bin"):
@@ -466,7 +479,13 @@ def _cleanup_old_tmp(days=None):
 
 @app.on_event("startup")
 def _on_start():
-    _LOG.info("拾谱后端 0.46.0 启动，tmp=%s", TMP)
+    _LOG.info("拾谱后端 0.47.0 启动，tmp=%s", TMP)
+    try:
+        import hardware as HWMOD
+        hw, rt = CFG.get("hardware") or {}, CFG.get("runtime") or {}
+        _LOG.info("硬件自动匹配：%s", HWMOD.summary(hw, rt))
+    except Exception:
+        _LOG.info("运行规划：threads=%s processes=%s", CFG.get("threads"), CFG.get("processes"))
     _cleanup_old_tmp()
     # 冷启动预热：piano 模型是懒加载的，第一次点「开始」要干等 15~20 s。
     # 这里起个后台线程先把权重读进内存，用户上传的时候已经就绪。
@@ -525,7 +544,8 @@ _put_ffmpeg_on_path()
 
 
 def to_wav(src: pathlib.Path, dst: pathlib.Path, cancel=None) -> pathlib.Path:
-    cmd = [ffmpeg_exe(), "-y", "-i", str(src), "-vn", "-ac", "1", "-ar", str(CFG["sample_rate"])]
+    cmd = [ffmpeg_exe(), "-y", "-threads", str(CFG.get("ffmpeg_threads") or 1),
+           "-i", str(src), "-vn", "-ac", "1", "-ar", str(CFG["sample_rate"])]
     if MAX_SECONDS and MAX_SECONDS > 0:            # 0 = 整首，不加 -t
         cmd += ["-t", str(MAX_SECONDS)]
     cmd += ["-f", "wav", str(dst)]
@@ -590,20 +610,18 @@ def get_piano_model():
             model.load_state_dict(ck.get("best_state_dict", ck.get("state_dict")), strict=False)
             model.eval()
             torch.set_grad_enabled(False)
-            # 线程数：实测（4C8T i5-10210U，Transkun 2.0，60s 音频）
-            #   2 线程 64.7s / 4 线程 36.6s / 6 线程 31.6s / 8 线程≈等同 6 线程
-            # 取 6：超线程到第 7、8 个开始争抢 AVX2 端口，收益反降。
-            # 原实现用 cpu_count//2=4（只吃物理核），实测吃 6 快 13.6%。
-            # PS_THREADS 可覆盖，便于换机器或压测时调。
-            _nt_env = 0
+            # 线程数：v0.47.0 起由 hardware.py 按 CPU 物理核 / 逻辑核 / 内存 / 实测曲线
+            # 自动规划（4C8T → 6；上限 8；低内存自动收紧），也可用 CFG.threads / PS_THREADS 覆盖。
+            _nt = max(1, int(CFG.get("threads") or 1))
             try:
-                _nt_env = int(os.environ.get("PS_THREADS", "0") or 0)
-            except ValueError:
-                _nt_env = 0
-            _nt = _nt_env if _nt_env > 0 else min(6, max(2, os.cpu_count() or 4))
-            torch.set_num_threads(_nt)
-            LOG.info("Transkun 推理线程数 = %d（cpu_count=%s, PS_THREADS=%s）",
-                     _nt, os.cpu_count(), _nt_env or "未设")
+                torch.set_num_threads(_nt)
+            except Exception:
+                pass
+            LOG.info("Transkun 推理线程数 = %d（cpu=%sC%sT, 内存=%sGB, 来源=%s）",
+                     _nt, (CFG.get("hardware") or {}).get("cpuPhysical"),
+                     (CFG.get("hardware") or {}).get("cpuLogical"),
+                     (CFG.get("hardware") or {}).get("memTotalGB"),
+                     (CFG.get("runtime") or {}).get("threadsSource", "auto"))
             _PIANO["model"] = model
         return _PIANO["model"]
 
@@ -2553,8 +2571,13 @@ def download_audio(url: str, outdir: pathlib.Path, cancel=None) -> pathlib.Path:
 @app.get("/api/health")
 def health():
     import importlib.util as _iu
+    hw = dict(CFG.get("hardware") or {})
+    rt = dict(CFG.get("runtime") or {})
+    with _JOB_LOCK:
+        active = len(_JOB_ACTIVE)
+        busy_sec = round(time.time() - _JOB_START[0], 1) if _JOB_START[0] else 0
     return {
-        "ok": True, "name": "pickscore", "version": "0.46.0",
+        "ok": True, "name": "pickscore", "version": "0.47.0",
         "engines": ["auto", "piano", "basic"],
         "modes": ["fast", "refine"],
         "separators": {
@@ -2569,9 +2592,28 @@ def health():
         "beatTracker": (importlib.util.find_spec("beat_this") is not None),
         "quantizer": "beat" if CFG.get("use_beat_tracker", True) else "ioi",
         "jianpuPrint": True,
-        "busy": _JOB_SEM._value == 0,
-        "busySec": round(time.time() - _JOB_START[0], 1) if _JOB_START[0] else 0,
+        "busy": active >= JOB_SLOTS,
+        "busySec": busy_sec,
+        "activeJobs": active,
         "maxSeconds": MAX_SECONDS,
+        # v0.47.0：硬件自动检测 + 自适应线程/并行任务规划（电脑端）
+        "hardware": {
+            "os": hw.get("os", ""), "arch": hw.get("arch", ""),
+            "cpuName": hw.get("cpuName", ""),
+            "cpuLogical": hw.get("cpuLogical", 0),
+            "cpuPhysical": hw.get("cpuPhysical", 0),
+            "memTotalGB": hw.get("memTotalGB", 0),
+            "memAvailGB": hw.get("memAvailGB", 0),
+            "diskFreeGB": hw.get("diskFreeGB", 0),
+        },
+        "runtime": {
+            "threads": rt.get("threads", CFG.get("threads")),
+            "processes": rt.get("processes", CFG.get("processes")),
+            "ffmpegThreads": rt.get("ffmpegThreads", CFG.get("ffmpeg_threads")),
+            "threadsSource": rt.get("threadsSource", "auto"),
+            "processesSource": rt.get("processesSource", "auto"),
+            "reason": rt.get("reason", ""),
+        },
         # 实测基线：贝多芬月光三整曲（415s，6538 音，mir_eval 标准匹配，容差 50ms/50 音分）
         "benchmark": {
             "piece": "贝多芬 月光奏鸣曲 第三乐章",
