@@ -702,16 +702,19 @@ input[type=text]::placeholder{color:var(--faint)}
 .pr-item{ display:inline-flex; align-items:baseline; gap:4px; white-space:nowrap }
 .pr-item b{ color:var(--ink); font-weight:600; font-size:12.5px }
 #prAcc{ color:var(--mint) }
+#prBest{ color:#9ED4FF }
 #prCombo{ color:var(--amber) }
 .pr-oct{ padding:1px 7px; border-radius:999px; border:1px solid var(--line); color:var(--muted) }
 .pr-tip{ font-style:normal; color:var(--faint); margin-left:auto }
+.pr-acts{ display:inline-flex; align-items:center; gap:6px }
 .pr-reset{ padding:3px 9px; font-size:11px; min-height:0 }
 .prbar.pr-good{ border-color:rgba(111,227,196,.5) }
 .prbar.pr-bad{ border-color:rgba(255,154,168,.45) }
 @media(max-width:640px){
   .prbar{ gap:5px 10px; padding:6px 9px; font-size:11px }
   .pr-tip{ display:none }
-  .pr-reset{ margin-left:auto }
+  .pr-acts{ margin-left:auto }
+  .pr-reset{ margin-left:0 }
 }
 @media(max-width:640px){
   .vkb{ height:84px }
