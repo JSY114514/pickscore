@@ -1526,3 +1526,75 @@ input[type=text]:focus{box-shadow:0 0 0 3px rgba(140,180,255,.12)}
   .midi-bar .midi-btn{ padding:4px 8px; font-size:11px; min-height:32px }
   .midi-bar .midi-ble-btn{ padding:4px 8px }
 }
+
+/* ---------- v0.59.0：蓝牙 / MIDI 连接详情面板（连接阶段 · 质量 · 电量 · 已知设备切换） ---------- */
+.midi-info-btn{
+  flex:0 0 auto;appearance:none;border:1px solid rgba(255,255,255,.1);background:rgba(255,255,255,.03);
+  color:var(--muted);border-radius:999px;padding:3px 9px;font:inherit;font-size:11px;line-height:1.35;
+  cursor:pointer;transition:border-color .16s,color .16s,background .16s;min-height:24px;
+}
+.midi-info-btn:hover{border-color:rgba(111,227,196,.35);color:#CFFAF0;background:rgba(111,227,196,.08)}
+.midi-info-btn[aria-expanded="true"]{border-color:rgba(111,227,196,.45);color:#CFFAF0;background:rgba(111,227,196,.12)}
+.midi-panel{
+  margin:-2px 0 12px;padding:11px 12px 12px;border:1px solid rgba(255,255,255,.1);border-radius:14px;
+  background:linear-gradient(180deg,rgba(18,24,38,.72),rgba(11,15,25,.82));
+  box-shadow:0 10px 26px -18px rgba(0,0,0,.75);position:relative;z-index:2;
+}
+.midi-panel[hidden]{display:none}
+.mp-head{display:flex;align-items:center;gap:8px;margin-bottom:9px}
+.mp-title{font-size:12.5px;font-weight:600;letter-spacing:.02em;color:var(--ink)}
+.mp-badge{
+  font-size:10.5px;font-weight:500;line-height:1.4;padding:1px 8px;border-radius:999px;
+  border:1px solid rgba(255,255,255,.12);color:var(--muted);background:rgba(255,255,255,.035);
+}
+.mp-badge.q-good{color:#CFFAF0;border-color:rgba(111,227,196,.42);background:rgba(111,227,196,.12)}
+.mp-badge.q-ok{color:#D8E6FF;border-color:rgba(140,180,255,.4);background:rgba(140,180,255,.1)}
+.mp-badge.q-mid{color:#FFE7BC;border-color:rgba(245,200,122,.42);background:rgba(245,200,122,.11)}
+.mp-badge.q-bad{color:#FFD0D6;border-color:rgba(255,154,168,.45);background:rgba(255,154,168,.12)}
+.mp-x{
+  margin-left:auto;appearance:none;border:0;background:transparent;color:var(--faint);
+  width:24px;height:24px;border-radius:8px;font-size:16px;line-height:1;cursor:pointer;
+}
+.mp-x:hover{color:var(--ink);background:rgba(255,255,255,.07)}
+.mp-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:7px 9px}
+.mp-item{
+  min-width:0;padding:6px 8px;border-radius:9px;background:rgba(255,255,255,.03);border:1px solid rgba(255,255,255,.055);
+}
+.mp-item span{display:block;font-size:10px;line-height:1.35;color:var(--faint);letter-spacing:.02em}
+.mp-item b{
+  display:block;margin-top:2px;font-size:11.5px;font-weight:500;line-height:1.4;color:var(--ink);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums;
+}
+.mp-test{
+  margin-top:9px;padding:7px 9px;border-radius:9px;border:1px dashed rgba(255,255,255,.11);
+  background:rgba(111,227,196,.04);font-size:11.5px;line-height:1.5;color:var(--muted);
+}
+.mp-known{margin-top:10px}
+.mp-known-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:5px;font-size:11px;color:var(--muted)}
+.mp-mini{
+  appearance:none;border:1px solid rgba(255,255,255,.12);background:rgba(255,255,255,.03);
+  color:var(--muted);border-radius:999px;padding:1px 9px;font:inherit;font-size:10.5px;line-height:1.5;cursor:pointer;
+}
+.mp-mini:hover{color:#CFFAF0;border-color:rgba(111,227,196,.38);background:rgba(111,227,196,.09)}
+.mp-known-list{display:flex;flex-wrap:wrap;gap:6px;font-size:11px;line-height:1.5;color:var(--faint)}
+.mp-dev{
+  display:inline-flex;align-items:center;gap:7px;max-width:100%;appearance:none;
+  border:1px solid rgba(255,255,255,.12);background:rgba(255,255,255,.035);color:var(--ink);
+  border-radius:999px;padding:4px 10px;font:inherit;font-size:11px;line-height:1.4;cursor:pointer;
+}
+.mp-dev span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:190px}
+.mp-dev em{font-style:normal;font-size:10px;color:var(--mint)}
+.mp-dev:hover:not(:disabled){border-color:rgba(111,227,196,.42);background:rgba(111,227,196,.1)}
+.mp-dev.cur{border-color:rgba(111,227,196,.38);background:rgba(111,227,196,.08);cursor:default}
+.mp-dev.cur span{color:#CFFAF0}
+.mp-dev:disabled{opacity:.85}
+.mp-pick{margin-top:8px;font-size:11.5px;padding:5px 11px;min-height:30px}
+@media(max-width:640px){
+  .midi-bar .midi-info-btn{padding:4px 8px;font-size:10.5px;min-height:32px}
+  .midi-panel{margin:0 0 10px;padding:9px 9px 10px;border-radius:12px}
+  .mp-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 7px}
+  .mp-item{padding:5px 7px}
+  .mp-item b{font-size:11px}
+  .mp-test{font-size:11px;padding:6px 8px}
+  .mp-dev span{max-width:150px}
+}

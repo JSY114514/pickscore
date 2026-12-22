@@ -14,14 +14,14 @@
 <meta name="mobile-web-app-capable" content="yes">
 <link rel="preconnect" href="https://miaoda.feishu.cn" crossorigin>
 <link rel="stylesheet" href="https://miaoda.feishu.cn/fonts/css2?family=Noto+Serif+SC:wght@500;700;900&family=Noto+Sans+SC:wght@300;400;500;700&display=swap">
-<link rel="stylesheet" href="./style.css?v=0.58.0">
+<link rel="stylesheet" href="./style.css?v=0.59.0">
 </head>
 
 <body>
 <header class="nav">
   <div class="wrap nav-in">
     <div class="brand"><span class="dot"></span>拾谱 <em>PICKSCORE</em></div>
-    <div class="nav-links"><span>把声音变成谱子</span><span id="verTag">v0.58.0</span><button id="btnInstall" class="btn-install" type="button" hidden>安装 App</button></div>
+    <div class="nav-links"><span>把声音变成谱子</span><span id="verTag">v0.59.0</span><button id="btnInstall" class="btn-install" type="button" hidden>安装 App</button></div>
   </div>
 </header>
 
@@ -315,11 +315,36 @@
           <b class="midi-lab">MIDI 键盘</b>
           <button class="btn ghost midi-btn" id="midiBtn" type="button" title="连接 USB / 系统已配对的蓝牙 MIDI 键盘（Web MIDI）：连接后可直接按琴键修改当前选中的音，也能用真实琴键跟弹练习">连接 MIDI 键盘</button>
           <button class="btn ghost midi-btn midi-ble-btn" id="midiBleBtn" type="button" title="直接通过网页蓝牙连接 BLE MIDI 键盘（无需系统配对；电脑 Chrome / Edge 与安卓 Chrome 支持）">连接蓝牙 MIDI</button>
+          <button class="midi-info-btn" id="midiInfoBtn" type="button" aria-expanded="false" aria-controls="midiPanel" title="查看连接阶段、电量、音频输出延迟、处理耗时、到达抖动和已授权蓝牙键盘">连接详情</button>
           <select class="midi-sel" id="midiSel" hidden aria-label="选择 MIDI 输入设备"></select>
           <span class="midi-last" id="midiLast" hidden aria-live="off" title="最近一次 MIDI 按键（音名 · 力度）"></span>
           <span class="midi-pedal" id="midiPedal" hidden title="延音踏板已踩下">延音</span>
           <span class="midi-status" id="midiStatus">未连接 · 支持 USB / 系统蓝牙 / 网页蓝牙直连</span>
           <em class="midi-tip">选中音符按琴键改音 · 打开跟弹练习后按琴键跟练</em>
+        </div>
+        <!-- v0.59.0：蓝牙 / MIDI 连接详情面板（连接质量、电量、音频延迟、已授权设备快速切换） -->
+        <div class="midi-panel" id="midiPanel" hidden>
+          <div class="mp-head">
+            <b class="mp-title">连接详情</b>
+            <span class="mp-badge" id="mpQuality">未连接</span>
+            <button class="mp-x" id="mpClose" type="button" aria-label="收起连接详情" title="收起">×</button>
+          </div>
+          <div class="mp-grid">
+            <div class="mp-item"><span>连接</span><b id="mpState">未连接</b></div>
+            <div class="mp-item"><span>设备</span><b id="mpDevice">--</b></div>
+            <div class="mp-item"><span>键盘电量</span><b id="mpBattery">--</b></div>
+            <div class="mp-item" title="浏览器音频上下文 baseLatency + outputLatency 的估算值，不含系统蓝牙与键盘本身延迟"><span>音频输出</span><b id="mpAudio">--</b></div>
+            <div class="mp-item" title="从收到蓝牙包到解析、更新按键与高亮的页面处理耗时（不含蓝牙空口与系统调度）"><span>处理耗时</span><b id="mpProc">待按键</b></div>
+            <div class="mp-item" title="连续按键时相邻蓝牙包间隔的变化幅度，越小越稳；连续弹几个音后才有数据"><span>到达抖动</span><b id="mpJitter">待测</b></div>
+            <div class="mp-item"><span>本次接收</span><b id="mpCount">0 包 · 0 消息</b></div>
+            <div class="mp-item"><span>自动重连</span><b id="mpReconn">0 次</b></div>
+          </div>
+          <div class="mp-test" id="mpTest">按几个琴键试试：这里会显示识别到的音名、力度和延音踏板状态。</div>
+          <div class="mp-known">
+            <div class="mp-known-head"><span>已授权蓝牙键盘</span><button class="mp-mini" id="mpRefresh" type="button" title="重新读取浏览器记住的已授权蓝牙设备">刷新</button></div>
+            <div class="mp-known-list" id="mpKnown">尚未读取已授权设备</div>
+            <button class="btn ghost mp-pick" id="mpPick" type="button" title="打开蓝牙设备选择器；已连接时会先断开当前键盘再切换">选择 / 切换蓝牙键盘</button>
+          </div>
         </div>
         <div class="vkbhead">
           <span class="tlab">试听键盘</span>
@@ -484,7 +509,7 @@
   </section>
 
   <div class="wrap foot">
-    <span>拾谱 PICKSCORE · v0.58.0</span>
+    <span>拾谱 PICKSCORE · v0.59.0</span>
     <span>Transkun 转录（音符 F1 0.988）· 自研简谱渲染 · 双手大谱表与踏板</span>
   </div>
 </main>
@@ -548,7 +573,7 @@
   </div>
 </div>
 
-<script src="./hw.js?v=0.58.0"></script>
-<script src="./app.js?v=0.58.0"></script>
+<script src="./hw.js?v=0.59.0"></script>
+<script src="./app.js?v=0.59.0"></script>
 </body>
 </html>
