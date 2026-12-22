@@ -1,9 +1,18 @@
-# 拾谱 PICKSCORE · 上下文检查点（v0.42.0 当前）
+# 拾谱 PICKSCORE · 上下文检查点（v0.43.0 当前）
 
 > 用途：上下文被压缩 / 换会话时，先读这一份就能接着干。
 > 更新时间：2026-12-21（v0.32.0 瀑布流 2.0：预渲染贴图渲染器 + 跟播提前排页，纯前端；文档 / PDF / 推送已同步）
 
-## 最新 · 2026-12-22 · v0.42.0 宽和弦自动琶音（滚奏）+ 三连音跨度保护
+## 最新 · 2026-12-22 · v0.43.0 整体项目优化（性能 / 工程化 / 文档口径）
+
+- **后端性能**：`main.py` 新增 `_SCORE_META_CACHE`（key=路径，value=((mtime_ns,size), meta)，持有 `_SCORE_META_LOCK`），`_score_meta` 命中缓存直接返回副本；`api_scores` 清僵尸项；`score_save` 音频去重改用 `_score_meta`；`api_score_get` 返回 `Response(p.read_bytes(), media_type="application/json; charset=utf-8")`。
+- **传输压缩**：`_SmartGZipMiddleware(GZipMiddleware)`，≥1 KB 响应 gzip(level=6)，`/api/sample/` 直接透传不压缩；实测单谱 1,475,721 B → 108,268 B。
+- **前端**：`web/index.html` 加 `preconnect` 字体域名；「还干不了什么」文案更新为当前排谱口径。
+- **工程化**：`server/tmp/_bump.py` 重写为精确正则（仅 5 处 main.py + 4 处 index.html 当前版本引用），不再改历史注释。
+- **测试**：`_test_perf_cache.py` 11/11（含 gzip 字节还原校验）、`_v34_search_test.js` 15/15、`_test_hand_mode.py`、`_test_arp.py` 16/16；健康 `0.43.0`。
+- **文档**：`_doc_v43.py` + `_md2html.py` + PDF；`_push_v43.py`。
+
+## 上一版 · 2026-12-22 · v0.42.0 宽和弦自动琶音（滚奏）+ 三连音跨度保护
 
 - **根因**：同刻多音簇在两只 12 半音手下数学上覆盖不了（`6e50ff` 15 处、`ec2b21` 52 处，最优切分仍有单手 15–17+ 半音）；三连音后处理无条件整组同手也可能制造超限手型。
 - **`server/hands.py`**：新增 `arp_chords(notes, hand_span=0, hands=None)`，按同手同起音分桶、跨度 > `norm_span` 即返回下标组；`split_hands` 第 4 步三连音归并后校验受影响起音时刻同手跨度，超限回滚（手动锁定不变）。
