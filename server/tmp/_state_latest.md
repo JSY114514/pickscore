@@ -1,9 +1,26 @@
-# 拾谱 PICKSCORE · 上下文检查点（v0.45.0 当前）
+# 拾谱 PICKSCORE · 上下文检查点（v0.46.0 当前）
 
 > 用途：上下文被压缩 / 换会话时，先读这一份就能接着干。
 > 更新时间：2026-12-21（v0.32.0 瀑布流 2.0：预渲染贴图渲染器 + 跟播提前排页，纯前端；文档 / PDF / 推送已同步）
 
-## 最新 · 2026-12-22 · v0.45.0 跟弹练习 2.0（最佳成绩 + 错音重练 + A–B 循环）
+## 最新 · 2026-12-22 · v0.46.0 手机 PWA 离线版（安卓 + iPhone）+ 本机曲库
+
+- **目标**：手机安卓 / 苹果都能像 App 一样本地打开使用（选定 PWA，不依赖电脑后端）。
+- **新增文件**：`web/manifest.webmanifest`、`web/sw.js`（缓存 `pickscore-pwa-v0.46.0`）、`web/icons/icon-192.png` / `icon-512.png` / `apple-touch-icon.png`、`server/tmp/_gen_pwa_icons.py`、`server/tmp/_v46_pwa_test.js`。
+- **index/style**：`index.html` 接入 manifest、apple-touch-icon、iOS / Android Web App meta、导航 `#btnInstall`；`style.css` 加 `.btn-install`、手机端保留安装按钮、standalone 隐藏 Hero 与安全区适配。
+- **app.js**：`probeBackend` 无后端标「v0.46.0 · 手机离线版」；`initPwa` 注册 SW + 安装引导；IndexedDB `pickscore_pwa/scores` 本机曲库（`localSaveCurrent/localLoadHist/localOpenHistScore`、`_localGet/_localPut/_localDelete`）；`finish` 离线自动保存、静态跳过 `/api/rebuild`；曲谱库离线分支支持打开 / 改名 / 删除，隐藏分享；`shareCurrentScore` 离线提示导出简谱长图。
+- **边界**：手机 PWA 不能跑 Python/torch 重型复音音频转录，完整转谱 / 专业改谱 / 打印 / 分享链接仍需电脑后端；本地支持 MIDI 精确转谱、本地音频粗略识别、试听、跟弹、本机曲库。
+- **部署**：GitHub Pages `gh-pages` 分支 `/app/` 路径（`https://jsy114514.github.io/pickscore/app/`），根落地页更新为手机版入口。
+- **测试**：`_v46_pwa_test.js` 25/25（静态 8787）；`_v45_practice2_test.js` 18/18、`_v29_features_test.js` 45/45 回归；`node --check` app.js/sw.js；health 0.46.0。
+- **版本**：`_bump.py 0.46.0`；`_doc_v46.py` + PDF；`_push_v46.py` + `_publish_pwa_v46.py`。
+
+## 分发 · 2026-12-22 · Windows 安装包 / 便携版（v0.46.0）
+- 产物：`D:\拾谱\dist\拾谱PICKSCORE-v0.46.0-Windows安装包.exe`（896.5 MB）、`...便携版.exe`（896.5 MB）；源归档 `D:\拾谱\dist\_build\PICKSCORE.7z`（892 MB，无顶层目录）；脚本 `installer.iss` / `portable.iss`。
+- 结构：嵌入 `PICKSCORE.7z` + `7z.exe` + `7z.dll`，`CurStepChanged(ssPostInstall)` 解压并校验退出码；安装包默认 `D:\拾谱PICKSCORE`、带快捷方式/卸载；便携版默认 `D:\拾谱PICKSCORE便携版`、不写注册表/无卸载。
+- 验证：静默安装 223 s / 39,039 文件 / 3.60 GB；便携解压 225 s / 39,037 文件 / 3.59 GB；内置 python 启动 `/api/health` = 0.46.0，`/` = 200。
+- 文档：README 新增「下载安装（v0.46.0）」；GitHub Release v0.46.0 上传两个 EXE；main 补推 v0.46.0。
+
+## 上一版 · 2026-12-22 · v0.45.0 跟弹练习 2.0（最佳成绩 + 错音重练 + A–B 循环）
 
 - **目标**：把 follow 跟弹从“能打分”补成“能复盘、能重复练”。
 - **前端**：`web/app.js` §7.6.1 增 `practiceStoreKey / practiceAccuracy / practiceLoadBest / practiceSaveBest / practiceFinish / practiceRetryMiss / practiceScoreChanged`；`practice` 加 `best/done/skipped/finished/missedT`；`renderScore` 两处调 `practiceScoreChanged` 刷新换谱后的最佳。
