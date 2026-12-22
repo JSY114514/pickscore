@@ -115,6 +115,9 @@ def load():
                           "threadsSource": "fallback", "processesSource": "fallback",
                           "overrideThreads": int(cfg.get("threads") or 0),
                           "overrideProcesses": int(cfg.get("processes") or 0),
+                          "safeThreads": max(1, min(8, (os.cpu_count() or 4) - 1)),
+                          "safeProcesses": 1,
+                          "cappedThreads": False, "cappedProcesses": False,
                           "reason": "硬件探测失败，保守值"}
     return cfg
 

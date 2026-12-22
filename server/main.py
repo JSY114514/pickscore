@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-拾谱后端 v0.49.0
+拾谱后端 v0.50.0
 两条引擎，自动选路：
   piano  —— Transkun v2（半 CRF 事件级钢琴转录，MAESTRO v3 onset+offset F1 0.983）
   basic  —— basic-pitch（通用单声部 / 轻复音，兜底）
@@ -30,7 +30,7 @@ TMP = BASE_DIR / "tmp"
 TMP.mkdir(exist_ok=True)
 CACHE_DIR = BASE_DIR / "cache"          # 同一份音频 + 同一套参数，第二次直接秒出
 CACHE_DIR.mkdir(exist_ok=True)
-CACHE_VERSION = "0.49.0"           # 0.11.0：MusicXML 改为按格自建，旧缓存里的谱面时间轴是错的，必须重算
+CACHE_VERSION = "0.50.0"           # 0.11.0：MusicXML 改为按格自建，旧缓存里的谱面时间轴是错的，必须重算
 
 
 def _code_stamp() -> str:
@@ -207,7 +207,7 @@ SEG_HOP = CFG["seg_hop"]                # 每段前进步长，8→12 可省 1/3
 SEP_MODEL = CFG["sep_model"]            # 人声/伴奏分离，2-stem，CPU 可跑
 DEMUCS_MODEL = CFG["demucs_model"]      # 6-stem，能单独把钢琴轨拿出来的就是它
 
-app = FastAPI(title="拾谱 API", version="0.49.0")
+app = FastAPI(title="拾谱 API", version="0.50.0")
 
 # 网页版（豆包托管 / 本地 html）要能跨域调本机后端；后端只监听 127.0.0.1，不对外
 app.add_middleware(
@@ -512,7 +512,7 @@ def _cleanup_old_tmp(days=None):
 
 @app.on_event("startup")
 def _on_start():
-    _LOG.info("拾谱后端 0.49.0 启动，tmp=%s", TMP)
+    _LOG.info("拾谱后端 0.50.0 启动，tmp=%s", TMP)
     try:
         import hardware as HWMOD
         hw, rt = CFG.get("hardware") or {}, CFG.get("runtime") or {}
@@ -2627,8 +2627,27 @@ def _hw_public():
     }
 
 
+def _current_hw():
+    """刷新一次硬件 / 可用内存：安全上限与负载估算要跟当前设备状态走。"""
+    hw = dict(CFG.get("hardware") or {})
+    try:
+        fresh = HWMOD.detect()
+        if fresh and fresh.get("cpuLogical"):
+            hw = fresh
+            CFG["hardware"] = hw
+    except Exception:
+        pass
+    return hw
+
+
 def _runtime_snapshot():
     rt = dict(CFG.get("runtime") or {})
+    hw = _current_hw()
+    safe = HWMOD.safe_limits(hw)
+    rec_p = 1 if CFG.get("single_job") else 0
+    rec = HWMOD.plan(hw, 0, rec_p, use_env=False)
+    t_cur = int(rt.get("threads", CFG.get("threads")) or 1)
+    p_cur = int(rt.get("processes", CFG.get("processes")) or 1)
     return {
         "ok": True,
         "hardware": _hw_public(),
@@ -2640,6 +2659,8 @@ def _runtime_snapshot():
             "processesSource": rt.get("processesSource", "auto"),
             "reason": rt.get("reason", ""),
             "jobSlots": int(JOB_SLOTS),
+            "cappedThreads": bool(rt.get("cappedThreads")),
+            "cappedProcesses": bool(rt.get("cappedProcesses")),
         },
         "overrides": {
             "threads": int(rt.get("overrideThreads", 0) or 0),
@@ -2648,7 +2669,17 @@ def _runtime_snapshot():
         "limits": {
             "maxThreads": int(HWMOD.MAX_THREADS),
             "maxProcesses": int(HWMOD.MAX_PROCESSES),
+            "safeThreads": int(safe["threads"]),
+            "safeProcesses": int(safe["processes"]),
+            "recommendedThreads": int(rec["threads"]),
+            "recommendedProcesses": int(rec["processes"]),
         },
+        "memoryModel": {
+            "baseGB": HWMOD.MEM_BASE_GB,
+            "perTaskGB": HWMOD.MEM_PER_TASK_GB,
+            "reserveGB": HWMOD.MEM_RESERVE_GB,
+        },
+        "load": HWMOD.estimate_load(hw, t_cur, p_cur),
     }
 
 
@@ -2665,7 +2696,21 @@ def api_runtime_set(body: RuntimeIn):
         raise HTTPException(status_code=400, detail="线程数只能选 0（自动）或 1–%d" % HWMOD.MAX_THREADS)
     if p < 0 or p > HWMOD.MAX_PROCESSES:
         raise HTTPException(status_code=400, detail="进程数只能选 0（自动）或 1–%d" % HWMOD.MAX_PROCESSES)
-    hw = CFG.get("hardware") or HWMOD.detect()
+    hw = _current_hw()
+    safe = HWMOD.safe_limits(hw)
+    if t > safe["threads"]:
+        raise HTTPException(
+            status_code=400,
+            detail="线程数 %d 超过本机安全上限 %d（%d 逻辑核，至少留 1 核给系统与界面，开满会卡死）"
+                   % (t, safe["threads"], int(hw.get("cpuLogical") or 4)))
+    if p > safe["processes"]:
+        est = HWMOD.estimate_load(hw, t or HWMOD.plan(hw, 0, 0, use_env=False)["threads"], p)
+        raise HTTPException(
+            status_code=400,
+            detail="进程数 %d 超过本机安全上限 %d：总内存 %.1f GB / 当前可用 %.1f GB，"
+                   "每个并行任务峰值约 %.1f GB（%d 个任务预计 %.1f GB），再高可能内存溢出"
+                   % (p, safe["processes"], est["memTotalGB"], est["memAvailGB"],
+                      HWMOD.MEM_PER_TASK_GB, p, est["memPeakGB"]))
     procs_eff = 1 if (CFG.get("single_job") and p == 0) else p
     plan = HWMOD.plan(hw, t, procs_eff, use_env=False)
     plan["overrideThreads"] = t
@@ -2706,7 +2751,7 @@ def health():
         active = len(_JOB_ACTIVE)
         busy_sec = round(time.time() - _JOB_START[0], 1) if _JOB_START[0] else 0
     return {
-        "ok": True, "name": "pickscore", "version": "0.49.0",
+        "ok": True, "name": "pickscore", "version": "0.50.0",
         "engines": ["auto", "piano", "basic"],
         "modes": ["fast", "refine"],
         "separators": {
@@ -2738,6 +2783,8 @@ def health():
             "overrideThreads": int(rt.get("overrideThreads", 0) or 0),
             "overrideProcesses": int(rt.get("overrideProcesses", 0) or 0),
             "jobSlots": int(JOB_SLOTS),
+            "safeThreads": int(rt.get("safeThreads") or HWMOD.safe_limits(hw)["threads"]),
+            "safeProcesses": int(rt.get("safeProcesses") or HWMOD.safe_limits(hw)["processes"]),
         },
         # 实测基线：贝多芬月光三整曲（415s，6538 音，mir_eval 标准匹配，容差 50ms/50 音分）
         "benchmark": {

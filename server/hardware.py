@@ -178,19 +178,81 @@ def detect() -> dict:
     }
 
 
-MAX_THREADS = 8      # 推理线程上限（v0.49.0 也作为界面手动选择的合法范围）
-MAX_PROCESSES = 4    # 并行重任务槽位上限
+MAX_THREADS = 8      # 推理线程硬上限（界面合法范围）
+MAX_PROCESSES = 4    # 并行重任务槽位硬上限
+# v0.50.0 设备负载估算口径（与前端 app.js PERF_MEM_MODEL 保持一致）
+MEM_BASE_GB = 0.6    # 常驻模型/解释器基础占用估算
+MEM_PER_TASK_GB = 1.4  # 每个并行重任务峰值内存估算
+MEM_RESERVE_GB = 1.8   # 给系统与界面预留的内存，不许算进并行预算
+
+
+def safe_limits(hw: dict | None = None) -> dict:
+    """按当前设备算「不会把机器拖垮」的安全上限（不是性能最优值）。
+    - 线程：至少留 1 个逻辑核给系统 / 界面；硬上限 8。
+    - 进程：同时考虑总内存 70% 预算（扣 1.8 GB 预留）和当前可用内存，
+      按每任务峰值 1.4 GB 估算；内存未知时保守只给 1 个槽位。"""
+    hw = hw or {}
+    logical = max(1, int(hw.get("cpuLogical") or 4))
+    total = float(hw.get("memTotalGB") or 0)
+    avail = float(hw.get("memAvailGB") or 0)
+    safe_threads = min(MAX_THREADS, max(1, logical - 1 if logical > 1 else 1))
+    if total <= 0:
+        safe_procs = 1
+    else:
+        est_avail = avail if avail > 0 else total * 0.6
+        by_total = int((total * 0.70 - MEM_RESERVE_GB) // MEM_PER_TASK_GB)
+        by_avail = int((est_avail - 0.6) // MEM_PER_TASK_GB)
+        safe_procs = max(1, min(MAX_PROCESSES, by_total if by_total > 0 else 1,
+                                by_avail if by_avail > 0 else 1))
+    return {"threads": int(safe_threads), "processes": int(safe_procs)}
+
+
+def estimate_load(hw: dict | None, threads: int, processes: int) -> dict:
+    """自动计算当前选择下的设备负载：CPU 预计满载比例 + 峰值内存 + 剩余内存。
+    threads 是单个任务的推理线程；多个并行任务同时跑时总线程 = threads × processes。"""
+    hw = hw or {}
+    logical = max(1, int(hw.get("cpuLogical") or 4))
+    total = float(hw.get("memTotalGB") or 0)
+    avail = float(hw.get("memAvailGB") or 0)
+    t = max(1, int(threads or 1))
+    p = max(1, int(processes or 1))
+    cpu_pct = int(round(100.0 * t * p / logical))
+    mem_peak = round(MEM_BASE_GB + p * MEM_PER_TASK_GB, 1)
+    mem_pct = int(round(100.0 * mem_peak / total)) if total > 0 else 0
+    mem_remain = round(max(0.0, total - mem_peak), 1) if total > 0 else 0.0
+    avail_after = round(avail - p * MEM_PER_TASK_GB, 1) if avail > 0 else 0.0
+    level = "ok"
+    if total > 0 and (mem_peak > total * 0.80 or (avail > 0 and avail_after < 0.2)):
+        level = "danger"
+    elif cpu_pct > 100:
+        level = "danger"
+    elif cpu_pct > 85 or (total > 0 and mem_pct > 70) or (avail > 0 and avail_after < 0.8):
+        level = "warn"
+    label = {"ok": "负载正常", "warn": "负载偏高", "danger": "可能超载"}[level]
+    return {
+        "threads": t, "processes": p, "cpuLogical": logical,
+        "cpuLoadPct": cpu_pct,
+        "memTotalGB": round(total, 1), "memAvailGB": round(avail, 1),
+        "memPeakGB": mem_peak, "memLoadPct": mem_pct,
+        "memRemainingGB": mem_remain, "memAvailAfterGB": avail_after,
+        "level": level, "levelText": label,
+        "memoryModel": {"baseGB": MEM_BASE_GB, "perTaskGB": MEM_PER_TASK_GB,
+                        "reserveGB": MEM_RESERVE_GB},
+    }
 
 
 def plan(hw: dict | None = None, threads_override: int = 0,
          processes_override: int = 0, use_env: bool = True) -> dict:
     """按硬件与实测曲线给出推理线程数 / 并行重任务槽位数。
-    use_env=False：运行时用户重新选择「自动 / 手动」时忽略启动时的 PS_THREADS。"""
+    use_env=False：运行时用户重新选择「自动 / 手动」时忽略启动时的 PS_THREADS。
+    v0.50.0：手动值超过 safe_limits() 时自动收窄到安全上限（防误填 / 旧配置导致内存溢出）。"""
     hw = hw or detect()
     logical = max(1, int(hw.get("cpuLogical") or 4))
     physical = max(1, int(hw.get("cpuPhysical") or logical // 2 or 1))
     mem_total = float(hw.get("memTotalGB") or 8.0)
     mem_avail = float(hw.get("memAvailGB") or mem_total * 0.5)
+    lim = safe_limits(hw)
+    capped_t = capped_p = False
 
     # 物理核 × 1.5（实测 4C8T → 6 最优），上限 8，且给界面/音频留至少 1 个逻辑核
     threads = int(round(physical * 1.5))
@@ -215,9 +277,12 @@ def plan(hw: dict | None = None, threads_override: int = 0,
         except ValueError:
             env_threads = 0
     if threads_override and threads_override > 0:
-        threads, threads_source = int(threads_override), "config"
+        req_t = int(threads_override)
+        capped_t = req_t > lim["threads"]
+        threads, threads_source = min(req_t, lim["threads"]), "config"
     elif env_threads > 0:
-        threads, threads_source = env_threads, "PS_THREADS"
+        threads, threads_source = min(env_threads, lim["threads"]), "PS_THREADS"
+    threads = max(1, min(lim["threads"], threads))
 
     # 并行重任务槽位：每个任务峰值约 1.4 GB，留 2 GB 给系统与前端
     procs = 1
@@ -227,18 +292,27 @@ def plan(hw: dict | None = None, threads_override: int = 0,
         procs = 2
     procs_source = "auto"
     if processes_override and processes_override > 0:
-        procs, procs_source = int(processes_override), "config"
-    procs = max(1, min(MAX_PROCESSES, procs))
+        req_p = int(processes_override)
+        capped_p = req_p > lim["processes"]
+        procs, procs_source = min(req_p, lim["processes"]), "config"
+    procs = max(1, min(MAX_PROCESSES, lim["processes"], procs))
 
     ffmpeg_threads = max(1, min(4, threads // 2 or 1))
+    reason = (f"{physical}C{logical}T / {mem_total:.1f}GB（可用 {mem_avail:.1f}GB）"
+              f" → 推理 {threads} 线程 / {procs} 个并行任务槽")
+    if capped_t or capped_p:
+        reason += f"（超过安全上限 {lim['threads']} 线程 / {lim['processes']} 进程，已自动收窄）"
     return {
         "threads": int(threads),
         "processes": int(procs),
         "ffmpegThreads": int(ffmpeg_threads),
         "threadsSource": threads_source,
         "processesSource": procs_source,
-        "reason": (f"{physical}C{logical}T / {mem_total:.1f}GB（可用 {mem_avail:.1f}GB）"
-                   f" → 推理 {threads} 线程 / {procs} 个并行任务槽"),
+        "safeThreads": int(lim["threads"]),
+        "safeProcesses": int(lim["processes"]),
+        "cappedThreads": bool(capped_t),
+        "cappedProcesses": bool(capped_p),
+        "reason": reason,
     }
 
 
