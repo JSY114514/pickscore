@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-拾谱后端 v0.41.0
+拾谱后端 v0.42.0
 两条引擎，自动选路：
   piano  —— Transkun v2（半 CRF 事件级钢琴转录，MAESTRO v3 onset+offset F1 0.983）
   basic  —— basic-pitch（通用单声部 / 轻复音，兜底）
@@ -21,7 +21,7 @@ from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel
 
 import hands as HM                    # 左右手判据：全站唯一一份（ABC / MusicXML / 简谱 / 分谱）
-import gh_pages as GHP                # v0.41.0：分享页发布到 GitHub Pages（公网可看）
+import gh_pages as GHP                # v0.42.0：分享页发布到 GitHub Pages（公网可看）
 
 BASE_DIR = pathlib.Path(__file__).resolve().parent
 PROJECT_DIR = BASE_DIR.parent
@@ -29,7 +29,7 @@ TMP = BASE_DIR / "tmp"
 TMP.mkdir(exist_ok=True)
 CACHE_DIR = BASE_DIR / "cache"          # 同一份音频 + 同一套参数，第二次直接秒出
 CACHE_DIR.mkdir(exist_ok=True)
-CACHE_VERSION = "0.41.0"           # 0.11.0：MusicXML 改为按格自建，旧缓存里的谱面时间轴是错的，必须重算
+CACHE_VERSION = "0.42.0"           # 0.11.0：MusicXML 改为按格自建，旧缓存里的谱面时间轴是错的，必须重算
 
 
 def _code_stamp() -> str:
@@ -134,7 +134,7 @@ def score_save(result: dict, title: str = "", audio_sha1: str = "", sid: str = "
         "result": result,
     }
     if old.get("share"):
-        blob["share"] = old["share"]          # v0.41.0：重排 / 重新保存不能把已有的分享 token 冲掉
+        blob["share"] = old["share"]          # v0.42.0：重排 / 重新保存不能把已有的分享 token 冲掉
     tmp_p = p.with_suffix(".tmp")
     tmp_p.write_text(json.dumps(blob, ensure_ascii=False), encoding="utf-8")
     tmp_p.replace(p)
@@ -164,7 +164,7 @@ def _score_meta(p: pathlib.Path):
             "engine": d.get("engine") or "",
             "sizeKB": round(p.stat().st_size / 1024),
             "audioSha1": d.get("audioSha1") or "",
-            "shared": bool(d.get("share")),   # v0.41.0：曲谱库列表显示「已分享」标记
+            "shared": bool(d.get("share")),   # v0.42.0：曲谱库列表显示「已分享」标记
         }
     except Exception:
         return None
@@ -188,7 +188,7 @@ SEG_HOP = CFG["seg_hop"]                # 每段前进步长，8→12 可省 1/3
 SEP_MODEL = CFG["sep_model"]            # 人声/伴奏分离，2-stem，CPU 可跑
 DEMUCS_MODEL = CFG["demucs_model"]      # 6-stem，能单独把钢琴轨拿出来的就是它
 
-app = FastAPI(title="拾谱 API", version="0.41.0")
+app = FastAPI(title="拾谱 API", version="0.42.0")
 
 # 网页版（豆包托管 / 本地 html）要能跨域调本机后端；后端只监听 127.0.0.1，不对外
 app.add_middleware(
@@ -201,7 +201,7 @@ app.add_middleware(
 
 _JOB_SEM = threading.Semaphore(1)          # 本机 8 GB 内存，两个重任务并行就换页了
 _JOB_START = [0.0]                         # 当前任务开始时间，用来识别卡死的僵尸任务
-_JOB_OWNER = [None]                        # v0.41.0：当前占槽的 job id（取消时立即归还槽位，不等线程退出）
+_JOB_OWNER = [None]                        # v0.42.0：当前占槽的 job id（取消时立即归还槽位，不等线程退出）
 _JOB_LOCK = threading.Lock()
 _JOB_STALE = 900                           # 超过 15 分钟仍不释放，判定为僵尸并接管
 # 以前是 2400 秒（40 分钟）。实测卡死一次要等 40 分钟才自愈，期间所有请求全是 409，
@@ -217,7 +217,7 @@ _LOG = CFGMOD.setup_logging().getChild("api")
 PROG = {}
 PROG_LOCK = threading.Lock()
 PROG_MAX = 40
-# v0.41.0：取消早于任务登记（上传/解析请求体期间 PROG 里还没有这个 job）也要记住，
+# v0.42.0：取消早于任务登记（上传/解析请求体期间 PROG 里还没有这个 job）也要记住，
 # 否则那一下「取消」会直接丢掉，后面任务照常跑完整首 —— 用户看到的就是「点了取消没反应」。
 _CANCEL_PENDING = {}          # job -> ts
 _CANCEL_KEEP = 600            # 10 分钟后清掉没兑现的取消标记
@@ -262,12 +262,12 @@ def api_progress(job: str = ""):
             return {"ok": True, "stage": "", "label": "", "elapsed": 0, "extra": {}}
         return {"ok": True, "stage": r.get("stage", ""), "label": r.get("label", ""),
                 "elapsed": round(time.time() - r.get("t0", time.time()), 1),
-                "cancelled": bool(r.get("cancel")),   # v0.41.0：用户已点取消
+                "cancelled": bool(r.get("cancel")),   # v0.42.0：用户已点取消
                 "extra": r.get("extra") or {}}
 
 
 # ------------------------------------------------------------
-# 取消正在跑的任务（v0.41.0）：误选了文件 / 想换一首，不用等上一份跑完。
+# 取消正在跑的任务（v0.42.0）：误选了文件 / 想换一首，不用等上一份跑完。
 # 标记挂在 PROG 的同一个 job 记录上；流水线在各个阶段之间、以及 Transkun
 # 每段推理之前看一眼就停。停掉后 guard_job 的 finally 立刻释放信号量。
 # ------------------------------------------------------------
@@ -293,7 +293,7 @@ def _mark_cancel(job):
 
 
 def release_job_slot(job):
-    """v0.41.0：取消时立刻归还「单任务」槽位，不等旧线程跑到下一个检查点，
+    """v0.42.0：取消时立刻归还「单任务」槽位，不等旧线程跑到下一个检查点，
     这样误选文件后马上重拖正确文件不会撞 409 / 干等上一份跑完。"""
     if not job:
         return False
@@ -347,7 +347,7 @@ def api_cancel(job: str = ""):
 def guard_job(name="任务", job=None):
     """同一时刻只跑一个重任务；已在跑就直接告诉用户，而不是把内存打满。
 
-    v0.41.0：槽位记录占用的 job id（`_JOB_OWNER`）；取消时 `release_job_slot` 可
+    v0.42.0：槽位记录占用的 job id（`_JOB_OWNER`）；取消时 `release_job_slot` 可
     立刻归还，旧线程 finally 发现 owner 已不是自己就不再重复 release。"""
     if CFG.get("single_job", True):
         owner = job or ("anon:%s:%s" % (name, threading.get_ident()))
@@ -436,7 +436,7 @@ def _cleanup_old_tmp(days=None):
 
 @app.on_event("startup")
 def _on_start():
-    _LOG.info("拾谱后端 0.41.0 启动，tmp=%s", TMP)
+    _LOG.info("拾谱后端 0.42.0 启动，tmp=%s", TMP)
     _cleanup_old_tmp()
     # 冷启动预热：piano 模型是懒加载的，第一次点「开始」要干等 15~20 s。
     # 这里起个后台线程先把权重读进内存，用户上传的时候已经就绪。
@@ -602,7 +602,7 @@ def _gate_noise(raw: list) -> list:
 
 
 _TF_PATCH_LOCK = threading.Lock()
-_TF_CANCEL_TLS = threading.local()   # 每个线程自己的取消回调（v0.41.0：取消后新旧任务可能短暂并行）
+_TF_CANCEL_TLS = threading.local()   # 每个线程自己的取消回调（v0.42.0：取消后新旧任务可能短暂并行）
 
 
 def _install_tf_cancel(model):
@@ -630,7 +630,7 @@ def transcribe_piano(wav_path: pathlib.Path, seg: int = None, hop: int = None, c
     seg/hop 默认用配置里的 16/12；精修模式会再跑一遍 16/8（官方默认重叠更大），
     两次结果互补后并集去重，实测音符 F1 能再抬一点点（见 精度审计.md）。
 
-    cancel（v0.24.2/v0.41.0）：`cancel()` 为真时在「下一段推理之前」抛 JobCancelled。
+    cancel（v0.24.2/v0.42.0）：`cancel()` 为真时在「下一段推理之前」抛 JobCancelled。
     transkun 的 model.transcribe 内部是按段循环（每段 16 s 窗口一次前向），
     没法从外面喊停 —— 取消钩子装在 transcribeFrames 上：每段开始前看标记，
     粒度 = 一段推理（几秒），模型与权重不动；钩子只装一次，按线程读回调。"""
@@ -921,7 +921,7 @@ def build_abc(notes, title='未命名', key_name='C', key_sig=None, bpm=100,
     现在按音高分两只手（边界区跟着上一个音走，避免同一只手来回跳），
     各自单声部化、各自补齐休止，两轨小节数与小节内格数完全一致。
 
-    hand（v0.41.0）：both = 大谱表；right / left = 分谱，只出一条声部
+    hand（v0.42.0）：both = 大谱表；right / left = 分谱，只出一条声部
     （右手高音谱号 / 左手低音谱号），力度、踏板、和弦、速度记号照常标。
     左右手判据用 hands.split_hands，和 MusicXML、简谱同一份。
 
@@ -989,6 +989,9 @@ def build_abc(notes, title='未命名', key_name='C', key_sig=None, bpm=100,
             tok = midi_to_abc(g["midis"][0], key_sig, flat)
         else:
             tok = "[" + "".join(midi_to_abc(m, key_sig, flat) for m in sorted(g["midis"])) + "]"
+            # v0.42.0：同刻和弦跨度超过手型上限 → 标琶音（滚奏），不要求单手硬撑 11 度
+            if max(g["midis"]) - min(g["midis"]) > HM.norm_span(hand_span):
+                tok = "!arpeggio!" + tok
         if g.get("gr"):                       # 倚音：无时值，写在主音前面
             tok = "{" + "".join(midi_to_abc(m, key_sig, flat) for m in g["gr"]) + "}" + tok
         if g.get("orn"):                      # 颤音 / 波音 / 回音
@@ -1492,7 +1495,7 @@ def build_musicxml(notes, bpm, path_stem: pathlib.Path, pedals=None, two_staff=T
     旧链路（legacy=True）留着做对照：它会把同一声部里同时发声的音写成串行，
     小节时值虚长、整曲时间轴比真实演奏长 36%，跟播定位跟着系统性偏快。
 
-    hand（v0.41.0）：both / right / left —— 分谱只出单手单谱表（右手高音谱号 /
+    hand（v0.42.0）：both / right / left —— 分谱只出单手单谱表（右手高音谱号 /
     左手低音谱号），Verovio 专业谱面与 MusicXML 导出跟着一起变。
     """
     if not legacy:
@@ -1540,7 +1543,7 @@ def build_musicxml(notes, bpm, path_stem: pathlib.Path, pedals=None, two_staff=T
 
 
 def hand_of(midi, prev=None):
-    """分左右手（v0.41.0 起实现在 hands.py，全站唯一一份）。"""
+    """分左右手（v0.42.0 起实现在 hands.py，全站唯一一份）。"""
     return HM.hand_of(midi, prev)
 
 
@@ -2029,7 +2032,7 @@ def _ensure_uvr_manifest(models: pathlib.Path) -> None:
 
 
 def _run_sep_worker(mode, wav_path: pathlib.Path, outdir: pathlib.Path, cancel=None):
-    """v0.41.0：分离放到子进程（sep_worker.py），取消时直接 kill —— Demucs / UVR 的
+    """v0.42.0：分离放到子进程（sep_worker.py），取消时直接 kill —— Demucs / UVR 的
     一次性长调用在线程里断不了，以前取消要等分离整首跑完（几分钟）。"""
     worker = BASE_DIR / "sep_worker.py"
     if not worker.exists():
@@ -2141,7 +2144,7 @@ def transcribe(wav_path: pathlib.Path, title='未命名', engine='auto', separat
     """返回 dict：abc / notes / bpm / keyName / keySig / totalUnits / musicxml / engine
 
     mode='refine' 时跑两遍 Transkun（16/12 与 16/8）再合并，时间翻倍，精度略高。
-    cancel（v0.41.0）：可选回调，为真就抛 JobCancelled（阶段之间 + Transkun 每段推理前）。
+    cancel（v0.42.0）：可选回调，为真就抛 JobCancelled（阶段之间 + Transkun 每段推理前）。
     """
     t_all = time.time()
     if cancel is not None and cancel():
@@ -2453,7 +2456,7 @@ def transcribe(wav_path: pathlib.Path, title='未命名', engine='auto', separat
         "audioSec": round(dur, 1),
         "engineSec": round(cost, 1),
         "elapsed": round(time.time() - t_all, 1),
-        "lyrics": "",              # v0.41.0：新识别的曲谱默认无歌词 / 无曲式记号
+        "lyrics": "",              # v0.42.0：新识别的曲谱默认无歌词 / 无曲式记号
         "marks": {},
     }
 
@@ -2521,7 +2524,7 @@ def download_audio(url: str, outdir: pathlib.Path, cancel=None) -> pathlib.Path:
 def health():
     import importlib.util as _iu
     return {
-        "ok": True, "name": "pickscore", "version": "0.41.0",
+        "ok": True, "name": "pickscore", "version": "0.42.0",
         "engines": ["auto", "piano", "basic"],
         "modes": ["fast", "refine"],
         "separators": {
@@ -2582,7 +2585,7 @@ def api_score_del(sid: str):
     p = _score_path(sid)
     try:
         p.unlink()
-        _share_drop_sid(sid)          # v0.41.0：删谱后它的分享链接同步失效
+        _share_drop_sid(sid)          # v0.42.0：删谱后它的分享链接同步失效
     except OSError:
         traceback.print_exc()
         raise HTTPException(status_code=500, detail="删除失败")
@@ -2590,7 +2593,7 @@ def api_score_del(sid: str):
 
 
 # ============================================================
-# v0.41.0：曲谱分享（只读分享页 /s/{token}）
+# v0.42.0：曲谱分享（只读分享页 /s/{token}）
 #   · 分享 token 存在曲谱 blob 的 share 字段里（重排、改名都保留）；
 #   · shares/index.json 只做 token → 谱 id 的索引，找谱不用遍历整库；
 #   · 取消分享 / 删除曲谱 / 旧谱被挤出 40 首上限 → 链接立刻失效。
@@ -2599,7 +2602,7 @@ SHARE_DIR = BASE_DIR / "shares"
 SHARE_DIR.mkdir(exist_ok=True)
 SHARE_INDEX = SHARE_DIR / "index.json"
 _SHARE_LOCK = threading.Lock()
-_SHARE_PUB = {}                       # v0.41.0：token → {state: pending/ok/err, err, ver, ts}
+_SHARE_PUB = {}                       # v0.42.0：token → {state: pending/ok/err, err, ver, ts}
 _SHARE_PUB_LOCK = threading.Lock()
 
 
@@ -2621,7 +2624,7 @@ def _share_index_save(d):
 
 
 def _share_gh_unpublish(tok):
-    """v0.41.0：把 gh-pages 上那份公网页面删掉（后台线程 best-effort：本地立刻失效，不等 GitHub 网络）。"""
+    """v0.42.0：把 gh-pages 上那份公网页面删掉（后台线程 best-effort：本地立刻失效，不等 GitHub 网络）。"""
     if not tok:
         return
     def _work():
@@ -2701,7 +2704,7 @@ def _share_payload(blob: dict) -> dict:
 
 
 def _share_publish_blob(blob: dict, tok: str):
-    """v0.41.0：曲谱 blob → 分享页 HTML → 推到 GitHub Pages（公网，手机 / 电脑都能打开）。
+    """v0.42.0：曲谱 blob → 分享页 HTML → 推到 GitHub Pages（公网，手机 / 电脑都能打开）。
     best-effort：没配令牌 / 断网 / GitHub 抽风时返回 (False, 原因)，本机分享页与离线 HTML 照常可用。"""
     try:
         if not GHP.configured():
@@ -2737,7 +2740,7 @@ def _share_blob_by_tok(tok: str):
 
 
 def _share_publish_bg(blob: dict, tok: str, force: bool = True):
-    """v0.41.0：后台线程同步公网分享页并记录同步状态（pending / ok / err）。
+    """v0.42.0：后台线程同步公网分享页并记录同步状态（pending / ok / err）。
     点分享秒回弹窗；改名 / 重排 / 换新版本时若上一趟还在发，只把版本号抬高，发完自动补发最新版。"""
     if not tok:
         return
@@ -2841,7 +2844,7 @@ async def api_score_share(sid: str):
                 idx[tok] = {"sid": sid, "createdAt": now}
                 _share_index_save(idx)
             _pub_blob = d
-        # v0.41.0：本机秒回 token + 公网链接（确定性地址），GitHub Pages 在后台线程发，前端轮询同步状态
+        # v0.42.0：本机秒回 token + 公网链接（确定性地址），GitHub Pages 在后台线程发，前端轮询同步状态
         pub_url = GHP.public_url(tok) if GHP.configured() else ""
         pub_err = ""
         pending = False
@@ -2865,7 +2868,7 @@ async def api_score_share(sid: str):
 
 @app.get("/api/scores/{sid}/share/status")
 def api_score_share_status(sid: str):
-    """v0.41.0：后台公网发布进度（pending / ok / err / unknown）。"""
+    """v0.42.0：后台公网发布进度（pending / ok / err / unknown）。"""
     p = _score_path(sid)
     try:
         d = json.loads(p.read_text(encoding="utf-8"))
@@ -2946,7 +2949,7 @@ class ScoreRenameIn(BaseModel):
 
 
 def _score_rename(sid: str, raw_title: str):
-    """v0.41.0：曲谱库改名——只改 title（顶层 + result.title），不动 updatedAt，列表顺序不变。"""
+    """v0.42.0：曲谱库改名——只改 title（顶层 + result.title），不动 updatedAt，列表顺序不变。"""
     p = _score_path(sid)
     title = re.sub(r"\s+", " ", str(raw_title or "")).strip()[:60]
     if not title:
@@ -3020,7 +3023,7 @@ def _score_rename(sid: str, raw_title: str):
         _stok = str((d.get("share") or {}).get("token") or "")
         if re.fullmatch(r"[0-9a-f]{12}", _stok):
             try:
-                _share_publish_bg(d, _stok)         # v0.41.0：改名的已分享曲谱后台同步公网页（不阻塞改名）
+                _share_publish_bg(d, _stok)         # v0.42.0：改名的已分享曲谱后台同步公网页（不阻塞改名）
             except Exception:
                 traceback.print_exc()
     except HTTPException:
@@ -3044,7 +3047,7 @@ def api_score_rename_post(sid: str, body: ScoreRenameIn):
 def _hand_mode(hand, left_hand=True) -> str:
     """左右手分谱开关归一化：both（合谱）/ right（右手分谱）/ left（左手分谱）。
 
-    v0.41.0 起前端传 hand；v0.41.0 的老前端只传 leftHand（布尔），按它换算：
+    v0.42.0 起前端传 hand；v0.42.0 的老前端只传 leftHand（布尔），按它换算：
     leftHand=False → right。两者都没给 → both。
     """
     h = str(hand or "").strip().lower()
@@ -3054,7 +3057,7 @@ def _hand_mode(hand, left_hand=True) -> str:
 
 
 def _hand_span(v) -> int:
-    """手型跨度归一化（v0.41.0；v0.41.0 起上限为一个八度）：空 / 非法 / <=0 → 12（一个八度，1·3·5 指法）。"""
+    """手型跨度归一化（v0.42.0；v0.42.0 起上限为一个八度）：空 / 非法 / <=0 → 12（一个八度，1·3·5 指法）。"""
     try:
         return HM.norm_span(v)
     except Exception:
@@ -3071,13 +3074,13 @@ class PrintIn(BaseModel):
     gridSubdiv: int = 4
     chords: list = []          # 和弦符号（{start,label}），打印版也要带着
     tempoMarks: dict = {}      # 速度记号 {bar: "rit"|"accel"}，打印版也要带着
-    leftHand: bool = True      # 旧字段（v0.41.0）：False = 只出右手，等价 hand="right"
-    hand: str = ""             # both / right / left（v0.41.0 左右手分谱）
-    barsPerLine: int = 0       # v0.41.0 每行固定小节数（0=自动）
-    handSpan: int = 0          # v0.41.0 手型跨度（极限半音数，默认 / 上限 12 = 一个八度，1·3·5 指法）
-    finger: bool = False       # v0.41.0 指法标注（1–5 指小数字）
-    lyrics: str = ""           # v0.41.0 歌词（出版级简谱：按音对齐）
-    marks: dict = {}           # v0.41.0 曲式记号：repeat / volta / jumps
+    leftHand: bool = True      # 旧字段（v0.42.0）：False = 只出右手，等价 hand="right"
+    hand: str = ""             # both / right / left（v0.42.0 左右手分谱）
+    barsPerLine: int = 0       # v0.42.0 每行固定小节数（0=自动）
+    handSpan: int = 0          # v0.42.0 手型跨度（极限半音数，默认 / 上限 12 = 一个八度，1·3·5 指法）
+    finger: bool = False       # v0.42.0 指法标注（1–5 指小数字）
+    lyrics: str = ""           # v0.42.0 歌词（出版级简谱：按音对齐）
+    marks: dict = {}           # v0.42.0 曲式记号：repeat / volta / jumps
 
 
 @app.post("/api/jianpu-print")
@@ -3151,13 +3154,13 @@ class RebuildIn(BaseModel):
     scoreId: str = ""          # 来自曲谱库的话带上 id，改完顺手把库里那份也更新
     autoSave: bool = False     # 只有「用户刚传了一份 MIDI」才允许自动建档；
                                # 改谱重排、批处理、打印预览都不许往库里塞东西
-    leftHand: bool = True      # 旧字段（v0.41.0）：False = 只出右手，等价 hand="right"
-    hand: str = ""             # both / right / left（v0.41.0 左右手分谱；空 = 看 leftHand）
-    barsPerLine: int = 0       # v0.41.0 每行固定小节数（0=自动）
-    handSpan: int = 0          # v0.41.0 手型跨度（极限半音数，默认 / 上限 12 = 一个八度，1·3·5 指法）
-    finger: bool = False       # v0.41.0 指法标注（简谱数字上方标 1–5 指）
-    lyrics: str = ""           # v0.41.0 歌词（按音对齐到旋律声部）
-    marks: dict = {}           # v0.41.0 曲式记号：repeat / volta / jumps
+    leftHand: bool = True      # 旧字段（v0.42.0）：False = 只出右手，等价 hand="right"
+    hand: str = ""             # both / right / left（v0.42.0 左右手分谱；空 = 看 leftHand）
+    barsPerLine: int = 0       # v0.42.0 每行固定小节数（0=自动）
+    handSpan: int = 0          # v0.42.0 手型跨度（极限半音数，默认 / 上限 12 = 一个八度，1·3·5 指法）
+    finger: bool = False       # v0.42.0 指法标注（简谱数字上方标 1–5 指）
+    lyrics: str = ""           # v0.42.0 歌词（按音对齐到旋律声部）
+    marks: dict = {}           # v0.42.0 曲式记号：repeat / volta / jumps
 
 
 @app.post("/api/rebuild")
@@ -3231,7 +3234,7 @@ async def api_rebuild(body: RebuildIn):
                     item["gr"] = [int(x) for x in n["gr"]][:4]
                 except Exception:
                     pass
-            # v0.41.0：手动改左右手（1 右 / 2 左）必须原样带回去，
+            # v0.42.0：手动改左右手（1 右 / 2 左）必须原样带回去，
             # 不然改个音高就把用户手动锁定的手别冲掉，谱面/试听又跳回自动。
             try:
                 _fh = int(n.get("fixHand") or 0)
@@ -3249,8 +3252,8 @@ async def api_rebuild(body: RebuildIn):
         key_sig = dict((l, 1) for l in sig_letters(fifths))
         title = (body.title or "未命名")[:60]
         hm = _hand_mode(body.hand, body.leftHand)      # both / right / left
-        _bpl = max(0, min(32, int(body.barsPerLine or 0)))   # v0.41.0 每行固定小节数
-        hspan = _hand_span(body.handSpan)                    # v0.41.0 手型跨度
+        _bpl = max(0, min(32, int(body.barsPerLine or 0)))   # v0.42.0 每行固定小节数
+        hspan = _hand_span(body.handSpan)                    # v0.42.0 手型跨度
 
         abc, abc_map = await run_in_threadpool(
             lambda: build_abc(notes, title=title, key_name=body.keyName or "C",
@@ -3319,9 +3322,9 @@ async def api_rebuild(body: RebuildIn):
                     "hand": hm,
                     "handSpan": hspan,
                     "barsPerLine": _bpl,
-                    "finger": bool(body.finger),   # v0.41.0 指法标注
-                    "lyrics": str(body.lyrics or "")[:4000],       # v0.41.0 歌词
-                    "marks": dict(body.marks or {}),               # v0.41.0 反复 / 跳房子 / 跳转
+                    "finger": bool(body.finger),   # v0.42.0 指法标注
+                    "lyrics": str(body.lyrics or "")[:4000],       # v0.42.0 歌词
+                    "marks": dict(body.marks or {}),               # v0.42.0 反复 / 跳房子 / 跳转
                 })
                 if xml is not None:
                     _res["musicxml"] = xml
@@ -3330,10 +3333,10 @@ async def api_rebuild(body: RebuildIn):
                 _blob["bpm"] = round(bpm)
                 _blob["updatedAt"] = time.time()
                 _sp.write_text(json.dumps(_blob, ensure_ascii=False), encoding="utf-8")
-                # v0.41.0：改过 / 重排的已分享曲谱，公网分享页跟着刷新
+                # v0.42.0：改过 / 重排的已分享曲谱，公网分享页跟着刷新
                 _stok = str((_blob.get("share") or {}).get("token") or "")
                 if re.fullmatch(r"[0-9a-f]{12}", _stok):
-                    _share_publish_bg(_blob, _stok)     # v0.41.0：后台刷新公网分享页，不等 GitHub 网络
+                    _share_publish_bg(_blob, _stok)     # v0.42.0：后台刷新公网分享页，不等 GitHub 网络
             elif body.autoSave and not _sid and notes:
                 _sid = score_save({
                     "notes": notes,
@@ -3538,7 +3541,7 @@ async def api_from_url(body: UrlIn, job: str = ""):
 
 
 # ============================================================
-# 本地音色样本（v0.41.0）：试听的「真实音色」不再依赖外网
+# 本地音色样本（v0.42.0）：试听的「真实音色」不再依赖外网
 #   外网音源站（tonejs.github.io / cdn.jsdelivr.net/gh / raw.githubusercontent）
 #   在部分网络不可达（实测用户本机：DNS 失败或超时）。以前前端取 29 个锚点样本
 #   要卡「正在取真实音色 4/29」两分钟以上才退回合成音。
