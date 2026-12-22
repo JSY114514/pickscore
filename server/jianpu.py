@@ -446,14 +446,22 @@ def _layout(notes, units_per_bar, tonic, rest=True, sub=4, span_max=12):
                     cols.append({"st": c["st"], "en": c["en"], "segs": list(c["segs"])})
             cursor = bar_start
             vitems = []
+
+            def _tiny_gap(a, b):
+                # v0.60.0：32 分（乃至更短）的微休止不印。音频转谱里音符时值来自
+                # 真实触键长短，断奏 / 量化取整常在两个音之间留下 1/8 拍的小缝；
+                # 印成「0」会让谱面到处是碎休止，读者会以为漏了半拍。
+                # 只清理小于 1/4 拍（十六分休止）的空隙；十六分 / 八分休止照常印。
+                return (b - a) / float(max(1, sub)) < 0.25 - 1e-9
+
             for c in cols:
-                if rest and c["st"] - cursor >= 1:
+                if rest and c["st"] - cursor >= 1 and not _tiny_gap(cursor, c["st"]):
                     r = _rest_item(cursor, c["st"], sub)
                     r.voice = vi
                     vitems.append(r)
                 vitems.append(_mk_item(c["st"], c["en"], vi, c["segs"], bar))
                 cursor = max(cursor, c["en"])
-            if rest and bar_end - cursor >= 1:
+            if rest and bar_end - cursor >= 1 and not _tiny_gap(cursor, bar_end):
                 r = _rest_item(cursor, bar_end, sub)
                 r.voice = vi
                 vitems.append(r)
@@ -479,15 +487,18 @@ def _bar_min_w(items):
     return w + GAP * max(0, len(items) - 1)
 
 
-def _pack_lines(min_ws, avail, max_bars=6, min_bars=2):
-    """把小节分行。
+def _pack_lines(min_ws, avail, max_bars=6, min_bars=2, break_before=None):
+    """把小节分行（v0.60.0 微调）。
 
-    以前是贪心：能塞就塞，结果一行挤 6 小节、下一行只剩 1 小节，版面参差。
-    现在用动态规划，代价 = 行宽与版心的相对留白的平方和（末行不计），
-    再给"只有 1 小节的行"加罚，行长就均匀了。"""
+    DP 代价 = 行宽与版心的相对留白的平方和（末行的基础留白不计），再给
+    "只有 1 小节的行" 加罚，行长就均匀了。
+    新增两条出版惯例：
+      · break_before 里的小节（段落起点）优先另起一行（小幅奖励，挤不下时仍可不断）；
+      · 多行排版时末行不单独留 1 小节（孤行罚 0.55）。"""
     n = len(min_ws)
     if n == 0:
         return []
+    bb = set(break_before or ())
     INF = float("inf")
     best = [INF] * (n + 1)
     back = [0] * (n + 1)
@@ -506,6 +517,10 @@ def _pack_lines(min_ws, avail, max_bars=6, min_bars=2):
             cost = 0.0 if last else slack * slack
             if cnt < min_bars and not last:
                 cost += 0.65
+            if last and n > max_bars and cnt < min_bars:
+                cost += 0.55
+            if (j + 1) in bb and not last:
+                cost = max(0.0, cost - 0.10)      # 段落起点另起一行
             if w > avail:
                 cost += 3.0
             cost += 0.03                       # 行数少一点更紧凑
@@ -522,13 +537,17 @@ def _pack_lines(min_ws, avail, max_bars=6, min_bars=2):
 
 
 def _place_bar(items, bar_x, bar_w, bar_start, upb, beat=4, beat_gap=0.62):
-    """小节内落字：按时间比例排，跨拍时多给一点空隙。
+    """小节内落字（v0.60.0 重写）。
 
-    简谱讲究"按拍分组"，一拍四个十六分如果不分组，整小节就是一串等距的点，
-    眼睛没法分拍。这里把每跨一拍当作多算 beat_gap 格宽度，拍内自然收紧、拍间自然分开。
+    简谱讲究「按拍分组」：每跨一拍多算 beat_gap 格宽度，拍内收紧、拍间分开。
+    先按时间比例出自然位置 → 连音列（三连音 / 五连音 / 七连音）等距化 →
+    再用前推 + 右端回压把列间距压到「不重叠」的硬约束。
 
-    v0.39.0 多声部：先按「起音时刻」归成列（同刻各声部共用同一个 x，竖向严格对齐），
-    再按列宽从左往右推，最后统一回压 / 平移。单声部时与旧版逐像素一致。"""
+    旧版在连音等距化之后直接 `squeeze = min(0.22, over/span)` 均匀回缩，
+    会把相邻列的间距压到小于数字宽度：实测 CPE 巴赫、肖邦玛祖卡出现
+    「0」与数字重叠 / 完全同坐标，三连音中音被拽回压在 32 分休止上。
+    现在任何回缩都保留 widths + GAP*0.75 的最小占位，宁可行尾略微越线
+    （含变音记号的盒子本来就留了余量），也绝不让两个字叠在一起。"""
     inner = max(1.0, bar_w - 2 * PAD - BAR_GAP)
     beats = max(1, int(round(upb / float(beat))))
     extra = beat_gap * (beats - 1)
@@ -536,51 +555,68 @@ def _place_bar(items, bar_x, bar_w, bar_start, upb, beat=4, beat_gap=0.62):
     by_t = {}
     for it in items:
         by_t.setdefault(it.start, []).append(it)
-    cols = [by_t[t] for t in sorted(by_t)]
-    if not cols:
+    starts = sorted(by_t)
+    if not starts:
         return items
+    idx_of = {t: i for i, t in enumerate(starts)}
 
-    for col in cols:
-        off = max(0.0, min(upb, col[0].start - bar_start))
+    # 1) 时间比例的自然位置（列盒左缘）
+    xs = []
+    for t in starts:
+        off = max(0.0, min(upb, t - bar_start))
         b = int(off // beat)
-        x = bar_x + PAD + inner * (off + beat_gap * b) / (upb + extra)
-        for it in col:
-            it.x = x
+        xs.append(bar_x + PAD + inner * (off + beat_gap * b) / (upb + extra))
 
-    def _cw(col):
-        return max(it.w for it in col)
+    # 2) 连音列等距化（在碰撞求解之前做，列位置统一写回，同刻各声部仍严格对齐）
+    def _equalize(groups):
+        for idxs in groups:
+            if len(idxs) < 2:
+                continue
+            x0, x1 = xs[idxs[0]], xs[idxs[-1]]
+            step = (x1 - x0) / float(len(idxs) - 1)
+            for k, ci in enumerate(idxs):
+                xs[ci] = x0 + step * k
 
-    for i in range(1, len(cols)):
-        need = cols[i - 1][0].x + _cw(cols[i - 1]) + GAP * 0.75
-        if cols[i][0].x < need:
-            dx = need - cols[i][0].x
-            for it in cols[i]:
-                it.x += dx
+    trip_groups, tupl_groups = {}, {}
+    for it in items:
+        if getattr(it, "trip", 0):
+            trip_groups.setdefault((it.voice, it.trip), set()).add(it.start)
+        if getattr(it, "tupl", 0) and int(it.tupl) > 1:
+            tupl_groups.setdefault((it.voice, it.tupl, it.tb), set()).add(it.start)
+    _equalize([[idx_of[t] for t in sorted(ts)] for ts in trip_groups.values()
+               if len(ts) >= 3])
+    _equalize([[idx_of[t] for t in sorted(ts)] for (vk, nt, tb), ts in tupl_groups.items()
+               if len(ts) >= nt])
 
-    # 万一压到了右边的小节线：先按比例回压，再不行才整块左移，
-    # 左移不许越过本小节左边界，否则会压到上一小节的数字上。
-    last = cols[-1]
-    over = max(it.x + it.w for it in last) - (bar_x + bar_w - PAD - BAR_GAP)
+    # 3) 不重叠硬约束：前推 → 左移 / 右端回压；只有数学上塞不下才允许极轻微越线
+    widths = [max(it.w for it in by_t[t]) for t in starts]
+    G = GAP * 0.75
+    left0 = bar_x + PAD
+    right = bar_x + bar_w - PAD - BAR_GAP
+    for i in range(1, len(xs)):
+        need = xs[i - 1] + widths[i - 1] + G
+        if xs[i] < need:
+            xs[i] = need
+    over = xs[-1] + widths[-1] - right
     if over > 0:
-        span = (last[0].x - cols[0][0].x) or 1.0
-        squeeze = min(0.22, over / span)
-        base_x = cols[0][0].x
-        for col in cols:
-            dx = (col[0].x - base_x) * squeeze
-            for it in col:
-                it.x -= dx
-        over = max(it.x + it.w for it in cols[-1]) - (bar_x + bar_w - PAD - BAR_GAP)
-        if over > 0:
-            for it in items:
-                it.x -= over
-            if cols[0][0].x < bar_x + 2:
-                # 整体平移到左边界，保持相对间距。
-                # 以前这里写 it.x = max(bar_x + 2, it.x) —— 越界的项全被压到
-                # 同一个 x，整小节叠成一坨（实测用户那份有 3 处 3 和 0 完全重合）。
-                # 宁可右边轻微越过小节线，也不能让字叠在一起。
-                shift = bar_x + 2 - cols[0][0].x
-                for it in items:
-                    it.x += shift
+        slack = xs[0] - left0
+        if slack > 0:
+            sh = min(slack, over)
+            xs = [x - sh for x in xs]
+            over -= sh
+    if over > 0:
+        xs[-1] = right - widths[-1]
+        for i in range(len(xs) - 2, -1, -1):
+            xs[i] = min(xs[i], xs[i + 1] - G - widths[i])
+        if xs[0] < left0:
+            cur = left0
+            for i in range(len(xs)):
+                xs[i] = cur
+                cur += widths[i] + G
+
+    for ci, t in enumerate(starts):
+        for it in by_t[t]:
+            it.x = xs[ci]
     return items
 
 
@@ -1218,7 +1254,9 @@ def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
     for i in range(nb):
         min_ws.append(max(_bar_min_w(mR[i]) if i < len(mR) else 0.0,
                           _bar_min_w(mL[i]) if i < len(mL) else 0.0))
-    lines = _pack_lines(min_ws, avail)
+    # 段落：织体密度突变处下双小节线，段首标 A/B/C（先算出来，分行时优先在段首另起一行）
+    sec_start = set(x for x in _sections(mR, mL) if x > 0)
+    lines = _pack_lines(min_ws, avail, break_before=sec_start)
     # v0.27.0：每行固定 N 小节（0 = 自动按版心动态平衡）。
     # 出版简谱常是一行固定几小节，整首看下来对齐得像格纸；但密集小节挤不下时
     # 自动退成更少的小节，宁可这一行少几小节，也不让它冲出右版心。
@@ -1237,8 +1275,7 @@ def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
             _i = _j
         lines = fixed_lines
 
-    # 段落：织体密度突变处下双小节线，段首标 A/B/C
-    sec_start = set(x for x in _sections(mR, mL) if x > 0)
+    # 段首字母 A/B/C（sec_start 已在分行前算好）
     sec_letter = {}
     for k, x in enumerate(sorted(sec_start)):
         sec_letter[x] = chr(ord("A") + k) if k < 26 else str(k + 1)
@@ -1259,6 +1296,21 @@ def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
 
     # ---- v0.39.0：曲式记号 + 歌词（先规整好，排版各层都要用） ----
     rep_s, rep_e, voltas, jumps = _norm_marks(marks, nb)
+    # v0.60.0：和弦按小节归桶（只留带标签的），系统上方的和弦文字层按行按需加高
+    chord_bars = set()
+    chord_by_bar = {}
+    for c in (chords or []):
+        try:
+            cs = float(c.get("start") or 0)
+            label = str(c.get("label") or "")
+        except Exception:
+            continue
+        if not label:
+            continue
+        cb = int(cs // upb)
+        if 0 <= cb < nb:
+            chord_bars.add(cb)
+            chord_by_bar.setdefault(cb, []).append(c)
     _lyr_tokens = _parse_lyrics(lyrics) if lyrics else []
     if _lyr_tokens:
         # 歌词对到旋律：双手 / 右手分谱对右手，只有左手分谱时对左手（都取 voice 0 非休止列）
@@ -1277,8 +1329,11 @@ def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
         has_l = any(not it.rest for it in l_items)
         line_voltas = [v for v in voltas if v["start"] <= b - 1 and v["end"] >= a]
         line_jumps = [j for j in jumps if a <= j["bar"] < b]
-        has_ch = bool(chords)
-        has_tm = bool(_tm_map) or any(a <= x < b for x in sec_start)
+        # v0.60.0：文字层只给真正有内容的那一行加高。旧版 has_ch / has_tm 看的是
+        # 全曲 bool，只要有和弦 / rit.，每一行都白留 14~30px，页数白白变多。
+        has_ch = any(mi in chord_bars for mi in range(a, b))
+        has_tm = (any(a <= x < b for x in sec_start)
+                  or any(a <= x < b for x in _tm_map))
         # 系统上方各层（和弦 / 速度与段落 / 跳房子 / 跳转记号）按需加高，绝不压到数字
         off_up, lanes = _lane_specs(has_ch, has_tm, bool(line_voltas), bool(line_jumps))
         lead = 8.0 + off_up
@@ -1442,7 +1497,9 @@ def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
                         vg.setdefault(int(getattr(it, "voice", 0) or 0), []).append(it)
                     vkeys = sorted(vg.keys())
 
-                    # 三连音 / 五连音七连音：按「声部 + 组号」分组，各自等距排开，上方标小数字
+                    # 三连音 / 五连音七连音：位置已由 _place_bar 在碰撞求解前等距化
+                    # （v0.60.0）。这里只收集分组、画上方小数字 —— 以前在这里事后
+                    # 挪 x，会把中音拽回去压在别的列（休止 / 另一个声部）上。
                     trip_marks = []
                     tupl_marks = []
                     for vi in vkeys:
@@ -1455,10 +1512,6 @@ def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
                             if len(grp) < 3:
                                 continue
                             grp.sort(key=lambda z: z.x)
-                            c0, c1 = _center(grp[0]), _center(grp[-1])
-                            step = (c1 - c0) / (len(grp) - 1)
-                            for k, it in enumerate(grp):
-                                it.x = c0 + step * k - _acc_pad(it) - DIGIT_W / 2
                             trip_marks.append((vi, grp))
                         tupls = {}
                         for it in vitems:
@@ -1469,10 +1522,6 @@ def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
                             if len(grp) < n_t:
                                 continue
                             grp.sort(key=lambda z: z.x)
-                            c0, c1 = _center(grp[0]), _center(grp[-1])
-                            step = (c1 - c0) / max(1, len(grp) - 1)
-                            for k, it in enumerate(grp):
-                                it.x = c0 + step * k - _acc_pad(it) - DIGIT_W / 2
                             tupl_marks.append((vi, n_t, grp))
 
                     # 倚音避让：前一个音压得太近就收窄间距，免得小数字叠在一起
@@ -1485,24 +1534,49 @@ def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
                         prev_right = _digit_x(it) + DIGIT_W
                     dyn_state = ""
 
-                    # 和弦符号：按格定位，画在系统上方一层（v0.15 新增；v0.25.0 改到系统顶；
-                    # v0.39.0 跟其他上层共用 _lane_specs 算出来的高度，不再压到跳房子 / 跳转记号）
-                    if chords and side == "top":
-                        for c in chords:
+                    # 和弦符号：画在系统上方一层；v0.60.0 改为吸附到实际音符列的中心
+                    # （旧版按小节内比例算 x，和按拍分组 / 避让后的数字对不上，和弦会飘）。
+                    if side == "top" and mi in chord_by_bar:
+                        col_pts = {}
+                        for it in items:
+                            if it.rest:
+                                continue
+                            if it.start not in col_pts or int(getattr(it, "voice", 0) or 0) == 0:
+                                col_pts[it.start] = _center(it)
+                        pts = sorted(col_pts.items())
+                        for c in chord_by_bar[mi]:
                             try:
                                 cs = float(c.get("start") or 0)
                             except Exception:
                                 continue
-                            cb = int(cs // upb)
-                            if cb != mi or not (c.get("label") or ""):
+                            label = str(c.get("label") or "")
+                            if not label:
                                 continue
-                            label = str(c["label"])
+                            target = None
+                            if pts:
+                                if cs <= pts[0][0]:
+                                    target = pts[0][1]
+                                elif cs >= pts[-1][0]:
+                                    target = pts[-1][1]
+                                else:
+                                    for k in range(1, len(pts)):
+                                        t0, x0 = pts[k - 1]
+                                        t1, x1 = pts[k]
+                                        if t0 <= cs <= t1:
+                                            r = 0.0 if t1 == t0 else (cs - t0) / float(t1 - t0)
+                                            target = x0 + (x1 - x0) * r
+                                            break
+                            if target is None:
+                                target = bar_x + PAD + (cs - bar_start) / float(upb) * (bar_w - 2 * PAD)
                             cw = _text_w(label, 12.5)
-                            cx = bar_x + (cs - cb * upb) / float(upb) * bar_w + 2.0
+                            cx = target - cw / 2.0
+                            if cx < bar_x + 2.0:
+                                cx = bar_x + 2.0
                             if cx < chord_right + 7.0:
                                 cx = chord_right + 7.0
                             if cx + cw > width - mr:
-                                cx = max(cx, width - mr - cw)   # 只许右推，不回退去压前一个
+                                right_cx = width - mr - cw
+                                cx = right_cx if right_cx >= chord_right + 7.0 else chord_right + 7.0
                             chord_right = cx + cw
                             buf.append(f'<text x="{cx:.1f}" y="{chord_y:.1f}" font-size="12.5" '
                                        f'font-weight="600" fill="{ink}" fill-opacity=".82">'

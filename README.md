@@ -19,18 +19,19 @@
 
 <img src="docs/assets/home.jpg" width="820" alt="拾谱首页">
 
-## 下载安装（v0.59.0）
+## 下载安装（v0.60.0）
 
-- **Windows 一键安装包（推荐）**：[`拾谱PICKSCORE-v0.59.0-Windows安装包.exe`](https://github.com/JSY114514/pickscore/releases/download/v0.59.0/PICKSCORE-v0.59.0-Windows-Setup.exe)（约 416 MB，解压后约 1.3 GB）。双击按向导安装，默认装到 `D:\拾谱PICKSCORE`（可在安装页改路径，目标盘建议预留 2 GB），自动创建桌面 / 开始菜单快捷方式与卸载项，完成页勾选「立即启动拾谱」即可；已内置 Python 3.11 运行环境、模型与 ffmpeg，无需另装 Python。
-- **Windows 便携一键启动版**：[`拾谱PICKSCORE-v0.59.0-Windows便携版.exe`](https://github.com/JSY114514/pickscore/releases/download/v0.59.0/PICKSCORE-v0.59.0-Windows-Portable.exe)（约 416 MB）。双击选一个目录解压（默认 `D:\拾谱PICKSCORE便携版`），完成页勾选「立即启动拾谱」；不写注册表、不带卸载器，整个文件夹可拷到 U 盘 / 别的电脑，之后双击文件夹里的 `启动拾谱.bat` 即可。
+- **Windows 一键安装包（推荐）**：[`拾谱PICKSCORE-v0.60.0-Windows安装包.exe`](https://github.com/JSY114514/pickscore/releases/download/v0.60.0/PICKSCORE-v0.60.0-Windows-Setup.exe)（约 416 MB，解压后约 1.3 GB）。双击按向导安装，默认装到 `D:\拾谱PICKSCORE`（可在安装页改路径，目标盘建议预留 2 GB），自动创建桌面 / 开始菜单快捷方式与卸载项，完成页勾选「立即启动拾谱」即可；已内置 Python 3.11 运行环境、模型与 ffmpeg，无需另装 Python。
+- **Windows 便携一键启动版**：[`拾谱PICKSCORE-v0.60.0-Windows便携版.exe`](https://github.com/JSY114514/pickscore/releases/download/v0.60.0/PICKSCORE-v0.60.0-Windows-Portable.exe)（约 416 MB）。双击选一个目录解压（默认 `D:\拾谱PICKSCORE便携版`），完成页勾选「立即启动拾谱」；不写注册表、不带卸载器，整个文件夹可拷到 U 盘 / 别的电脑，之后双击文件夹里的 `启动拾谱.bat` 即可。
 - **手机（安卓 / iPhone）**：打开 <https://jsy114514.github.io/pickscore/app/>。安卓 Chrome 点「安装 App」；iPhone 用 Safari 点底部分享 →「添加到主屏幕」。与 App 一样独立窗口运行、离线可看谱/试听/跟弹和保存本机曲谱库。
 - **系统要求**：Windows 10 / 11 x64；macOS / Linux 目前请按 [INSTALL.md](INSTALL.md) 从源码运行。首次启动会加载模型，约 20–40 秒后可用。
-- 所有版本下载：[GitHub Releases · v0.59.0](https://github.com/JSY114514/pickscore/releases/tag/v0.59.0)
+- 所有版本下载：[GitHub Releases · v0.60.0](https://github.com/JSY114514/pickscore/releases/tag/v0.60.0)
 ## 能做什么
 
 - **三种输入**：拖入音频文件（mp3 / wav / m4a…）、拖入 MIDI、粘贴抖音分享链接；Windows 下整页可拖拽。
 - **两套谱面同步生成**：五线谱（钢琴大谱表）+ 纯 Python 手绘的数字简谱 SVG；另有 Verovio 出版级排版视图「专业谱面」。
 - **左右手真分谱**：双手合谱 / 右手分谱 / 左手分谱一键切换，五线谱、简谱、专业谱面、打印和试听一起切；标题自动加「· 右手分谱 / 左手分谱」。
+- **识谱与排版精修（v0.60.0）**：简谱落字重写——连音列（三连音 / 五连音 / 七连音）改为在碰撞求解前等距化，并取消事后挪位，彻底消除「0 与数字重叠 / 三连音中音被拉回压字」；小节内改用「前推 + 右端回压」保留最小占位，26 首压测谱 19,213 个数字几何碰撞全部为 0；32 分微休止不再印成满屏碎「0」（十六分及以上的休止照印）；和弦符号吸附实际音符列中心，不再和按拍分组后的数字错位；系统上方文字层（和弦 / rit. / A-B 段标）按行按需加高，不再整首每行白留空；分行优先在段落起点断开、多行时避免末行孤零零 1 小节；MusicXML 速度记号补 <sound tempo>，导入 MuseScore / Verovio / DAW 可读到真实速度。
 - **蓝牙 MIDI 体验升级（v0.59.0）**：MIDI 栏新增「连接详情」面板——连接时状态栏显示 1/4 建立连接 → 2/4 查找 MIDI 服务 → 3/4 读取特征 → 4/4 开启蓝牙通知；面板实时显示连接质量、设备名、键盘电量（BLE Battery Service，可选）、浏览器音频输出延迟、页面处理耗时、连续按键到达抖动、本次收到包 / 消息数与自动重连次数，并显示最近按键 / 力度 / 延音踏板用于测试。新增「已授权蓝牙键盘」列表（`getDevices()`），点一下直接切换上次授权过的键盘，不弹选择器；「选择 / 切换蓝牙键盘」可先断开当前设备再打开选择器。同一蓝牙包内的多个 MIDI 消息改为包级批处理，和弦 / 快速连音时高亮与徽章只刷新一次；自动重连全部失败后，页面重新回到前台会自动静默再回连一次（手动断开除外）。
 - **BLE 传输优化（v0.58.0）**：蓝牙断线不再直接掉线——自动保留已授权设备，按 600ms / 1500ms / 3000ms 退避自动重连 3 次，全程不弹设备选择器；重连期间状态显示「正在自动重连（第 n/3 次）」，点「重新选择」可随时取消并重选设备；手动断开才清除记录。重开页面时若浏览器支持 `getDevices()` 且上次连接过，会静默自动回连（不要求点击、不弹选择器，关闭键盘则静默回到未连接）。高频按键改为**差量高亮**（只更新变化的键，不再每次扫描全部 88 键）、最近按键 / 延音徽章写入去重；配套连接代际号防止取消 / 重连 / 回连并发覆盖状态。真实 BLE 硬件仍建议实测距离与干扰。
 - **BLE-MIDI 网页蓝牙直连（v0.57.0）**：MIDI 栏新增「连接蓝牙 MIDI」——不经过系统配对，网页直接通过 **Web Bluetooth** 连 BLE MIDI 键盘（服务 `03b80e5a-…` / 特征 `7772e5db-…`，Notify 收包）；支持一包多消息、running status、CC64 延音踏板、CC123 全清与跨包 SysEx 同步，解析后直接复用改谱按琴键改音、跟弹评分、试音与力度可视化全套链路；连接成功状态显示「已连接 · 蓝牙 · 设备名」，断线 / 取消 / 权限 / 不支持都有中文提示与一键重连。电脑 Chrome / Edge 与安卓 Chrome 可用；iPhone Safari 受平台限制不支持网页蓝牙，可用 USB 或支持 BLE MIDI 的 App 桥接。原来的「连接 MIDI 键盘」（Web MIDI）保留，USB / 系统已配对蓝牙继续走它。

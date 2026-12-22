@@ -586,9 +586,12 @@ def build_score_xml(notes, time_sig=(4, 4), fifths=0, bpm=148, pedals=None,
                        '<time><beats>%d</beats><beat-type>%d</beat-type></time>'
                        '%s'
                        '</attributes>' % (TPQ, int(fifths), int(beats), int(unit), _st))
+            # v0.60.0：速度记号同时写 <sound tempo="..."/>，MuseScore / Verovio /
+            # DAW 导入时才能读到真实速度（以前只有「♩ = N」文字，机读等于没速度）。
             out.append('<direction placement="above"><direction-type>'
                        '<words font-weight="bold">&#119135; = %d</words>'
-                       '</direction-type></direction>' % int(bpm))
+                       '</direction-type><sound tempo="%d"/></direction>'
+                       % (int(bpm), int(bpm)))
 
         # 乐句级速度记号：rit. / accel. 只在该句起点标一次，
         # 由 beats.tempo_marks 提前判出来（连续 ≥3 小节单向、总幅度 ≥6%）。
