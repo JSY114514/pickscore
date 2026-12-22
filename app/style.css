@@ -516,6 +516,18 @@ body.standalone .work{padding-top:18px}
 .note-edit .ne-kbdnav{ display:flex; align-items:center; gap:5px; margin-bottom:5px }
 .note-edit .ne-kbdnav span{ flex:1; text-align:center; font-size:11px; color:#8FA6BC }
 .note-edit .ne-kbdnav button{ flex:0 0 56px; padding:3px 0; font-size:11.5px }
+/* v0.51.0：改谱面板里直接接 MIDI 键盘，按琴键 = 改当前音高 */
+.note-edit .ne-row.ne-midi{
+  margin:0 0 6px; padding:5px 0 0; border-top:1px dashed rgba(150,190,225,.16);
+  flex-wrap:nowrap;
+}
+.note-edit .ne-midi .ne-now{
+  text-align:left; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:#8FA6BC;
+  flex:1 1 60px; min-width:0;
+}
+.note-edit .ne-midi.on .ne-now{ color:#9FE8D2 }
+.note-edit .ne-midi button{ flex:0 0 56px; width:56px; padding:3px 2px; font-size:11px; white-space:nowrap; }
+.note-edit .ne-midi button:disabled{ opacity:.42 }
 .note-edit .ne-durs button{ padding:5px 1px; font-size:11px }
 .note-edit .ne-ts select{ flex:1; min-width:0; background:rgba(255,255,255,.07); color:#DCE9F6;
   border:1px solid rgba(150,190,225,.22); border-radius:8px; padding:4px 6px; font-size:12px; font-family:inherit }
@@ -653,6 +665,38 @@ body.standalone .work{padding-top:18px}
 .vkbwrap.off .vkbhead{ margin-bottom:0 }
 .vkbwrap.off .wfcv, .vkbwrap.off .vkb,
 .vkbwrap.off .vkb-tip, .vkbwrap.off .vkb-legend, .vkbwrap.off .vkb-range{ display:none }
+/* v0.51.0：MIDI 键盘直连条（改音 + 跟弹都共用） */
+.midi-bar{
+  display:flex; align-items:center; gap:6px 10px; flex-wrap:wrap;
+  margin:0 0 9px; padding:7px 10px; border-radius:10px;
+  border:1px solid rgba(140,180,255,.16); background:rgba(140,180,255,.045);
+  font-size:11.5px; line-height:1.35; color:var(--muted);
+  transition:border-color .2s, background .2s;
+}
+.midi-bar.on{ border-color:rgba(111,227,196,.34); background:rgba(111,227,196,.065) }
+.midi-bar.busy{ border-color:rgba(245,200,122,.34); background:rgba(245,200,122,.06) }
+.midi-bar.err{ border-color:rgba(255,154,168,.3); background:rgba(255,154,168,.055) }
+.midi-dot{
+  width:8px; height:8px; border-radius:50%; flex:0 0 auto;
+  background:#5D6A84; transition:background .2s, box-shadow .2s;
+}
+.midi-bar.on .midi-dot{ background:var(--mint); box-shadow:0 0 8px rgba(111,227,196,.85) }
+.midi-bar.busy .midi-dot{ background:var(--amber); box-shadow:0 0 7px rgba(245,200,122,.6) }
+.midi-bar.err .midi-dot{ background:var(--rose); box-shadow:0 0 7px rgba(255,154,168,.55) }
+.midi-lab{ color:var(--ink); font-size:12px; font-weight:600; white-space:nowrap }
+.midi-btn{ padding:3px 10px; font-size:11.5px; min-height:0; white-space:nowrap }
+.midi-bar.on .midi-btn{ border-color:rgba(111,227,196,.34); color:#CFFAF0; background:rgba(111,227,196,.1) }
+.midi-sel{
+  font-family:inherit; font-size:11.5px; color:var(--ink);
+  background:rgba(8,18,30,.78); border:1px solid var(--line); border-radius:8px;
+  padding:4px 7px; max-width:220px; min-width:0; outline:none;
+}
+.midi-sel:focus{ border-color:rgba(111,227,196,.6) }
+.midi-sel[hidden]{ display:none }
+.midi-status{ flex:1 1 150px; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.midi-bar.on .midi-status{ color:#A9E6D5 }
+.midi-bar.err .midi-status{ color:#F2B6BE }
+.midi-tip{ font-style:normal; color:var(--faint); margin-left:auto; white-space:nowrap }
 .vkbhead{ display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:9px }
 .vkb-range{ font-size:11.5px; color:var(--muted); font-variant-numeric:tabular-nums; letter-spacing:.02em }
 .vkb-legend{ display:inline-flex; align-items:center; gap:5px; font-size:11.5px; color:var(--muted) }
@@ -725,6 +769,9 @@ body.standalone .work{padding-top:18px}
 .vkb .pk.press{ filter:brightness(1.12) }
 .vkb .wk.press{ background:linear-gradient(#FFF6D8 0%,#F5D98E 100%); border-color:#D8AF4E }
 .vkb .bk.press{ background:linear-gradient(#7A6A3A 0%,#4A3F22 100%); border-color:#D8AF4E }
+/* v0.51.0：MIDI 键盘实时按下的键（按住期间金色描边，松键熄灭；与播放高亮可叠加） */
+.vkb .pk.mdn{ outline:2px solid rgba(245,200,122,.96); outline-offset:-2px; filter:brightness(1.08) }
+.note-edit .ne-key.mdn{ outline:2px solid rgba(245,200,122,.96); outline-offset:-2px; filter:brightness(1.06) }
 .vkb-empty{ padding:30px 10px; text-align:center; font-size:12.5px; color:#5D6A84 }
 /* v0.44.0：跟弹练习 HUD —— 统计条常驻在键盘上方，只显示计数不抖动 */
 .prbar{
@@ -755,6 +802,11 @@ body.standalone .work{padding-top:18px}
   .vkb{ height:84px }
   .vkb-tip{ display:none }
   .vkb .pk .pk-lab{ font-size:8px; bottom:3px }
+  .midi-bar{ gap:5px 8px; padding:6px 9px; margin-bottom:8px; font-size:11px }
+  .midi-tip{ display:none }
+  .midi-btn{ padding:4px 10px; min-height:32px }
+  .midi-status{ flex:1 1 100%; white-space:normal; line-height:1.45 }
+  .midi-sel{ flex:1 1 100%; max-width:none; min-height:32px }
 }
 
 /* 播放中键盘吸底（v0.30.0）：跟播翻页时琴键一直看得见
