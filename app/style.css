@@ -773,10 +773,11 @@ body.standalone .work{padding-top:18px}
 .vkb .pk.mdn{ outline:2px solid rgba(245,200,122,.96); outline-offset:-2px; filter:brightness(1.08) }
 .note-edit .ne-key.mdn{ outline:2px solid rgba(245,200,122,.96); outline-offset:-2px; filter:brightness(1.06) }
 .vkb-empty{ padding:30px 10px; text-align:center; font-size:12.5px; color:#5D6A84 }
-/* v0.44.0：跟弹练习 HUD —— 统计条常驻在键盘上方，只显示计数不抖动 */
+/* v0.44.0：跟弹练习 HUD —— 统计条常驻在键盘上方，只显示计数不抖动
+   v0.52.0：目标键提前高亮 + 下一个音提示 + 进度条 + 毫秒级判定反馈 */
 .prbar{
   display:flex; align-items:center; gap:8px 14px; flex-wrap:wrap;
-  margin:0 0 9px; padding:7px 11px; border-radius:10px;
+  margin:0 0 9px; padding:7px 11px 8px; border-radius:10px;
   border:1px solid rgba(111,227,196,.22); background:rgba(111,227,196,.06);
   font-size:11.5px; color:var(--muted); font-variant-numeric:tabular-nums;
 }
@@ -786,17 +787,51 @@ body.standalone .work{padding-top:18px}
 #prAcc{ color:var(--mint) }
 #prBest{ color:#9ED4FF }
 #prCombo{ color:var(--amber) }
+.pr-next{ min-width:0; max-width:100% }
+#prNext{ display:inline-block; max-width:220px; overflow:hidden; text-overflow:ellipsis; vertical-align:bottom; color:#FFE2A6 }
+#prProg{ color:#C9D6F2 }
 .pr-oct{ padding:1px 7px; border-radius:999px; border:1px solid var(--line); color:var(--muted) }
 .pr-tip{ font-style:normal; color:var(--faint); margin-left:auto }
 .pr-acts{ display:inline-flex; align-items:center; gap:6px }
 .pr-reset{ padding:3px 9px; font-size:11px; min-height:0 }
+.pr-prog{
+  flex:1 1 100%; display:block; height:3px; border-radius:999px; overflow:hidden;
+  background:rgba(255,255,255,.07);
+}
+.pr-prog i{
+  display:block; height:100%; width:0; border-radius:inherit;
+  background:linear-gradient(90deg,var(--mint),#9ED4FF);
+  transition:width .16s ease-out;
+}
 .prbar.pr-good{ border-color:rgba(111,227,196,.5) }
 .prbar.pr-bad{ border-color:rgba(255,154,168,.45) }
+/* v0.52.0：跟练目标键（提前 1 秒淡金虚线 + 顶珠，临近判定窗口变成实线呼吸） */
+.vkb .pk.tgt{ outline:2px dashed rgba(255,226,166,.9); outline-offset:-3px }
+.vkb .wk.tgt{ background:linear-gradient(#FFF4D8 0%,#F2DFB2 100%); border-color:#E0B95C }
+.vkb .bk.tgt{ background:linear-gradient(#4A3A22 0%,#2A2114 100%); border-color:#D8AF4E }
+.vkb .pk.tgt::after{
+  content:""; position:absolute; left:50%; top:7px; width:7px; height:7px; margin-left:-3.5px;
+  border-radius:50%; background:#FFE2A6; box-shadow:0 0 8px rgba(255,226,166,.95);
+  opacity:.86; pointer-events:none;
+}
+.vkb .bk.tgt::after{ top:5px; width:6px; height:6px; margin-left:-3px; background:#FFD27A }
+.vkb .pk.tgt.tgtNow{
+  outline:2px solid rgba(255,226,166,.98); outline-offset:-2px;
+  box-shadow:inset 0 0 14px rgba(255,226,166,.35);
+  animation:prTgtPulse .42s ease-in-out infinite alternate;
+}
+.vkb .pk.tgt.tgtNow::after{ opacity:1; animation:prTgtPulse .42s ease-in-out infinite alternate }
+.vkb .bk.tgt.tgtNow{ box-shadow:inset 0 0 12px rgba(255,226,166,.55), 0 0 12px rgba(255,226,166,.35) }
+@keyframes prTgtPulse{ from{ filter:brightness(1) } to{ filter:brightness(1.22) } }
+@media (prefers-reduced-motion: reduce){
+  .vkb .pk.tgt.tgtNow,.vkb .pk.tgt.tgtNow::after{ animation:none }
+}
 @media(max-width:640px){
-  .prbar{ gap:5px 10px; padding:6px 9px; font-size:11px }
+  .prbar{ gap:5px 10px; padding:6px 9px 7px; font-size:11px }
   .pr-tip{ display:none }
   .pr-acts{ margin-left:auto }
   .pr-reset{ margin-left:0 }
+  #prNext{ max-width:150px }
 }
 @media(max-width:640px){
   .vkb{ height:84px }
