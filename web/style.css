@@ -1512,3 +1512,17 @@ input[type=text]:focus{box-shadow:0 0 0 3px rgba(140,180,255,.12)}
   .pr-trend-chart{height:39px;gap:3px}
   .pr-trend-col{height:38px}
 }
+
+/* ---------- v0.57.0：BLE-MIDI 网页蓝牙直连入口 ---------- */
+.midi-ble-btn{ position:relative }
+.midi-bar.on .midi-ble-btn{ border-color:rgba(111,227,196,.4); color:#CFFAF0; background:rgba(111,227,196,.12) }
+.midi-bar.busy .midi-ble-btn:disabled{ opacity:.72 }
+.midi-ble-btn[aria-pressed="true"]::before{
+  content:""; display:inline-block; width:6px; height:6px; margin-right:5px;
+  border-radius:50%; background:var(--mint); box-shadow:0 0 6px rgba(111,227,196,.9);
+  vertical-align:1px;
+}
+@media(max-width:640px){
+  .midi-bar .midi-btn{ padding:4px 8px; font-size:11px; min-height:32px }
+  .midi-bar .midi-ble-btn{ padding:4px 8px }
+}

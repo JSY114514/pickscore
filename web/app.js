@@ -3665,7 +3665,16 @@ function doEdit(op){
   if (!d) return;
   if (typeof midi !== 'undefined' && midi && midi.advTimer){ clearTimeout(midi.advTimer); midi.advTimer = null; }
   if (op === 'close'){ d.style.display = 'none'; editSel = null; editCur = -1; if (typeof paintJpSel === 'function') paintJpSel(); return }
-  if (op === 'midi'){ try { ensureCtx() } catch(e){}; if (typeof midiConnect === 'function') midiConnect(); return }   /* v0.51.0：面板内直接连 MIDI 键盘，离线也能先连；v0.55.0 顺手解锁音频 */
+  if (op === 'midi'){
+    try { ensureCtx() } catch(e){}
+    /* v0.57.0：有 Web MIDI 就优先走系统 MIDI，否则（如安卓 Chrome 无 Web MIDI）改走 BLE 网页蓝牙直连 */
+    if (typeof midiIsSupported === 'function' && midiIsSupported()){
+      if (typeof midiConnect === 'function') midiConnect();
+    } else if (typeof bleMidiConnect === 'function' && typeof bleMidiSupported === 'function' && bleMidiSupported()){
+      bleMidiConnect();
+    } else if (typeof midiConnect === 'function') midiConnect();
+    return;
+  }   /* v0.51.0：面板内直接连 MIDI 键盘，离线也能先连；v0.55.0 顺手解锁音频 */
   if (!BACKEND_OK){ toastEdit('改谱要本地后端在跑（server\\启动.bat）'); return }
   if (op === 'kbd-'){ kbdLo = Math.max(24, kbdLo - 12); drawKbd(); return }
   if (op === 'kbd+'){ kbdLo = Math.min(84, kbdLo + 12); drawKbd(); return }
@@ -6578,11 +6587,18 @@ function practiceInit(){
    · 需要安全上下文（http://127.0.0.1、http://localhost 或 HTTPS）；不支持的浏览器/环境给出中文提示，不报错。 */
 var MIDI_STORE = 'ps_midiInput';
 var MIDI_ADV_STORE = 'ps_midiAdvance';
+/* v0.57.0：BLE-MIDI 网页蓝牙直连（Web Bluetooth · 无需系统配对）
+   服务 UUID 03b80e5a-ede8-4b33-a751-6ce34ec4c700 / 特征 7772e5db-3868-4112-a1a9-f2669d106bf3；
+   Notify 收包（[header][timestamp][midi...]），解析后复用 midiHandleMessage 的改音 / 跟弹链路。 */
+var BLE_MIDI_SERVICE = '03b80e5a-ede8-4b33-a751-6ce34ec4c700';
+var BLE_MIDI_CHAR = '7772e5db-3868-4112-a1a9-f2669d106bf3';
 var midi = {
   supported: false, access: null, inputs: [], input: null, inputId: '',
   connecting: false, connected: false, error: '', held: {}, deviceName: '', stateTimer: null,
   pedal: false, pedalHeld: {}, vels: {}, voices: {}, lastNote: null, lastVel: 0,
-  advance: false, advTimer: null
+  advance: false, advTimer: null, transport: '',
+  ble: { supported: false, connecting: false, connected: false, device: null, char: null,
+         deviceName: '', error: '', parser: null, onNotify: null, onDisconnect: null, timer: null }
 };
 
 function midiIsSupported(){
@@ -6590,6 +6606,257 @@ function midiIsSupported(){
 }
 function midiIsSecure(){
   return !(typeof window !== 'undefined' && window.isSecureContext === false);
+}
+function bleMidiSupported(){
+  return typeof navigator !== 'undefined' && !!navigator && !!navigator.bluetooth
+    && typeof navigator.bluetooth.requestDevice === 'function';
+}
+/* 统一「当前是否连着键盘」：Web MIDI（USB / 系统已配对蓝牙）与 BLE-MIDI 网页直连可同时在线，任一即可用；
+   设备名优先显示蓝牙直连设备，方便用户确认当前按的是哪一台。 */
+function midiSyncConnected(){
+  if (!midi || !midi.ble) return;
+  var bleOn = !!midi.ble.connected, webOn = !!midi.input;
+  midi.connected = bleOn || webOn;
+  if (bleOn){
+    midi.transport = 'ble';
+    midi.deviceName = midi.ble.deviceName || '蓝牙 MIDI 键盘';
+  } else if (webOn){
+    midi.transport = 'web';
+    midi.deviceName = midi.input.name || midi.input.manufacturer || 'MIDI 键盘';
+  } else {
+    midi.transport = '';
+    midi.deviceName = '';
+  }
+}
+/* ---- BLE-MIDI 流解析器（纯函数，便于单测；严格按 BLE-MIDI 规范）----
+   包结构：header(1 0 tsHigh) → timestamp(1 tsLow) → MIDI 消息（可多条，每条前有 timestamp）；
+   支持 running status（数据字节直接跟在上一条状态后）、2 / 3 字节通道消息、系统消息、跨包 SysEx。
+   时间戳不参与改谱 / 评分，只做流同步，避免把状态字节误当数据。 */
+function bleMidiParserCreate(onMsg){
+  return { onMsg: onMsg, running: 0, sysex: false };
+}
+function bleMidiToU8(data){
+  if (!data) return null;
+  if (data instanceof Uint8Array) return data;
+  if (typeof ArrayBuffer !== 'undefined' && data instanceof ArrayBuffer) return new Uint8Array(data);
+  if (data.buffer) return new Uint8Array(data.buffer, data.byteOffset || 0, data.byteLength || 0);
+  if (data.length != null){
+    var a = new Uint8Array(data.length);
+    for (var i = 0; i < data.length; i++) a[i] = data[i] & 0xFF;
+    return a;
+  }
+  return null;
+}
+function bleMidiParse(parser, data){
+  if (!parser) return;
+  var u8 = bleMidiToU8(data);
+  if (!u8 || !u8.length) return;
+  var i = 0, n = u8.length;
+  function emit(arr){ if (typeof parser.onMsg === 'function') parser.onMsg(arr); }
+  function skipTs(){
+    if (i < n && (u8[i] & 0x80) && u8[i] !== 0xF0 && u8[i] !== 0xF7) i++;
+  }
+  if (parser.sysex){
+    if ((u8[0] & 0xC0) === 0x80) i = 1;      /* 续包 header 后直接是 SysEx 数据，没有 timestamp */
+    for (; i < n; i++){
+      if (u8[i] === 0xF7){ parser.sysex = false; i++; break; }
+    }
+    if (parser.sysex) return;
+    skipTs();
+  } else {
+    if ((u8[0] & 0xC0) !== 0x80) return;     /* header 必须满足 10xxxxxx */
+    i = 1;
+    if (i >= n) return;
+    if (!(u8[i] & 0x80)) return;             /* 规范要求 header 后紧跟 timestampLow */
+    i++;
+  }
+  while (i < n){
+    var b = u8[i];
+    if (b === 0xF0){                         /* SysEx 开始：同一包内一直扫到 F7，否则挂起等续包 */
+      parser.sysex = true; i++;
+      while (i < n && u8[i] !== 0xF7) i++;
+      if (i < n && u8[i] === 0xF7){ parser.sysex = false; i++; }
+      if (parser.sysex) return;
+      skipTs();
+      continue;
+    }
+    if (b === 0xF7){ i++; skipTs(); continue; }
+    if (b >= 0xF1 && b <= 0xFF){             /* 系统消息：按固定长度跳过（本工具不消费） */
+      var slen = (b === 0xF2) ? 3 : ((b === 0xF1 || b === 0xF3) ? 2 : 1);
+      i += slen;
+      if (i > n) i = n;
+      skipTs();
+      continue;
+    }
+    if (b >= 0x80 && b <= 0xEF){             /* 完整通道消息 */
+      var ty = b & 0xF0;
+      var ml = (ty === 0xC0 || ty === 0xD0) ? 2 : 3;
+      if (i + ml > n) return;                /* 残包：丢弃，等待下一包 */
+      var m = new Uint8Array(ml);
+      m[0] = b;
+      for (var k = 1; k < ml; k++) m[k] = u8[i + k] & 0x7F;
+      parser.running = b;
+      i += ml;
+      emit(m);
+      skipTs();
+      continue;
+    }
+    if (parser.running){                     /* running status：后面直接是数据字节 */
+      var rt = parser.running & 0xF0;
+      var rml = (rt === 0xC0 || rt === 0xD0) ? 2 : 3;
+      var need = rml - 1;
+      if (i + need > n) return;
+      var rm = new Uint8Array(rml);
+      rm[0] = parser.running;
+      for (var k2 = 0; k2 < need; k2++) rm[k2 + 1] = u8[i + k2] & 0x7F;
+      i += need;
+      emit(rm);
+      skipTs();
+      continue;
+    }
+    i++;
+  }
+}
+function bleMidiErrText(err, phase){
+  var n = err && err.name, msg = (err && err.message) || String(err || '');
+  if (/cancel/i.test(msg)) return '已取消选择蓝牙设备 · 键盘需开机并处于 BLE MIDI 广播状态';
+  if (n === 'SecurityError' || n === 'NotAllowedError') return '浏览器没有允许使用蓝牙 · 请检查地址栏左侧权限 / 站点设置（需 HTTPS 或 localhost）';
+  if (n === 'NotFoundError'){
+    if (phase === 'pick') return '附近没有发现 BLE MIDI 键盘 · 请确认键盘已开机、支持 BLE MIDI 且未被其他设备占用';
+    return '这个设备没有提供标准 BLE MIDI 服务（它可能不是 BLE MIDI 键盘）';
+  }
+  if (n === 'NetworkError') return '蓝牙连接中断 · 请让键盘靠近电脑 / 手机后重试';
+  if (n === 'NotSupportedError') return '当前浏览器不支持网页蓝牙（Web Bluetooth） · 请用电脑 Chrome / Edge 或安卓 Chrome';
+  if (n === 'InvalidStateError') return '蓝牙适配器未开启 · 请先打开系统蓝牙后重试';
+  return '蓝牙 MIDI 连接失败：' + (msg || '未知错误');
+}
+function bleMidiCleanup(disconnect){
+  var ble = midi && midi.ble;
+  if (!ble) return;
+  if (ble.timer){ clearTimeout(ble.timer); ble.timer = null; }
+  var dev = ble.device, ch = ble.char;
+  if (dev && ble.onDisconnect){ try { dev.removeEventListener('gattserverdisconnected', ble.onDisconnect) } catch(e){} }
+  if (ch && ble.onNotify){ try { ch.removeEventListener('characteristicvaluechanged', ble.onNotify) } catch(e){} }
+  if (disconnect && dev && dev.gatt && dev.gatt.connected){ try { dev.gatt.disconnect() } catch(e2){} }
+  ble.connected = false; ble.connecting = false; ble.device = null; ble.char = null;
+  ble.deviceName = ''; ble.parser = null; ble.onNotify = null; ble.onDisconnect = null;
+}
+function bleMidiConnect(){
+  if (!midi || !midi.ble) return;
+  var ble = midi.ble;
+  if (ble.connecting) return;
+  if (ble.connected && ble.char) return;
+  ble.supported = bleMidiSupported();
+  if (!ble.supported || !midiIsSecure()){
+    ble.error = !ble.supported
+      ? '当前浏览器不支持网页蓝牙（Web Bluetooth） · 请用电脑 Chrome / Edge 或安卓 Chrome；iPhone 请用 USB / 支持 BLE MIDI 的 App 桥接'
+      : '当前页面不是 HTTPS / localhost，浏览器不允许使用蓝牙';
+    midiRender();
+    return;
+  }
+  ble.connecting = true; ble.error = ''; midi.error = '';
+  midiRender();
+  try { var ac0 = ensureCtx(); if (ac0 && ac0.state === 'suspended') ac0.resume() } catch(e0){}
+  var phase = 'pick', device = null;
+  var req;
+  try {
+    req = navigator.bluetooth.requestDevice({
+      filters: [{ services: [BLE_MIDI_SERVICE] }],
+      optionalServices: [BLE_MIDI_SERVICE]
+    });
+  } catch(e){
+    ble.connecting = false;
+    ble.error = bleMidiErrText(e, phase);
+    midiRender();
+    return;
+  }
+  ble.timer = setTimeout(function(){
+    if (!ble.connecting || ble.connected) return;
+    ble.timer = null;
+    bleMidiCleanup(true);
+    ble.connecting = false;
+    ble.error = '蓝牙连接超时 · 请确认键盘已开机、靠近设备且没有连到别的电脑 / 手机';
+    midiSyncConnected();
+    midiRender();
+  }, 15000);
+  Promise.resolve(req).then(function(dev){
+    if (!dev) throw { name: 'NotFoundError', message: '未选择设备' };
+    device = dev;
+    ble.device = dev;
+    ble.deviceName = dev.name || '蓝牙 MIDI 键盘';
+    ble.onDisconnect = function(){ if (ble.device === dev) bleMidiLost(); };
+    try { dev.addEventListener('gattserverdisconnected', ble.onDisconnect) } catch(e){}
+    if (!dev.gatt) throw { name: 'NotFoundError', message: '设备没有 GATT' };
+    phase = 'connect';
+    return dev.gatt.connect();
+  }).then(function(server){
+    phase = 'service';
+    return server.getPrimaryService(BLE_MIDI_SERVICE);
+  }).then(function(svc){
+    phase = 'char';
+    return svc.getCharacteristic(BLE_MIDI_CHAR);
+  }).then(function(ch){
+    phase = 'notify';
+    ble.char = ch;
+    ble.parser = bleMidiParserCreate(function(msg){
+      try { midiHandleMessage({ data: msg }) } catch(e){}
+    });
+    ble.onNotify = function(ev){
+      try {
+        var v = ev && ev.target ? ev.target.value : null;
+        if (v) bleMidiParse(ble.parser, v);
+      } catch(e){}
+    };
+    try { ch.addEventListener('characteristicvaluechanged', ble.onNotify) } catch(e){}
+    return ch.startNotifications();
+  }).then(function(){
+    if (!ble.connecting || ble.device !== device){
+      try { if (device && device.gatt) device.gatt.disconnect() } catch(e){}
+      return;
+    }
+    ble.connected = true;
+    ble.connecting = false;
+    ble.error = '';
+    if (ble.timer){ clearTimeout(ble.timer); ble.timer = null; }
+    midiSyncConnected();
+    midiRender();
+    if (typeof practice !== 'undefined' && practice && practice.on && typeof practiceSetTip === 'function'){
+      practiceSetTip('蓝牙 MIDI 已连接 · ' + ble.deviceName, 2000);
+    }
+  }).catch(function(err){
+    var p = phase;
+    bleMidiCleanup(true);
+    ble.connecting = false;
+    if (!ble.error) ble.error = bleMidiErrText(err, p);
+    midiSyncConnected();
+    midiRender();
+  });
+}
+function bleMidiDisconnect(silent){
+  if (!midi || !midi.ble) return;
+  var ble = midi.ble;
+  var had = ble.connected || ble.connecting || !!ble.device;
+  bleMidiCleanup(true);
+  ble.error = '';
+  midiSyncConnected();
+  midiClearHeld();
+  midiRender();
+  if (!silent && had && typeof practice !== 'undefined' && practice && practice.on && typeof practiceSetTip === 'function'){
+    practiceSetTip('蓝牙 MIDI 已断开', 1600);
+  }
+}
+function bleMidiLost(){
+  if (!midi || !midi.ble) return;
+  var ble = midi.ble;
+  bleMidiCleanup(false);
+  ble.connecting = false;
+  ble.error = '蓝牙 MIDI 已断开 · 重新点「连接蓝牙 MIDI」即可再连';
+  midiSyncConnected();
+  midiClearHeld();
+  midiRender();
+  if (typeof practice !== 'undefined' && practice && practice.on && typeof practiceSetTip === 'function'){
+    practiceSetTip('蓝牙 MIDI 已断开', 1800);
+  }
 }
 function midiEsc(s){
   return String(s == null ? '' : s).replace(/[&<>"']/g, function(c){
@@ -6766,27 +7033,46 @@ function midiVoiceStart(note, vel){
 }
 function midiRender(){
   if (typeof midi === 'undefined' || !midi) return;
-  var bar = document.getElementById('midiBar'), btn = document.getElementById('midiBtn');
+  var bar = document.getElementById('midiBar'), btn = document.getElementById('midiBtn'), bleBtn = document.getElementById('midiBleBtn');
   var st = document.getElementById('midiStatus'), sel = document.getElementById('midiSel');
   var ne = document.getElementById('neMidiNow'), neb = document.getElementById('neMidiBtn'), row = document.getElementById('neMidiRow');
   var supported = midiIsSupported(), secure = midiIsSecure();
+  var ble = midi.ble || {};
+  var bleSup = bleMidiSupported();
+  var bleConnected = !!ble.connected;
   var cls = '', text = '', btnTxt = '连接 MIDI 键盘', dis = false;
   if (midi.connecting){
     cls = 'busy'; text = '正在请求 MIDI 权限并检测设备…'; btnTxt = '连接中…'; dis = true;
+  } else if (ble.connecting){
+    cls = 'busy'; text = '正在搜索蓝牙 MIDI 键盘…请在弹窗里选择设备';
+    btnTxt = midi.input ? '重新检测' : (supported ? '连接 MIDI 键盘' : '不支持');
+    dis = midi.input ? false : (!supported || !secure);
+  } else if (bleConnected && midi.input){
+    cls = 'on';
+    text = '已连接 · 蓝牙 · ' + (ble.deviceName || '蓝牙 MIDI 键盘') + ' · 另有 ' + (midi.input.name || midi.input.manufacturer || 'MIDI 键盘');
+    btnTxt = '重新检测';
+  } else if (bleConnected){
+    cls = 'on'; text = '已连接 · 蓝牙 · ' + (ble.deviceName || '蓝牙 MIDI 键盘');
+    btnTxt = supported ? '连接 MIDI 键盘' : '不支持'; dis = !supported || !secure;
   } else if (midi.connected && midi.input){
     cls = 'on'; text = '已连接 · ' + (midi.deviceName || 'MIDI 键盘'); btnTxt = '重新检测';
-  } else if (!supported){
-    text = secure ? '当前浏览器不支持 Web MIDI · 请用电脑 Chrome / Edge 或安卓 Chrome 打开'
-                  : '当前页面不是 HTTPS / localhost，浏览器不允许连接 MIDI 键盘';
-    btnTxt = '不支持'; dis = true;
   } else if (!secure){
     text = '当前页面不是 HTTPS / localhost，浏览器不允许连接 MIDI 键盘'; btnTxt = '不可用'; dis = true;
   } else if (midi.error){
     cls = 'err'; text = midi.error; btnTxt = '重新连接';
+  } else if (ble.error){
+    cls = 'err'; text = ble.error;
+  } else if (!supported){
+    if (bleSup){
+      text = '未连接 · 此浏览器不支持 Web MIDI（USB / 系统配对不可用），请点「连接蓝牙 MIDI」直连 BLE 键盘';
+    } else {
+      text = '当前浏览器不支持 Web MIDI · 请用电脑 Chrome / Edge 或安卓 Chrome 打开';
+    }
+    btnTxt = '不支持'; dis = true;
   } else if (midi.access && !midi.inputs.length){
     text = '已授权，但未检测到 MIDI 输入设备 · 插上键盘会自动出现'; btnTxt = '重新检测';
   } else {
-    text = '未连接 · 支持 USB / 蓝牙 MIDI 键盘热插拔';
+    text = '未连接 · 支持 USB / 系统蓝牙 / 网页蓝牙直连';
   }
   if (bar){
     bar.classList.toggle('on', cls === 'on');
@@ -6798,7 +7084,21 @@ function midiRender(){
     btn.disabled = dis;
     btn.title = cls === 'on'
       ? '已连接，点击可重新检测设备；换了设备可在右侧下拉里选择输入'
-      : '连接 USB / 蓝牙 MIDI 键盘（Web MIDI）：连接后可直接按琴键修改当前选中的音，也能用真实琴键跟弹练习';
+      : '连接 USB / 系统已配对的蓝牙 MIDI 键盘（Web MIDI）：连接后可直接按琴键修改当前选中的音，也能用真实琴键跟弹练习；网页直连蓝牙请点右侧「连接蓝牙 MIDI」';
+  }
+  if (bleBtn){
+    if (ble.connecting){ bleBtn.textContent = '搜索中…'; bleBtn.disabled = true; }
+    else if (ble.connected){ bleBtn.textContent = '断开蓝牙'; bleBtn.disabled = false; }
+    else if (!bleSup || !secure){ bleBtn.textContent = '蓝牙不可用'; bleBtn.disabled = true; }
+    else if (ble.error){ bleBtn.textContent = '重连蓝牙'; bleBtn.disabled = false; }
+    else { bleBtn.textContent = '连接蓝牙 MIDI'; bleBtn.disabled = false; }
+    bleBtn.title = ble.connected
+      ? '已通过网页蓝牙直连 ' + (ble.deviceName || '蓝牙 MIDI 键盘') + ' · 点击断开'
+      : (!bleSup
+          ? '当前浏览器不支持网页蓝牙（Web Bluetooth） · 请用电脑 Chrome / Edge 或安卓 Chrome；iPhone 可通过 USB 或支持 BLE MIDI 的 App 桥接'
+          : (!secure ? '当前页面不是 HTTPS / localhost，浏览器不允许使用蓝牙'
+                     : '直接通过网页蓝牙（Web Bluetooth）连接 BLE MIDI 键盘（无需系统配对；电脑 Chrome / Edge 与安卓 Chrome 支持）'));
+    bleBtn.setAttribute('aria-pressed', ble.connected ? 'true' : 'false');
   }
   if (st){ st.textContent = text; st.title = text; }
   if (sel){
@@ -6820,14 +7120,14 @@ function midiRender(){
   }
   if (ne){
     ne.textContent = midi.connected ? ('已连接 · ' + midiShortName(midi.deviceName, 18))
-                   : (midi.connecting ? '正在连接…' : (midi.error ? '连接失败' : '未连接'));
+                   : ((midi.connecting || ble.connecting) ? '正在连接…' : ((midi.error || ble.error) ? '连接失败' : '未连接'));
     ne.title = midi.connected ? ('已连接 ' + (midi.deviceName || 'MIDI 键盘') + ' · 直接按琴键改当前音高') : ne.textContent;
   }
   if (row) row.classList.toggle('on', !!midi.connected);
   if (neb){
     neb.textContent = midi.connected ? '已连接'
-                    : (midi.connecting ? '连接中…' : (midi.error ? '重连' : '连接'));
-    neb.disabled = !!midi.connecting || !supported || !secure;
+                    : ((midi.connecting || ble.connecting) ? '连接中…' : ((midi.error || ble.error) ? '重连' : '连接'));
+    neb.disabled = !!midi.connecting || !!ble.connecting || ((!supported && !bleSup) || !secure);
   }
   var adv = document.getElementById('neMidiAdv');
   if (adv) adv.checked = !!midi.advance;
@@ -6863,17 +7163,14 @@ function midiBindInputs(){
   if (target){
     target.onmidimessage = midiHandleMessage;
     midi.inputId = target.id || '';
-    midi.deviceName = target.name || target.manufacturer || 'MIDI 键盘';
-    midi.connected = true;
     midi.error = '';
     try { if (midi.inputId) localStorage.setItem(MIDI_STORE, midi.inputId) } catch(e){}
     if (midi.stateTimer){ clearTimeout(midi.stateTimer); midi.stateTimer = null; }
   } else {
     midi.inputId = want || midi.inputId || '';
-    midi.connected = false;
-    midi.deviceName = '';
     midiClearHeld();
   }
+  midiSyncConnected();   /* v0.57.0：BLE 直连同时在线时，拔掉 USB 仍保持蓝牙连接 */
   midiRender();
 }
 function midiOnAccessState(){
@@ -6884,7 +7181,7 @@ function midiSelectInput(id){
   if (!id || id === midi.inputId) return;
   if (midi.input){ try { midi.input.onmidimessage = null } catch(e){} midi.input = null; }
   midi.inputId = id;
-  midi.connected = false;
+  midiSyncConnected();
   midiClearHeld();
   try { localStorage.setItem(MIDI_STORE, id) } catch(e){}
   midiBindInputs();
@@ -7044,12 +7341,23 @@ function midiNoteOff(note){
 }
 function midiInit(){
   midi.supported = midiIsSupported();
+  if (!midi.ble) midi.ble = { supported: false, connecting: false, connected: false, device: null, char: null,
+    deviceName: '', error: '', parser: null, onNotify: null, onDisconnect: null, timer: null };
+  midi.ble.supported = bleMidiSupported();
   try { midi.advance = localStorage.getItem(MIDI_ADV_STORE) === '1' } catch(e){}
   var btn = document.getElementById('midiBtn');
   if (btn) btn.addEventListener('click', function(ev){
     ev.preventDefault();
     midiConnect();
     try { btn.blur() } catch(e){}
+  });
+  var bleBtn = document.getElementById('midiBleBtn');
+  if (bleBtn) bleBtn.addEventListener('click', function(ev){
+    ev.preventDefault();
+    if (midi.ble.connecting) return;
+    if (midi.ble.connected) bleMidiDisconnect(false);
+    else bleMidiConnect();
+    try { bleBtn.blur() } catch(e){}
   });
   var sel = document.getElementById('midiSel');
   if (sel) sel.addEventListener('change', function(){ midiSelectInput(sel.value) });
