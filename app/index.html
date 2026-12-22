@@ -14,14 +14,14 @@
 <meta name="mobile-web-app-capable" content="yes">
 <link rel="preconnect" href="https://miaoda.feishu.cn" crossorigin>
 <link rel="stylesheet" href="https://miaoda.feishu.cn/fonts/css2?family=Noto+Serif+SC:wght@500;700;900&family=Noto+Sans+SC:wght@300;400;500;700&display=swap">
-<link rel="stylesheet" href="./style.css?v=0.50.0">
+<link rel="stylesheet" href="./style.css?v=0.51.0">
 </head>
 
 <body>
 <header class="nav">
   <div class="wrap nav-in">
     <div class="brand"><span class="dot"></span>拾谱 <em>PICKSCORE</em></div>
-    <div class="nav-links"><span>把声音变成谱子</span><span id="verTag">v0.50.0</span><button id="btnInstall" class="btn-install" type="button" hidden>安装 App</button></div>
+    <div class="nav-links"><span>把声音变成谱子</span><span id="verTag">v0.51.0</span><button id="btnInstall" class="btn-install" type="button" hidden>安装 App</button></div>
   </div>
 </header>
 
@@ -302,12 +302,21 @@
       </div>
       <!-- 试听键盘（v0.42.0）：和虫虫钢琴一样，试听播到哪个音就亮哪个键 -->
       <div class="vkbwrap" id="vkbWrap">
+        <!-- MIDI 键盘直连（v0.51.0 · Web MIDI）：改谱时按琴键改当前音高；跟弹练习时按琴键实时评分 -->
+        <div class="midi-bar" id="midiBar">
+          <span class="midi-dot" id="midiDot"></span>
+          <b class="midi-lab">MIDI 键盘</b>
+          <button class="btn ghost midi-btn" id="midiBtn" type="button" title="连接 USB / 蓝牙 MIDI 键盘（Web MIDI）：连接后可直接按琴键修改当前选中的音，也能用真实琴键跟弹练习">连接 MIDI 键盘</button>
+          <select class="midi-sel" id="midiSel" hidden aria-label="选择 MIDI 输入设备"></select>
+          <span class="midi-status" id="midiStatus">未连接 · 支持 USB / 蓝牙 MIDI 键盘热插拔</span>
+          <em class="midi-tip">选中音符按琴键改音 · 打开跟弹练习后按琴键跟练</em>
+        </div>
         <div class="vkbhead">
           <span class="tlab">试听键盘</span>
           <span class="vkb-range" id="vkbRange"></span>
           <span class="vkb-legend"><i class="r"></i>右手<i class="l"></i>左手</span>
           <em class="vkb-tip" id="vkbTip">试听时亮起正在弹的键 · 点琴键可以试音</em>
-          <label class="vkb-chk" title="跟弹练习：播放时用电脑键盘或点琴键跟着弹，按拍点实时打分（完美 / 不错 / 漏 / 错 + 连击 + 准确率）；Z–M = 低八度，Q–U = 高八度，[ ] 换八度"><input type="checkbox" id="practiceChk"><span>跟弹练习</span></label>
+          <label class="vkb-chk" title="跟弹练习：播放时用电脑键盘、屏幕琴键或已连接的 MIDI 键盘跟着弹，按拍点实时打分（完美 / 不错 / 漏 / 错 + 连击 + 准确率）；电脑键盘 Z–M = 低八度，Q–U = 高八度，[ ] 换八度"><input type="checkbox" id="practiceChk"><span>跟弹练习</span></label>
           <label class="vkb-chk" title="显示 / 隐藏试听键盘"><input type="checkbox" id="vkbChk" checked><span>显示键盘</span></label>
         </div>
         <div class="prbar" id="prBar" hidden>
@@ -441,7 +450,7 @@
   </section>
 
   <div class="wrap foot">
-    <span>拾谱 PICKSCORE · v0.50.0</span>
+    <span>拾谱 PICKSCORE · v0.51.0</span>
     <span>Transkun 转录（音符 F1 0.988）· 自研简谱渲染 · 双手大谱表与踏板</span>
   </div>
 </main>
@@ -505,7 +514,7 @@
   </div>
 </div>
 
-<script src="./hw.js?v=0.50.0"></script>
-<script src="./app.js?v=0.50.0"></script>
+<script src="./hw.js?v=0.51.0"></script>
+<script src="./app.js?v=0.51.0"></script>
 </body>
 </html>
