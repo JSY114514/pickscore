@@ -166,6 +166,7 @@ python -m venv .venv
 - [研发日志.md](研发日志.md)：逐版本「问题 → 判断 → 验证」，含已证伪的死路
 - [精度审计.md](精度审计.md)：识别精度的历史实验档案（v0.4.3–v0.6.0 口径，仍被引用的识别层基线）
 - [server/README.md](server/README.md)：v0.16 之前的历史运维档案（含早期实测数据与踩坑清单；当前运维以技术说明书 §9 为准）
+- `tools/release.py`：自动发布脚本（`更新到GitHub.bat` 会自动检查版本号、按需重打安装包、推 main、同步手机 PWA、发 Release；`更新到GitHub.bat --check` 只检查）
 
 ## 致谢
 
