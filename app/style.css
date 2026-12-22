@@ -794,6 +794,27 @@ body.standalone .work{padding-top:18px}
 .pr-tip{ font-style:normal; color:var(--faint); margin-left:auto }
 .pr-acts{ display:inline-flex; align-items:center; gap:6px }
 .pr-reset{ padding:3px 9px; font-size:11px; min-height:0 }
+/* v0.53.0：练习范围（双手 / 右手 / 左手）+ 等音模式 + 分段热力条 */
+.pr-opts{ display:inline-flex; align-items:center; gap:8px; flex-wrap:wrap; min-width:0 }
+.pr-opt{ display:inline-flex; align-items:center; gap:4px; font-size:11px; color:var(--muted); white-space:nowrap; cursor:pointer; user-select:none }
+.pr-opt select{
+  height:22px; padding:0 4px; border-radius:6px; border:1px solid var(--line);
+  background:rgba(255,255,255,.05); color:var(--ink); font-size:11px; cursor:pointer;
+}
+.pr-opt select option{ background:#0B1422; color:var(--ink) }
+.pr-opt input[type="checkbox"]{
+  appearance:none; -webkit-appearance:none; width:13px; height:13px; margin:0; border-radius:4px;
+  border:1px solid rgba(255,255,255,.28); background:transparent; cursor:pointer; position:relative;
+}
+.pr-opt input[type="checkbox"]:checked{ background:var(--mint); border-color:var(--mint) }
+.pr-opt input[type="checkbox"]:checked::after{
+  content:"✓"; position:absolute; left:1px; top:-2.5px; font-size:10.5px; color:#06111A; font-weight:700;
+}
+.pr-waitopt{
+  padding:1px 7px; border-radius:999px; border:1px solid var(--line); background:rgba(255,255,255,.04);
+}
+.pr-waitopt:has(input:checked){ border-color:rgba(255,226,166,.6); background:rgba(255,226,166,.10); color:#FFE2A6 }
+.prbar.pr-wait{ border-color:rgba(255,226,166,.62); background:rgba(255,226,166,.08) }
 .pr-prog{
   flex:1 1 100%; display:block; height:3px; border-radius:999px; overflow:hidden;
   background:rgba(255,255,255,.07);
@@ -803,6 +824,24 @@ body.standalone .work{padding-top:18px}
   background:linear-gradient(90deg,var(--mint),#9ED4FF);
   transition:width .16s ease-out;
 }
+.pr-heat{ flex:1 1 100%; display:flex; gap:3px; height:11px; min-width:0; align-items:stretch }
+.pr-heat::before{
+  content:"分段"; flex:0 0 auto; align-self:center; font-size:10px; line-height:1;
+  color:var(--faint); letter-spacing:.02em; margin-right:1px; pointer-events:none;
+}
+.pr-heat[hidden]{ display:none }
+.pr-seg{
+  flex:1 1 0; min-width:2px; height:100%; padding:0; margin:0;
+  border:1px solid rgba(255,255,255,.10); border-radius:3px; background:rgba(255,255,255,.06);
+  cursor:pointer; transition:background .12s, border-color .12s, box-shadow .12s;
+}
+.pr-seg:hover{ background:rgba(255,255,255,.17) }
+.pr-seg:focus-visible{ outline:2px solid var(--mint); outline-offset:1px }
+.pr-seg.e1{ background:rgba(245,200,122,.62); border-color:rgba(245,200,122,.82) }
+.pr-seg.e1:hover{ background:rgba(245,200,122,.82) }
+.pr-seg.e2{ background:rgba(255,120,140,.72); border-color:rgba(255,154,168,.92) }
+.pr-seg.e2:hover{ background:rgba(255,140,158,.9) }
+.pr-seg.cur{ box-shadow:0 0 0 1px rgba(111,227,196,.95), 0 0 8px rgba(111,227,196,.35) }
 .prbar.pr-good{ border-color:rgba(111,227,196,.5) }
 .prbar.pr-bad{ border-color:rgba(255,154,168,.45) }
 /* v0.52.0：跟练目标键（提前 1 秒淡金虚线 + 顶珠，临近判定窗口变成实线呼吸） */
@@ -831,6 +870,10 @@ body.standalone .work{padding-top:18px}
   .pr-tip{ display:none }
   .pr-acts{ margin-left:auto }
   .pr-reset{ margin-left:0 }
+  .pr-opts{ gap:6px }
+  .pr-opt{ font-size:10.5px }
+  .pr-opt select{ height:21px; font-size:10.5px; padding:0 2px }
+  .pr-heat{ height:10px; gap:2px }
   #prNext{ max-width:150px }
 }
 @media(max-width:640px){
