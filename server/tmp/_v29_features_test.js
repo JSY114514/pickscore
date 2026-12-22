@@ -70,10 +70,10 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   // ================= 1. 手型跨度可选 =================
   let s = await ev("(function(){ var x=document.getElementById('handSpanSel'); return { v:x.value, opts:Array.from(x.options).map(function(o){return o.value}) }; })()");
   chk('手型下拉 3 档且默认 12（1·3·5 指法·一个八度）', s.v === '12' && JSON.stringify(s.opts) === '["8","10","12"]', s);
-  await ev("setHandSpan(10, false); 'ok'");
-  chk('splitHands 读到 state.handSpan=10：12 半音双音拆手', await ev("JSON.stringify(splitHands([{start:0,dur:8,midi:38},{start:0,dur:8,midi:50}])) === '[2,1]'"));
+  await ev("setHandSpan(8, false); 'ok'");
+  chk('splitHands 读到 state.handSpan=8：8 半音双音拆手', await ev("JSON.stringify(splitHands([{start:0,dur:8,midi:38},{start:0,dur:8,midi:46}])) === '[2,1]'"));
   await ev("setHandSpan(12, false); 'ok'");
-  chk('改回 12：同一双音同左手', await ev("JSON.stringify(splitHands([{start:0,dur:8,midi:38},{start:0,dur:8,midi:50}])) === '[2,2]'"));
+  chk('改回 12：同一双音回到同手', await ev("JSON.stringify(splitHands([{start:0,dur:8,midi:38},{start:0,dur:8,midi:46}])) === '[2,2]'"));
   await resetDemo();
   await ev("switchHandSpan(10); 'ok'");
   chk('switchHandSpan(10)：state + 下拉同步', await waitFor("editBusy === false && state.handSpan === 10 && document.getElementById('handSpanSel').value === '10'", 8000));
