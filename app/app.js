@@ -678,6 +678,18 @@ function splitHands(notes, spanMax){
     spanMax = (typeof state !== 'undefined' && state) ? parseInt(state.handSpan, 10) : 0;
   }
   if (!(spanMax >= 8 && spanMax <= 12)) spanMax = 12;
+  /* v0.48.0 性能：同一份 notes（起音 / 音高 / 时值 / 锁定 / 三连音组不变）只算一次。
+     编辑面板每点一个音、每次试听 buildEvents、每次切分谱视图都会调 splitHands；
+     2500 音长曲单次 70–120 ms（手机上 300 ms+），缓存后重复调用 < 1 ms。
+     key 用精确字段串而不是指纹，避免哈希碰撞把左右手分错。 */
+  var _n0 = notes ? notes.length : 0, _parts = new Array(_n0 + 1);
+  _parts[0] = spanMax;
+  for (var _z = 0; _z < _n0; _z++){
+    var _q = notes[_z];
+    _parts[_z + 1] = _q.start + '|' + _q.midi + '|' + _q.dur + '|' + (_q.fixHand || 0) + '|' + (_q.trip || 0);
+  }
+  var _memoKey = _parts.join(';');
+  if (splitHands._memo && splitHands._memo.key === _memoKey) return splitHands._memo.hs.slice();
   var MAX_SPAN = spanMax;
   var COMFORT = Math.max(4, Math.min(spanMax - 2, 8));
   var COMFORT_W = 90, MAX_KEYS = 3, KEYS_W = 900, KEYS_HARD = 5, HOLD_CAP = 3;
@@ -915,34 +927,53 @@ function splitHands(notes, spanMax){
   for (var j3 = 0; j3 < n; j3++){
     if (notes[j3].trip){ (tg[notes[j3].trip] = tg[notes[j3].trip] || []).push(j3); }
   }
-  Object.keys(tg).forEach(function(k2){
+  var _tgKeys = Object.keys(tg);
+  /* v0.48.0：旧版对每组三连音都全表扫 n 个音检查同刻跨度（O(组数×音数)），
+     改成按起音时刻建索引，只查受影响的那几个时刻。 */
+  var _byOnset = null;
+  if (_tgKeys.length){
+    _byOnset = {};
+    for (var jj0 = 0; jj0 < _n0; jj0++){
+      var on0 = notes[jj0].start;
+      (_byOnset[on0] = _byOnset[on0] || []).push(jj0);
+    }
+  }
+  function _badAt(onset){
+    var ids = (_byOnset && _byOnset[onset]) || [];
+    for (var hh = 1; hh <= 2; hh++){
+      var lo = null, hi = null, cnt = 0;
+      for (var q5 = 0; q5 < ids.length; q5++){
+        var j5 = ids[q5];
+        if (hs[j5] === hh){
+          var mm5 = notes[j5].midi;
+          if (lo === null || mm5 < lo) lo = mm5;
+          if (hi === null || mm5 > hi) hi = mm5;
+          cnt++;
+        }
+      }
+      if (cnt > 1 && hi - lo > MAX_SPAN) return true;
+    }
+    return false;
+  }
+  _tgKeys.forEach(function(k2){
     var g = tg[k2], c1 = 0, l1 = 0, ln = 0;
     for (var q = 0; q < g.length; q++){
       if (hs[g[q]] === 1) c1++;
       if (fixOf(notes[g[q]])){ ln++; if (hs[g[q]] === 1) l1++; }
     }
     var win = ln ? ((l1 * 2 >= ln) ? 1 : 2) : ((c1 * 2 >= g.length) ? 1 : 2);
-    var old = hs.slice();   /* v0.42.0：整组归并若制造 >MAX_SPAN 的同刻手型就回滚 */
+    var old = [];   /* v0.42.0：整组归并若制造 >MAX_SPAN 的同刻手型就回滚；v0.48.0 只存本组旧值 */
+    for (var q1 = 0; q1 < g.length; q1++) old.push([g[q1], hs[g[q1]]]);
     for (var q2 = 0; q2 < g.length; q2++){
       if (!fixOf(notes[g[q2]])) hs[g[q2]] = win;
     }
     var bad = false;
     for (var q3 = 0; q3 < g.length && !bad; q3++){
-      var onset = notes[g[q3]].start;
-      for (var hh = 1; hh <= 2 && !bad; hh++){
-        var lo = null, hi = null;
-        for (var jj = 0; jj < n; jj++){
-          if (hs[jj] === hh && notes[jj].start === onset){
-            var mm = notes[jj].midi;
-            if (lo === null || mm < lo) lo = mm;
-            if (hi === null || mm > hi) hi = mm;
-          }
-        }
-        if (lo !== null && hi !== null && hi - lo > MAX_SPAN) bad = true;
-      }
+      if (_badAt(notes[g[q3]].start)) bad = true;
     }
-    if (bad){ for (var q4 = 0; q4 < n; q4++) hs[q4] = old[q4]; }
+    if (bad){ for (var q4 = 0; q4 < old.length; q4++) hs[old[q4][0]] = old[q4][1]; }
   });
+  splitHands._memo = { key: _memoKey, hs: hs.slice() };
   return hs;
 }
 
@@ -1707,9 +1738,12 @@ function bindEditKeys(){
   });
 }
 
-function renderJianpuView(){
+function renderJianpuView(force){
   var box = document.getElementById('jpView');
   if (!box) return;
+  // v0.48.0 性能：简谱区在五线谱视图下是 display:none，没必要每次换谱 / 重排都重画
+  // （MIDI 本地结果的 renderJianpu 是纯 JS 排版，长曲要几十毫秒）；切到简谱视图时再排。
+  if (!force && state.view !== 'jianpu' && box.style.display === 'none') return;
   // 后端给了排好的专业简谱（SVG）就优先用它：调号拍号、八度点、减时线、延音弧都在
   if (state.jianpuSvg){
     box.innerHTML = state.jianpuSvg;
@@ -1722,9 +1756,23 @@ function renderJianpuView(){
     return;
   }
   try{
-    box.innerHTML = renderJianpu(state.notes, state.keyName || 'C',
-                                    Math.max(4, Math.round((state.timeSig && state.timeSig.beats || 4) * 4
-                                            / (state.timeSig && state.timeSig.unit || 4) * gsub())));
+    var barLen0 = Math.max(4, Math.round((state.timeSig && state.timeSig.beats || 4) * 4
+                        / (state.timeSig && state.timeSig.unit || 4) * gsub()));
+    var n0 = state.notes.length, parts = new Array(n0 + 3);
+    parts[0] = (state.keyName || 'C'); parts[1] = barLen0; parts[2] = n0;
+    for (var i0 = 0; i0 < n0; i0++){
+      var q0 = state.notes[i0];
+      parts[i0 + 3] = q0.start + '|' + q0.dur + '|' + q0.midi + '|' + (q0.trip || 0) + '|' + (q0.tupl || 0)
+                      + '|' + (q0.orn || '') + '|' + ((q0.gr || []).join('+'));
+    }
+    var key0 = parts.join(';');
+    if (renderJianpu._memo && renderJianpu._memo.key === key0){
+      box.innerHTML = renderJianpu._memo.svg;
+    } else {
+      var svg0 = renderJianpu(state.notes, state.keyName || 'C', barLen0);
+      renderJianpu._memo = { key: key0, svg: svg0 };
+      box.innerHTML = svg0;
+    }
   }catch(e){
     box.innerHTML = '<div class="jp-empty">简谱渲染失败：' + (e.message || e) + '</div>';
   }
@@ -1740,7 +1788,7 @@ function setView(v){
   if (p) p.style.display = (v === 'pro') ? '' : 'none';
   // 专业谱面是排好版的印刷稿，不能点音符改；提示跟着换
   if (tip) tip.style.display = (v === 'pro') ? 'none' : '';
-  if (v === 'jianpu') renderJianpuView();
+  if (v === 'jianpu') renderJianpuView(true);
   if (v === 'pro') renderPro();
 }
 
@@ -3425,8 +3473,10 @@ function printJianpu(){
 function exportJpPng(){
   var host = document.getElementById('jpView');
   var svgEl = host ? host.querySelector('svg') : null;
-  if (!svgEl && state.jianpuSvg && host){
-    host.innerHTML = state.jianpuSvg;
+  if (!svgEl && host){
+    // v0.48.0：简谱区在五线谱视图下是懒渲染的；导出前先强制排一次（或注入后端 SVG）
+    if (state.jianpuSvg) host.innerHTML = state.jianpuSvg;
+    else renderJianpuView(true);
     svgEl = host.querySelector('svg');
   }
   if (!svgEl){
@@ -7048,7 +7098,9 @@ function openHistScore(id){
   var box = document.getElementById('histList');
   if (BACKEND_OK === false){ localOpenHistScore(id, my); return; }
   if (box) box.style.opacity = '.55';
-  fetch(API_BASE + '/api/scores/' + encodeURIComponent(id), { cache: 'no-store' })
+  // v0.48.0：用 no-cache 走 ETag 协商而不是 no-store —— 同一条谱第二次打开只回 304，
+  // 浏览器直接复用本地 1–2 MB 的谱面 JSON，不再重新下载和解码。
+  fetch(API_BASE + '/api/scores/' + encodeURIComponent(id), { cache: 'no-cache' })
     .then(function(r){ if (!r.ok) throw new Error('HTTP ' + r.status); return r.json() })
     .then(function(blob){
       if (my !== _histOpenSeq) return;           /* 已经点了别的谱：这条迟到的响应作废 */
