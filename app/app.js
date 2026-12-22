@@ -9,6 +9,14 @@
 /* ---------- 0. 全局状态与工具 ---------- */
 var API_BASE = '';   // 本地由同一个 FastAPI 托管，接口走同源相对路径
 
+/* v0.47.0：手机 / 电脑硬件探测 → 自适应 Worker 线程池（详见 hw.js） */
+var CLIENT_HW = (window.PickScoreHW && window.PickScoreHW.detectSync()) || {
+  mobile: false, cores: 4, workerThreads: 2, parallelJobs: 1,
+  tier: 'fallback', tierLabel: '未检测到硬件信息', baselineMet: false,
+  reason: 'hw.js 未加载，使用保守配置'
+};
+window.PS_HW = CLIENT_HW;
+
 var state = {
   notes: [],      // [{midi, start, dur}] 单位：1/16 音符
   abc: '',
@@ -1046,23 +1054,99 @@ function pickTempo(tempos, division){
   return Math.round(60000000 / t.us);
 }
 
-/* ---------- 3. 音频识别（单声部，短时自相关） ---------- */
-function detectAudio(audioBuffer, onProgress){
-  var data = audioBuffer.getChannelData(0);
-  var sr = audioBuffer.sampleRate;
-  var frame = 2048, hop = 1024;
-  if (data.length < frame * 4) throw new Error('音频太短了，至少给两秒');
-
-  var maxLen = sr * 60;
-  var total = Math.min(data.length, maxLen);
+/* ---------- 3. 音频识别（单声部，短时自相关） ----------
+   v0.47.0：按设备硬件自动分给若干 Web Worker；手机 8 核（天玑 7025 基线）4 线程、
+   电脑按逻辑核自动 2–6 线程；Worker 不可用时自动回退主线程同步实现。 */
+var _detectPool = null;
+function _detectPoolWorkers(){
+  if (_detectPool) return _detectPool;
+  _detectPool = [];
+  if (typeof Worker === 'undefined') return _detectPool;
+  var n = Math.max(1, Math.min(6, (CLIENT_HW && CLIENT_HW.workerThreads) || 2));
+  for (var i = 0; i < n; i++){
+    try {
+      var w = new Worker('./detect-worker.js');
+      w.onmessage = _detectWorkerMsg;
+      w.onerror = function(){};
+      _detectPool.push(w);
+    } catch (e) { /* 个别浏览器不支持时少开几个，下面会兜底 */ }
+  }
+  return _detectPool;
+}
+var _detectTaskSeq = 0, _detectTasks = {};
+function _detectWorkerMsg(ev){
+  var m = ev.data || {}, task = _detectTasks[m.id];
+  if (!task) return;
+  if (m.type === 'progress'){
+    var prev = task.chunkDone[m.chunk] || 0;
+    var cur = Math.max(prev, m.done || 0);
+    task.finished += (cur - prev);
+    task.chunkDone[m.chunk] = cur;
+    if (task.onProgress && task.totalFrames > 0){
+      var frac = Math.max(0, Math.min(1, task.finished / task.totalFrames));
+      task.onProgress(0.15 + 0.6 * frac);
+    }
+  } else if (m.type === 'done'){
+    var old = task.chunkDone[m.chunk] || 0;
+    var totalChunk = (task.chunks[m.chunk] && task.chunks[m.chunk].count) || old;
+    task.finished += Math.max(0, totalChunk - old);
+    task.results[m.chunk] = m.frames || [];
+    task.remaining--;
+    if (task.remaining <= 0){
+      delete _detectTasks[m.id];
+      var out = [];
+      for (var c = 0; c < task.results.length; c++) out = out.concat(task.results[c] || []);
+      task.resolve(out);
+    }
+  } else if (m.type === 'error'){
+    delete _detectTasks[m.id];
+    task.reject(new Error(m.message || '本地识别线程出错'));
+  }
+}
+function _detectFramesViaWorkers(data, sr, frame, hop, total, onProgress){
+  var workers = _detectPoolWorkers();
+  if (!workers.length) return Promise.resolve(null);
+  var nFrames = Math.floor((total - frame) / hop) + 1;
+  if (nFrames <= 0) return Promise.resolve([]);
+  var nChunks = Math.min(workers.length, nFrames);
+  var id = ++_detectTaskSeq;
+  return new Promise(function(resolve, reject){
+    var task = { id: id, totalFrames: nFrames, finished: 0, chunkDone: {},
+                 chunks: [], results: [], remaining: nChunks, resolve: resolve, reject: reject,
+                 onProgress: onProgress };
+    _detectTasks[id] = task;
+    var assigned = 0;
+    for (var c = 0; c < nChunks; c++){
+      var first = Math.floor(c * nFrames / nChunks);
+      var end = Math.floor((c + 1) * nFrames / nChunks);
+      var count = end - first;
+      if (count <= 0) continue;
+      task.chunks[c] = { first: first, count: count };
+      var slice = data.slice(first * hop, (end - 1) * hop + frame);
+      var w = workers[c % workers.length];
+      try {
+        w.postMessage({ type: 'detect', id: id, chunk: c, data: slice, sr: sr,
+                        frame: frame, hop: hop, firstIdx: first, count: count }, [slice.buffer]);
+      } catch (e) {
+        delete _detectTasks[id];
+        reject(e);
+        return;
+      }
+      assigned++;
+    }
+    task.remaining = assigned;
+    if (!assigned){ delete _detectTasks[id]; resolve([]); }
+  });
+}
+function _detectFramesSync(data, sr, frame, hop, total, onProgress){
   var frames = [];
-
+  var nFrames = Math.floor((total - frame) / hop) + 1;
+  var done = 0;
   for (var i = 0; i + frame <= total; i += hop){
     var buf = data.subarray(i, i + frame);
     var rms = 0;
     for (var j = 0; j < frame; j++) rms += buf[j] * buf[j];
     rms = Math.sqrt(rms / frame);
-
     var f = 0, clarity = 0;
     if (rms > 0.012){
       var minLag = Math.floor(sr / 1100), maxLag = Math.floor(sr / 75);
@@ -1076,10 +1160,26 @@ function detectAudio(audioBuffer, onProgress){
       if (best > 0){ f = sr / best; clarity = bestVal; }
     }
     frames.push({ t: i / sr, rms: rms, f: f, clarity: clarity });
-    if (frames.length % 40 === 0 && onProgress){
-      onProgress(0.15 + 0.6 * (i / total));
+    done++;
+    if (done % 40 === 0 && onProgress){
+      onProgress(0.15 + 0.6 * (done / Math.max(nFrames, 1)));
     }
   }
+  return frames;
+}
+async function detectAudio(audioBuffer, onProgress){
+  var data = audioBuffer.getChannelData(0);
+  var sr = audioBuffer.sampleRate;
+  var frame = 2048, hop = 1024;
+  if (data.length < frame * 4) throw new Error('音频太短了，至少给两秒');
+
+  var maxLen = sr * 60;
+  var total = Math.min(data.length, maxLen);
+  var frames = null;
+  try {
+    frames = await _detectFramesViaWorkers(data, sr, frame, hop, total, onProgress);
+  } catch (e) { frames = null; }
+  if (!frames) frames = _detectFramesSync(data, sr, frame, hop, total, onProgress);
 
   // 有声阈值
   var maxRms = 0;
@@ -6380,7 +6480,7 @@ async function runAudioItem(item){
     drawWave(ab);
     setProgress(0.15, '分析音高（这一步慢一点）…');
     await new Promise(function(r){ setTimeout(r, 30) });
-    var res = detectAudio(ab, function(p, l){ setProgress(p, l || '分析音高…') });
+    var res = await detectAudio(ab, function(p, l){ setProgress(p, l || '分析音高…') });
     setProgress(0.95, '排版中…');
     finish(res.notes, { title: name, bpm: res.bpm });
     hideProgress();
@@ -6541,7 +6641,7 @@ async function handleFile(file){
       drawWave(ab);
       setProgress(0.15, '分析音高（这一步慢一点）…');
       await new Promise(function(r){ setTimeout(r, 30) });
-      var res = detectAudio(ab, function(p, l){ setProgress(p, l || '分析音高…') });
+      var res = await detectAudio(ab, function(p, l){ setProgress(p, l || '分析音高…') });
       setProgress(0.95, '排版中…');
       finish(res.notes, { title: name, bpm: res.bpm });
       hideProgress();
@@ -7899,6 +7999,21 @@ function initPwa(){
       navigator.serviceWorker.register('./sw.js').catch(function(){});
     } catch (e) {}
   }
+  /* v0.47.0：异步补齐存储配额/机型等硬件信息，更新版本标签提示与 Worker 池配置 */
+  function initHwProfile(){
+    var tag = document.getElementById('verTag');
+    if (tag && CLIENT_HW && window.PickScoreHW){
+      tag.title = window.PickScoreHW.describe(CLIENT_HW) + '\n' + (CLIENT_HW.reason || '');
+    }
+    if (!window.PickScoreHW || !window.PickScoreHW.detect) return;
+    window.PickScoreHW.detect().then(function(p){
+      CLIENT_HW = p;
+      window.PS_HW = p;
+      if (tag) tag.title = window.PickScoreHW.describe(p) + '\n' + (p.reason || '');
+      try { console.info('[拾谱] 硬件自动匹配：' + window.PickScoreHW.describe(p) + '；' + p.reason); } catch (e) {}
+    }).catch(function(){});
+  }
+  initHwProfile();
 }
 
 var DEMO_ABC = [
