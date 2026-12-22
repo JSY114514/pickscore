@@ -42,6 +42,10 @@
     - 用 beam search（束宽 12）做整段前瞻，而不是每个时刻只看眼前一组音；
       绝对不交叉、物理跨度 / 3 键上限仍是硬约束（权重远高于移动代价）。
     前端 `splitHands` 同一套整数代价、同一束宽逐位一致。
+  · 宽和弦琶音（v0.42.0）：同刻多音簇在两只 12 半音手下数学上覆盖不了时（例如 4–6 个音
+    挤一拍，最优切分仍有一只手 15–17 半音），不删音、不硬塞，统一用 `arp_chords`
+    识别并让简谱 / ABC / MusicXML 标琶音（滚奏）；三连音整组归并前也校验跨度，宁可
+    拆手也不制造超限手型。
 """
 
 HAND_SPLIT = 58
@@ -339,6 +343,19 @@ def split_hands(notes, hand_span=HAND_SPAN_MAX):
         nid = node_parent[nid]
 
     # 4) 三连音整组同手（手动锁定的音不动）
+    #    v0.42.0：整组归并前校验「同刻和弦跨度」——如果并到同一只手会让该手在这一刻
+    #    超过手型上限（比如三连音里某个音本来和另一只手的宽和弦不沾边，硬并过去变成
+    #    11 度手），就不做这次归并，宁可三连音分在两只手也不制造够不着的手型。
+    _sp = norm_span(hand_span)
+
+    def _bad_at(onset):
+        for h in (1, 2):
+            ms = [int(notes[j].get("midi", 0)) for j, hh in enumerate(hs)
+                  if hh == h and int(notes[j].get("start", 0)) == onset]
+            if len(ms) > 1 and max(ms) - min(ms) > _sp:
+                return True
+        return False
+
     tg = {}
     for i, nn in enumerate(notes):
         if nn.get("trip"):
@@ -350,14 +367,56 @@ def split_hands(notes, hand_span=HAND_SPAN_MAX):
         locked = [hs[i] for i in grp if fix_of(notes[i])]
         if locked:
             win = 1 if locked.count(1) * 2 >= len(locked) else 2
+            old = list(hs)
             for i in grp:
                 if not fix_of(notes[i]):
                     hs[i] = win
+            if any(_bad_at(int(notes[i].get("start", 0))) for i in grp):
+                hs[:] = old
         elif len(set(vals)) > 1:
             win = 1 if vals.count(1) * 2 >= len(vals) else 2
+            old = list(hs)
             for i in grp:
                 hs[i] = win
+            if any(_bad_at(int(notes[i].get("start", 0))) for i in grp):
+                hs[:] = old
     return hs
+
+
+def arp_chords(notes, hand_span=0, hands=None):
+    """v0.42.0：需要标琶音（滚奏）的同手同刻和弦 —— 返回 [[音在 notes 里的下标...], ...]。
+
+    两只手各自都受手型上限（一个八度）约束；转谱里 4–6 个音挤在同一拍时，数学上
+    两只 12 半音的手覆盖不了（例如 [46,53,61,78] 最优分法也必有一只手 15 半音）。
+    这种和弦不是排谱失误，而是钢琴谱里的「宽和弦」——专业写法是标琶音：几个音
+    快速依次弹出，而不是要求一只手同时摁住 11 度。这里统一识别，简谱 / ABC /
+    MusicXML 三套谱面共用同一份判据。"""
+    sp = norm_span(hand_span)
+    n = len(notes or [])
+    if n == 0:
+        return []
+    hs = hands if (hands is not None and len(hands) == n) else split_hands(notes, hand_span=hand_span)
+    buckets = {}
+    for i, nn in enumerate(notes):
+        h = hs[i]
+        if h not in (1, 2):
+            continue
+        try:
+            st = int(round(float(nn.get("start", 0))))
+        except Exception:
+            st = 0
+        buckets.setdefault((h, st), []).append(i)
+    out = []
+    for (h, st), ids in sorted(buckets.items(), key=lambda kv: (kv[0][1], kv[0][0])):
+        ms = []
+        for i in ids:
+            try:
+                ms.append(int(round(float(notes[i].get("midi", 0)))))
+            except Exception:
+                pass
+        if len(ids) > 1 and len(ms) == len(ids) and max(ms) - min(ms) > sp:
+            out.append(ids)
+    return out
 
 
 # ---------------------------------------------------------------------------
