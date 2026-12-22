@@ -27,6 +27,14 @@ var PERF = {
   status: ''                    // 最近一次修改结果提示
 };
 var PERF_LIMITS = { threads: 8, processes: 4, localWorkers: 6 };
+/* v0.50.0：负载估算默认口径（与后端 hardware.py 常量一致；后端会在 /api/runtime 回传实际值） */
+var PERF_MEM = { baseGB: 0.6, perTaskGB: 1.4, reserveGB: 1.8 };
+
+function _perfEsc(s){
+  return String(s == null ? '' : s).replace(/[&<>"]/g, function(c){
+    return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c];
+  });
+}
 
 function _perfLsGet(k){ try { return localStorage.getItem(k) } catch (e) { return null } }
 function _perfLsSet(k, v){ try { localStorage.setItem(k, v) } catch (e) {} }
@@ -67,7 +75,130 @@ function _perfResetDetectPool(){
   _detectPool = null;
 }
 
+function _perfMemoryModel(){
+  var m = (PERF.server && PERF.server.memoryModel) || PERF_MEM;
+  return {
+    baseGB: Number(m.baseGB) > 0 ? Number(m.baseGB) : PERF_MEM.baseGB,
+    perTaskGB: Number(m.perTaskGB) > 0 ? Number(m.perTaskGB) : PERF_MEM.perTaskGB,
+    reserveGB: Number(m.reserveGB) > 0 ? Number(m.reserveGB) : PERF_MEM.reserveGB
+  };
+}
+
+/* 当前设备的安全上限：在线读后端按实时硬件/可用内存算出的值；离线按浏览器核心数保守估算 */
+function _perfSafeLimits(){
+  if (BACKEND_OK === true && PERF.server && PERF.server.limits){
+    var l = PERF.server.limits;
+    return {
+      threads: Math.max(1, Math.min(PERF_LIMITS.threads, parseInt(l.safeThreads, 10) || PERF_LIMITS.threads)),
+      processes: Math.max(1, Math.min(PERF_LIMITS.processes, parseInt(l.safeProcesses, 10) || 1)),
+      recThreads: parseInt(l.recommendedThreads, 10) || 0,
+      recProcesses: parseInt(l.recommendedProcesses, 10) || 0,
+      source: 'server'
+    };
+  }
+  var src = CLIENT_HW_AUTO || {};
+  var unknown = !!src.hardwareUnknown;
+  var cores = parseInt(src.cores, 10) || 4;
+  var safeT = unknown ? PERF_LIMITS.localWorkers
+    : Math.max(1, Math.min(PERF_LIMITS.localWorkers, cores > 1 ? cores - 1 : 1));
+  return {
+    threads: safeT,
+    processes: PERF_LIMITS.processes,   // 离线不启动后端多进程，保留保存值
+    recThreads: parseInt(src.workerThreads, 10) || safeT,
+    recProcesses: 0,
+    source: 'local'
+  };
+}
+
+/* 自动计算「当前选择」的预计 CPU 满载比例 / 峰值内存 / 剩余内存 / 负载等级 */
+function _perfEstimate(tSel, pSel, lim){
+  lim = lim || _perfSafeLimits();
+  var s = PERF.server;
+  if (BACKEND_OK === true && s && s.hardware && s.hardware.cpuLogical){
+    var hw = s.hardware, rt = s.runtime || {}, model = _perfMemoryModel();
+    var t = tSel > 0 ? tSel : (lim.recThreads || rt.threads || 1);
+    var p = pSel > 0 ? pSel : (lim.recProcesses || rt.processes || 1);
+    var logical = Math.max(1, parseInt(hw.cpuLogical, 10) || 4);
+    var total = Number(hw.memTotalGB) || 0;
+    var avail = Number(hw.memAvailGB) || 0;
+    var cpu = Math.round(100 * t * p / logical);
+    var peak = Math.round((model.baseGB + p * model.perTaskGB) * 10) / 10;
+    var memPct = total > 0 ? Math.round(100 * peak / total) : 0;
+    var remain = total > 0 ? Math.round(Math.max(0, total - peak) * 10) / 10 : 0;
+    var availAfter = avail > 0 ? Math.round((avail - p * model.perTaskGB) * 10) / 10 : 0;
+    var level = 'ok';
+    if (total > 0 && (peak > total * 0.80 || (avail > 0 && availAfter < 0.2))) level = 'danger';
+    else if (cpu > 100) level = 'danger';
+    else if (cpu > 85 || (total > 0 && memPct > 70) || (avail > 0 && availAfter < 0.8)) level = 'warn';
+    return {
+      online: true, threads: t, processes: p, cpuLogical: logical,
+      cpuLoadPct: cpu, memTotalGB: Math.round(total * 10) / 10, memAvailGB: Math.round(avail * 10) / 10,
+      memPeakGB: peak, memLoadPct: memPct, memRemainingGB: remain, memAvailAfterGB: availAfter,
+      availTight: avail > 0 && availAfter < 0.2,
+      level: level, levelText: ({ ok: '负载正常', warn: '负载偏高', danger: '可能超载' })[level]
+    };
+  }
+  var base = CLIENT_HW_AUTO || CLIENT_HW || {};
+  var cores = Math.max(1, parseInt(base.cores, 10) || 4);
+  var lt = tSel > 0 ? Math.min(PERF_LIMITS.localWorkers, tSel) : (parseInt(base.workerThreads, 10) || 2);
+  var lcpu = Math.round(100 * lt / cores);
+  var llevel = lcpu > 100 ? 'danger' : (lcpu > 85 ? 'warn' : 'ok');
+  return {
+    online: false, threads: lt, processes: 1, cpuLogical: cores, cpuLoadPct: lcpu,
+    level: llevel, levelText: ({ ok: '负载正常', warn: '负载偏高', danger: '可能超载' })[llevel]
+  };
+}
+
+function _perfDecorateSelect(sel, safeMax, kind, offline){
+  if (!sel) return;
+  for (var i = 0; i < sel.options.length; i++){
+    var opt = sel.options[i];
+    var v = parseInt(opt.value, 10) || 0;
+    if (!v){
+      opt.disabled = false;
+      opt.textContent = kind === 'threads' ? '自动（按硬件推荐）' : '自动（按内存推荐）';
+      continue;
+    }
+    var unsafe = v > safeMax;
+    opt.disabled = unsafe;
+    if (kind === 'threads'){
+      opt.textContent = v + ' 线程' + (unsafe ? '（超过安全上限）' : '');
+    } else {
+      opt.textContent = v + ' 个并行任务' + (unsafe ? '（超过安全上限）' : (offline ? '（离线不生效）' : ''));
+    }
+  }
+}
+
+function _perfDecorateControls(){
+  var ts = document.getElementById('hwThreadsSel');
+  var ps = document.getElementById('hwProcsSel');
+  if (BACKEND_OK === null){
+    // 后端探测还没结束：先别按离线本地 6 线程上限禁用 7/8，否则会误伤后端合法的 7/8 线程选择
+    _perfDecorateSelect(ts, PERF_LIMITS.threads, 'threads', false);
+    _perfDecorateSelect(ps, PERF_LIMITS.processes, 'processes', false);
+    return;
+  }
+  var lim = _perfSafeLimits();
+  var offline = BACKEND_OK === false;
+  _perfDecorateSelect(ts, lim.threads, 'threads', offline);
+  _perfDecorateSelect(ps, offline ? PERF_LIMITS.processes : lim.processes, 'processes', offline);
+  if (ts) ts.title = '单个识别 / 推理任务使用的 CPU 线程数；自动 = 按硬件推荐。' +
+    '本机安全上限 ' + lim.threads + ' 线程（至少留 1 个逻辑核给系统与界面）。';
+  if (ps) ps.title = offline
+    ? '离线模式只跑本地单任务，不会启动多进程；这里的选择会保存，连接电脑后端后生效。'
+    : '后端同时处理的转谱任务数；每个任务峰值约 ' + _perfMemoryModel().perTaskGB +
+      ' GB 内存，自动 = 按内存推荐。本机安全上限 ' + lim.processes + ' 个并行任务。';
+}
+
 function _perfApplyClient(){
+  var lim = _perfSafeLimits();
+  // 只有已知当前模式的上限时才夹紧：在线探测结束前（BACKEND_OK=null）先保留用户保存值，
+  // 否则本机离线 6 线程上限会把后端合法的 7/8 线程误降到 6；离线或拿到后端快照后再夹紧。
+  var limitKnown = (BACKEND_OK === false) || (BACKEND_OK === true && !!PERF.server);
+  if (limitKnown){
+    if (PERF.threads > lim.threads) PERF.threads = lim.threads;
+    if (PERF.processes > lim.processes) PERF.processes = lim.processes;
+  }
   var base = {}, src = CLIENT_HW_AUTO || CLIENT_HW || {};
   for (var k in src) base[k] = src[k];
   if (PERF.threads > 0){
@@ -83,6 +214,7 @@ function _perfApplyClient(){
   CLIENT_HW = base;
   window.PS_HW = base;
   _perfResetDetectPool();
+  _perfDecorateControls();
   var ts = document.getElementById('hwThreadsSel');
   var ps = document.getElementById('hwProcsSel');
   if (ts) ts.value = String(PERF.threads);
@@ -94,32 +226,51 @@ function _perfApplyClient(){
 function _perfUpdateNote(){
   var el = document.getElementById('hwPerfNote');
   if (!el) return;
-  var unknown = !!(CLIENT_HW && CLIENT_HW.hardwareUnknown) || PERF.serverUnknown;
-  var html = '';
-  if (CLIENT_HW && CLIENT_HW.hardwareUnknown){
-    html += '未能读取本机硬件信息，已按保守值运行，可直接在上方手动选择。';
-  }
+  _perfDecorateControls();
+  var unknown = !!(CLIENT_HW_AUTO && CLIENT_HW_AUTO.hardwareUnknown) || !!PERF.serverUnknown;
+  var html = '<div class="perf-help"><b>怎么选：</b>线程数 = 单个识别 / 推理任务用多少 CPU 线程，越大单任务越快，但超过逻辑核会反过来抢系统和界面；进程数 = 后端同时跑几份转谱，每份峰值约 1.4 GB 内存，开太多会内存溢出或整机卡死。拿不准就选「自动」，手动不要超过下面的安全上限。</div>';
+  var lim = _perfSafeLimits();
+  var est = _perfEstimate(PERF.threads, PERF.processes, lim);
   if (BACKEND_OK === true && PERF.server && PERF.server.runtime){
-    var rt = PERF.server.runtime, ov = PERF.server.overrides || {};
-    var tSrc = ov.threads ? '手动' : (rt.threadsSource === 'fallback' ? '兜底' : '自动');
-    var pSrc = ov.processes ? '手动' : (rt.processesSource === 'fallback' ? '兜底' : '自动');
-    html += (html ? '<br>' : '') + '后端实际：<b>' + rt.threads + ' 线程</b>（' + tSrc + '）· <b>' +
-      rt.processes + ' 个并行任务</b>（' + pSrc + '）｜本地 Worker：<b>' +
-      ((CLIENT_HW && CLIENT_HW.workerThreads) || 2) + ' 线程</b>';
+    var rt = PERF.server.runtime, hw = PERF.server.hardware || {};
+    html += '<div class="perf-hw"><b>本机：</b>' + (parseInt(hw.cpuLogical, 10) || 4) + ' 逻辑核 / ' +
+      (Number(hw.memTotalGB) || 0).toFixed(1) + ' GB（当前可用 ' + (Number(hw.memAvailGB) || 0).toFixed(1) +
+      ' GB） · <b>安全上限：</b>' + lim.threads + ' 线程 / ' + lim.processes + ' 个并行任务 · <b>自动推荐：</b>' +
+      lim.recThreads + ' 线程 / ' + lim.recProcesses + ' 个并行任务' + (unknown ? ' · 硬件信息不足，已按保守值估算' : '') + '</div>';
+    if (rt.cappedThreads || rt.cappedProcesses){
+      html += '<div class="perf-cap">已拦截超限设置：实际按安全上限运行（' + rt.threads + ' 线程 / ' + rt.processes +
+        ' 个并行任务），防止内存溢出。</div>';
+    }
+    var selTxt = (PERF.threads ? PERF.threads + ' 线程' : '自动（' + est.threads + ' 线程）') + ' / ' +
+      (PERF.processes ? PERF.processes + ' 个并行任务' : '自动（' + est.processes + ' 个并行任务）');
+    html += '<div class="perf-load">当前选择：<b>' + selTxt + '</b> → CPU 预计满载 <b>' + est.cpuLoadPct + '%</b>' +
+      (est.cpuLoadPct > 100 ? '（超过逻辑核会互相抢线程）' : '') + ' · 内存峰值约 <b>' + est.memPeakGB + ' / ' +
+      est.memTotalGB + ' GB（' + est.memLoadPct + '%）</b>，剩余 <b>' + est.memRemainingGB + ' GB</b>' +
+      '（当前可用 ' + est.memAvailGB + ' GB，跑满后余 ' + est.memAvailAfterGB + ' GB） ' +
+      '<span class="perf-badge ' + est.level + '">' + est.levelText + '</span>' +
+      (est.availTight ? '<div class="perf-warnline">当前可用内存偏紧，建议先关掉占内存的其他程序，再开始转谱。</div>' : '') + '</div>';
+    if (rt.cappedThreads || rt.cappedProcesses){
+      html += '<div class="perf-hw">后端实际生效：<b>' + rt.threads + ' 线程 / ' + rt.processes + ' 个并行任务</b>（任务槽位 ' +
+        rt.jobSlots + '）｜本地 Worker：<b>' + ((CLIENT_HW && CLIENT_HW.workerThreads) || 2) + ' 线程</b></div>';
+    }
   } else if (BACKEND_OK === false){
-    html += (html ? '<br>' : '') + '离线本地模式：<b>' +
-      ((CLIENT_HW && CLIENT_HW.workerThreads) || 2) + ' 个识别线程</b>（' +
-      (PERF.threads ? '手动' : (unknown && CLIENT_HW && CLIENT_HW.hardwareUnknown ? '保守值' : '自动')) +
-      '）；进程数在后端模式生效';
+    var src = CLIENT_HW_AUTO || {};
+    var cores = parseInt(src.cores, 10) || 4;
+    html += '<div class="perf-hw"><b>本机：</b>' +
+      (src.hardwareUnknown ? '未能读取 CPU 核心数，按 ' + cores + ' 核保守估算，可直接手动选择' : cores + ' 核') +
+      ' · <b>本地 Worker 安全上限：</b>' + lim.threads + ' 线程（浏览器本地最多 ' + PERF_LIMITS.localWorkers + ' 线程）</div>';
+    html += '<div class="perf-load"><b>离线本地模式：</b>当前本地识别 <b>' + est.threads + ' 线程</b>（' +
+      (PERF.threads ? '手动' : '自动') + '）→ CPU 预计占用约 <b>' + est.cpuLoadPct + '%</b> ' +
+      '<span class="perf-badge ' + est.level + '">' + est.levelText + '</span>。离线只跑本地单任务，<b>不会启动多进程</b>；进程数选择会保存，连接电脑后端后才生效。</div>';
   } else {
-    html += (html ? '<br>' : '') + '正在读取性能设置…';
+    html += '<div class="perf-hw">正在读取性能设置…</div>';
   }
-  if (PERF.status) html += '<br>' + PERF.status;
+  if (PERF.status) html += '<div class="perf-status">' + _perfEsc(PERF.status) + '</div>';
   el.innerHTML = html;
   if (unknown) el.classList.add('warn'); else el.classList.remove('warn');
 }
 
-function _perfPostToServer(t, p){
+function _perfPostToServer(t, p, okNote){
   return fetch('api/runtime', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ threads: t, processes: p })
@@ -130,27 +281,48 @@ function _perfPostToServer(t, p){
       throw new Error((res.body && res.body.detail) || ('HTTP ' + res.status));
     }
     PERF.server = res.body;
-    PERF.status = '已应用并保存，下次启动仍生效。';
+    PERF.status = (okNote ? okNote : '') + '已应用并保存，下次启动仍生效；超过安全上限的选项已自动禁用。';
     _perfApplyClient();
   }).catch(function(e){
     PERF.status = '应用失败：' + ((e && e.message) || e || '后端无响应');
-    _perfUpdateNote();
+    // 后端拒绝时回退到上一次有效配置，避免界面停在一个未生效的超限值上
+    if (PERF.server && PERF.server.overrides){
+      var so = PERF.server.overrides;
+      PERF.threads = _perfInt(so.threads, PERF_LIMITS.threads);
+      PERF.processes = _perfInt(so.processes, PERF_LIMITS.processes);
+      _perfSaveStorage();
+      _perfApplyClient();
+    } else {
+      _perfUpdateNote();
+    }
   });
 }
 
 function _perfApplySelection(t, p){
-  PERF.threads = _perfInt(t, PERF_LIMITS.threads);
-  PERF.processes = _perfInt(p, PERF_LIMITS.processes);
-  PERF.status = '';
+  var lim = _perfSafeLimits();
+  var nt = _perfInt(t, PERF_LIMITS.threads);
+  var np = _perfInt(p, PERF_LIMITS.processes);
+  var clamped = false, clampMsg = '';
+  if (nt > lim.threads){
+    clampMsg += '线程数超过本机安全上限，已改为 ' + lim.threads + '；';
+    nt = lim.threads; clamped = true;
+  }
+  if (np > lim.processes){
+    clampMsg += '进程数超过本机安全上限，已改为 ' + lim.processes + '（防止内存溢出）；';
+    np = lim.processes; clamped = true;
+  }
+  PERF.threads = nt;
+  PERF.processes = np;
+  PERF.status = clamped ? clampMsg : '';
   _perfSaveStorage();
   _perfApplyClient();
   var run = function(ok){
     if (ok){
       PERF.status = '正在应用…';
       _perfUpdateNote();
-      _perfPostToServer(PERF.threads, PERF.processes);
+      _perfPostToServer(PERF.threads, PERF.processes, clampMsg);
     } else {
-      PERF.status = '已保存到本机（离线模式，下次打开仍生效）。';
+      PERF.status = (clamped ? clampMsg : '') + '已保存到本机（离线模式，下次打开仍生效）。';
       _perfUpdateNote();
     }
   };
@@ -163,25 +335,41 @@ function _perfSyncFromServer(){
     .then(function(r){ return r.ok ? r.json() : null })
     .then(function(j){
       if (!j || !j.ok) return;
+      PERF.server = j;
       PERF.serverUnknown = !(j.hardware && j.hardware.cpuLogical) ||
         !!(j.runtime && (j.runtime.threadsSource === 'fallback' || j.runtime.processesSource === 'fallback'));
       var so = j.overrides || {};
       var hasLocal = (_perfLsGet('ps_perf_set') === '1') ||
         _perfLsGet('ps_perf_threads') !== null || _perfLsGet('ps_perf_procs') !== null;
-      if (hasLocal){
-        // 本机存过选择：先按本机值显示；若与服务端持久化值不同，把本机选择推给后端
-        var st = _perfInt(so.threads, PERF_LIMITS.threads), sp = _perfInt(so.processes, PERF_LIMITS.processes);
-        PERF.server = j;
-        if (PERF.threads !== st || PERF.processes !== sp){
-          _perfPostToServer(PERF.threads, PERF.processes);
-        } else {
-          _perfApplyClient();
-        }
+      var st = _perfInt(so.threads, PERF_LIMITS.threads), sp = _perfInt(so.processes, PERF_LIMITS.processes);
+      // 有本机偏好时以本机为准（再推给后端）；首次使用 / 换浏览器时回显后端保存的选择
+      var targetT = hasLocal ? PERF.threads : st;
+      var targetP = hasLocal ? PERF.processes : sp;
+      var lim = _perfSafeLimits();
+      var clampMsg = '';
+      if (targetT > lim.threads){
+        clampMsg += '线程数超过本机安全上限，已自动改为 ' + lim.threads + '；';
+        targetT = lim.threads;
+      }
+      if (targetP > lim.processes){
+        clampMsg += '进程数超过本机安全上限，已自动改为 ' + lim.processes + '（防止内存溢出）；';
+        targetP = lim.processes;
+      }
+      PERF.threads = targetT;
+      PERF.processes = targetP;
+      if (clampMsg){
+        PERF.status = clampMsg;
+        _perfSaveStorage();
+        _perfApplyClient();
+        PERF.status = '正在按安全上限应用…';
+        _perfUpdateNote();
+        _perfPostToServer(targetT, targetP, clampMsg);
+      } else if (hasLocal && (targetT !== st || targetP !== sp)){
+        _perfApplyClient();
+        PERF.status = '正在同步本机设置…';
+        _perfUpdateNote();
+        _perfPostToServer(targetT, targetP);
       } else {
-        // 首次使用 / 换浏览器：回显后端 settings.json 里保存的上次选择
-        PERF.threads = _perfInt(so.threads, PERF_LIMITS.threads);
-        PERF.processes = _perfInt(so.processes, PERF_LIMITS.processes);
-        PERF.server = j;
         _perfApplyClient();
       }
     }).catch(function(){});
