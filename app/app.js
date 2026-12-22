@@ -2219,7 +2219,7 @@ function loadVerovio(){
 
 function proMsg(html){
   var box = document.getElementById('proPaper');
-  if (box) box.innerHTML = html;
+  if (box){ box.innerHTML = html; box._psEls = null }   /* v0.54.0：换页后作废逐音符元素缓存 */
 }
 
 function renderPro(){
@@ -2399,6 +2399,16 @@ function proClear(){
   proState.hl = [];
 }
 
+/* v0.54.0：同一页内的音符元素按 id 缓存，高亮时不再每 60ms 反复 querySelector */
+function proHighlightEl(box, id){
+  var m = box._psEls;
+  if (!m){ m = box._psEls = {} }
+  if (m[id] !== undefined) return m[id] || null;
+  var el = box.querySelector('[id="' + id + '"]');
+  m[id] = el || 0;
+  return el;
+}
+
 /* 播放中逐音高亮：不再问「这一毫秒整体在响哪些音」（那会跟着谱面恒定速度漂），
    改成用每页预算好的「这个音符的真实起音秒数」，只亮刚敲下去那一下。 */
 function proHighlight(t){
@@ -2435,12 +2445,12 @@ function proHighlight(t){
   if (key === proState.hot) return;          // 同一批音符就不动 DOM，省主线程
   proState.hot = key;
   (proState.hl || []).forEach(function(id){
-    var el = box.querySelector('[id="' + id + '"]');
+    var el = proHighlightEl(box, id);
     if (el) el.classList.remove('ps-hl');
   });
   var first = null;
   ids.forEach(function(id){
-    var el = box.querySelector('[id="' + id + '"]');
+    var el = proHighlightEl(box, id);
     if (el){ el.classList.add('ps-hl'); if (!first) first = el }
   });
   proState.hl = ids;
@@ -2454,7 +2464,7 @@ function proHighlight(t){
     } else if (rc.top < wr.top + 40 || rc.bottom > wr.bottom - 40){
       proState.scrollAt = Date.now();
       follow.progUntil = Date.now() + 950;
-      first.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      first.scrollIntoView({ block: 'center', behavior: _scrollBehavior() });
     }
   }
 }
@@ -2832,7 +2842,9 @@ function hideOverlay(el){
   el._ov = null; el._ovSvg = null;
 }
 
-/* 画当前位置：bar = 全局小节号，frac = 该小节内进度 0–1 */
+/* 画当前位置：bar = 全局小节号，frac = 该小节内进度 0–1
+   v0.54.0：rect / 线的纵向坐标只在小节或页面变化时写；播放头 x 按 0.01px 去重，
+   每帧不再触发布局读取（innerHeight 延后到真正需要时取）。 */
 function followPaint(bar, frac){
   var seq = follow.seq, host = document.getElementById('staffView');
   if (!host || bar < 0 || bar >= seq.length) return;
@@ -2843,12 +2855,12 @@ function followPaint(bar, frac){
   var b = el._bars[Math.min(el._bars.length - 1, where.local)];
   if (!b) return;
   var band = pageBand(el) || { y: 0, h: 40 };
-  var vh = window.innerHeight || 800;
   /* v0.33.3：用户自己滚走过（去底下看瀑布流 / 试听键盘）就暂停自动翻页滚动；
      等这页被用户滚回窗口上半部（页顶在 32px~45% 视口之间）再恢复自动跟滚 */
   if (!follow.auto){
+    var vh0 = window.innerHeight || 800;
     var r0 = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
-    if (r0 && r0.top >= 32 && r0.top <= vh * 0.45 && r0.bottom > 160) follow.auto = true;
+    if (r0 && r0.top >= 32 && r0.top <= vh0 * 0.45 && r0.bottom > 160) follow.auto = true;
   }
 
   if (follow.page !== where.page){
@@ -2856,21 +2868,32 @@ function followPaint(bar, frac){
       hideOverlay(host.children[follow.page]);
     }
     follow.page = where.page;
+    var vh = window.innerHeight || 800;
     var r = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
     if (follow.auto && r && (r.top < 60 || r.bottom > vh - 40)){
       follow.progUntil = Date.now() + 950;            /* 这 0.95 s 内的 scroll 事件是程序滚出来的，不算用户滚动 */
-      try { el.scrollIntoView({ block: 'center', behavior: 'smooth' }) } catch(e){ try { el.scrollIntoView() } catch(e2){} }
+      try { el.scrollIntoView({ block: 'center', behavior: _scrollBehavior() }) } catch(e){ try { el.scrollIntoView() } catch(e2){} }
     }
   }
   var ov = ensureOverlay(el);
   if (!ov) return;
-  ov.rect.setAttribute('x', b.x0);
-  ov.rect.setAttribute('y', band.y);
-  ov.rect.setAttribute('width', Math.max(4, b.x1 - b.x0));
-  ov.rect.setAttribute('height', band.h);
+  var barKey = where.page + ':' + where.local;
+  if (ov._barKey !== barKey){
+    ov.rect.setAttribute('x', b.x0);
+    ov.rect.setAttribute('y', band.y);
+    ov.rect.setAttribute('width', Math.max(4, b.x1 - b.x0));
+    ov.rect.setAttribute('height', band.h);
+    ov.line.setAttribute('y1', band.y + 2);
+    ov.line.setAttribute('y2', band.y + band.h - 2);
+    ov._barKey = barKey;
+    ov._x = null;
+  }
   var x = b.x0 + (b.x1 - b.x0) * Math.max(0, Math.min(1, frac));
-  ov.line.setAttribute('x1', x); ov.line.setAttribute('x2', x);
-  ov.line.setAttribute('y1', band.y + 2); ov.line.setAttribute('y2', band.y + band.h - 2);
+  var x2 = Math.round(x * 100) / 100;
+  if (ov._x !== x2){
+    ov.line.setAttribute('x1', x2); ov.line.setAttribute('x2', x2);
+    ov._x = x2;
+  }
   follow.bar = bar;
 }
 
@@ -2880,24 +2903,41 @@ function fmtClock(s){
   return m + ':' + (r < 10 ? '0' : '') + r;
 }
 
+var _playPosSig = '';
 function setPlayPos(bar, t){
   var e = document.getElementById('playPos');
   if (!e) return;
-  if (!follow.bars){ e.textContent = ''; return }
-  e.textContent = '第 ' + Math.min(follow.bars, Math.max(1, bar + 1)) + '/' + follow.bars + ' 小节 · '
-                + fmtClock(t) + ' / ' + fmtClock(follow.dur);
+  if (!follow.bars){
+    if (_playPosSig !== ''){ _playPosSig = ''; e.textContent = '' }
+    setSeekUI(t);
+    return;
+  }
+  /* v0.54.0：小节 / 秒数没变就不写 textContent（播放中每秒只更新一次，不是每帧） */
+  var sig = bar + '|' + fmtClock(t) + '|' + follow.bars + '|' + follow.dur;
+  if (sig !== _playPosSig){
+    _playPosSig = sig;
+    e.textContent = '第 ' + Math.min(follow.bars, Math.max(1, bar + 1)) + '/' + follow.bars + ' 小节 · '
+                  + fmtClock(t) + ' / ' + fmtClock(follow.dur);
+  }
   setSeekUI(t);
 }
 
-/* 进度条：跟播放头同步；用户正在拖的时候不抢（松手 change 才跳） */
+/* 进度条：跟播放头同步；用户正在拖的时候不抢（松手 change 才跳）
+   v0.54.0：按 1‰ 去重写 value 和 --p，避免每帧无意义改样式 */
 var seekUI = { drag: false };
 function setSeekUI(t){
   var sk = document.getElementById('playSeek');
   if (!sk || seekUI.drag) return;
   var dur = follow.dur || 0;
   var f = dur > 0 ? Math.max(0, Math.min(1, (t || 0) / dur)) : 0;
-  sk.value = String(Math.round(f * 1000));
-  try { sk.style.setProperty('--p', (f * 100).toFixed(1) + '%') } catch(e){}
+  var q = Math.round(f * 1000);
+  var qv = String(q);
+  if (sk.value !== qv) sk.value = qv;
+  var pct = (f * 100).toFixed(1) + '%';
+  if (sk._p !== pct){
+    sk._p = pct;
+    try { sk.style.setProperty('--p', pct) } catch(e){}
+  }
 }
 
 function followStop(){
@@ -3281,11 +3321,28 @@ function restoreSnap(s){
   if (o.keyFifths != null) state.keyFifths = o.keyFifths;
 }
 
+/* v0.54.0：统一读取系统「减少动态效果」偏好；JS 驱动的动画和滚动也一起降级 */
+function _motionReduced(){
+  try { return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) }
+  catch(e){ return false }
+}
+function _scrollBehavior(){ return _motionReduced() ? 'auto' : 'smooth' }
+
 function toastEdit(msg){
   var t = document.getElementById('editTip');
   if (!t) return;
   t.textContent = msg;
   t.classList.add('on');
+  /* v0.54.0：连续提示不靠强制回流重播 CSS 动画，改一次轻量 WAAPI 弹入 */
+  if (t.animate && !_motionReduced()){
+    try {
+      if (t._tipAnim){ try { t._tipAnim.cancel() } catch(e0){} }
+      t._tipAnim = t.animate(
+        [{transform:'translateY(-2px) scale(1.008)', opacity:.86}, {transform:'none', opacity:1}],
+        {duration:220, easing:'cubic-bezier(.22,1,.36,1)'}
+      );
+    } catch(e1){}
+  }
   clearTimeout(toastEdit._h);
   toastEdit._h = setTimeout(function(){ t.classList.remove('on') }, 2200);
 }
@@ -5227,15 +5284,37 @@ function vkbRender(){
   if (typeof practicePaintTargets === 'function' && typeof practice !== 'undefined' && practice) practicePaintTargets(practice.rel, true);   /* v0.52.0：恢复跟练目标键 */
 }
 
-/* 重击脉冲（v0.30.1）：同一个键每被弹响一次都重播 hit 动画，重复音不再是「一直亮着」。 */
+/* 重击脉冲（v0.30.1）：同一个键每被弹响一次都重播 hit 动画，重复音不再是「一直亮着」。
+   v0.54.0：优先用 WAAPI（合成层 transform），不再 remove→offsetWidth→add 强制回流；
+   .hit 类仍照常打标（外部观察 / 旧样式兼容），只在没有 WAAPI 时才走 .hitcss 兜底。 */
 function vkbPulse(midi){
   var els = vkb.el && vkb.el[midi];
   if (!els) return;
+  var reduced = _motionReduced();
   for (var i = 0; i < els.length; i++){
     var el = els[i];
+    if (el._hitAnim){ try { el._hitAnim.cancel() } catch(e){} el._hitAnim = null }
     el.classList.remove('hit');
-    void el.offsetWidth;          /* 强制回流，动画从头播 */
-    el.classList.add('hit');
+    if (reduced) continue;
+    if (typeof el.animate === 'function'){
+      el.classList.add('hit');
+      try {
+        el._hitAnim = el.animate([
+          {transform:'translateY(2.5px) scaleY(.955)'},
+          {transform:'translateY(0) scaleY(1.02)', offset:.55},
+          {transform:'none'}
+        ], {duration:200, easing:'cubic-bezier(.22,.8,.3,1)'});
+      } catch(e1){
+        el.classList.remove('hit');
+        el.classList.add('hitcss');
+        void el.offsetWidth;
+        el.classList.add('hit');
+      }
+    } else {
+      el.classList.add('hitcss');
+      void el.offsetWidth;          /* 老浏览器兜底：强制回流，动画从头播 */
+      el.classList.add('hit');
+    }
   }
 }
 
@@ -5314,8 +5393,13 @@ function pianoTap(midi, vel){
 }
 
 function vkbTapFlash(el){
+  if (!el) return;
+  if (el._pressT) clearTimeout(el._pressT);
   el.classList.add('press');
-  setTimeout(function(){ try { el.classList.remove('press') } catch(e){} }, 180);
+  el._pressT = setTimeout(function(){
+    el._pressT = 0;
+    try { el.classList.remove('press') } catch(e){}
+  }, 170);
 }
 
 function vkbSetOn(on, persist){
@@ -5700,7 +5784,7 @@ function practiceScrollTargets(){
   var center = (left + right) / 2 - br.left + box.scrollLeft;
   var maxLeft = Math.max(0, box.scrollWidth - box.clientWidth);
   var to = Math.max(0, Math.min(maxLeft, center - box.clientWidth / 2));
-  try { if (box.scrollTo) box.scrollTo({ left: to, behavior: 'smooth' }); else box.scrollLeft = to; }
+  try { if (box.scrollTo) box.scrollTo({ left: to, behavior: _scrollBehavior() }); else box.scrollLeft = to; }
   catch(e){ try { box.scrollLeft = to } catch(e2){} }
 }
 /* 每帧调用：把未来 1.05 秒内未判定的音标在 88 键键盘上（临近判定窗口的变实线呼吸）；
@@ -5801,9 +5885,22 @@ function practiceSetTip(t, keepMs){
 function practiceFlash(ok){
   var bar = document.getElementById('prBar');
   if (!bar) return;
+  var cls = ok ? 'pr-good' : 'pr-bad';
   bar.classList.remove('pr-good', 'pr-bad');
-  void bar.offsetWidth;
-  bar.classList.add(ok ? 'pr-good' : 'pr-bad');
+  bar.classList.add(cls);
+  /* v0.54.0：去掉 remove→offsetWidth→add 的强制回流；用 WAAPI 叠一层轻量描边脉冲，
+     连续判定也每次都有反馈 */
+  if (bar.animate && !_motionReduced()){
+    try {
+      if (practice._flashAnim){ try { practice._flashAnim.cancel() } catch(e0){} }
+      practice._flashAnim = bar.animate(ok
+        ? [{boxShadow:'inset 0 0 0 1px rgba(111,227,196,.55), 0 0 18px -4px rgba(111,227,196,.55)'},
+           {boxShadow:'inset 0 0 0 1px rgba(111,227,196,0), 0 0 0 -4px rgba(111,227,196,0)'}]
+        : [{boxShadow:'inset 0 0 0 1px rgba(255,154,168,.55), 0 0 18px -4px rgba(255,154,168,.5)'},
+           {boxShadow:'inset 0 0 0 1px rgba(255,154,168,0), 0 0 0 -4px rgba(255,154,168,0)'}],
+        {duration:280, easing:'cubic-bezier(.22,1,.36,1)'});
+    } catch(e1){}
+  }
   if (practice.flashTimer) clearTimeout(practice.flashTimer);
   practice.flashTimer = setTimeout(function(){
     try { bar.classList.remove('pr-good', 'pr-bad') } catch(e){}
@@ -6746,7 +6843,10 @@ function wfResize(){
 }
 
 /* 画一帧：preview=true 时画静态预览（不点亮琴键、不发光）；否则按当前时间 rel 画下落音符 + 命中。
-   每帧只做 drawImage / fillRect：不建渐变、不用 shadowBlur、不碰 DOM（cv/ctx 在 wfResize 缓存）。 */
+   每帧只做 drawImage / fillRect：不建渐变、不用 shadowBlur、不碰 DOM（cv/ctx 在 wfResize 缓存）。
+   v0.54.0：每帧先把可见事件 + 几何算一次放进复用槽位（wf._lay），发光 / 白键 / 黑键 / 点亮
+   共用同一份结果；点亮标记用帧戳（wf._litStamp）代替每帧重建对象，命中闪光用 globalAlpha
+   代替拼 rgba 字符串。 */
 function wfDraw(rel, preview){
   var cv = wf.cv || (wf.cv = document.getElementById('wfCv'));
   if (!cv || !wf.geom) return;
@@ -6760,17 +6860,27 @@ function wfDraw(rel, preview){
   c.setTransform(dpr, 0, 0, dpr, 0, 0);
   var evs = preview ? (wf.previewEvs || []) : (wf.act || []);
   var hl = handLevels();
-  var sps = wf.sprites, i, ev, r, kk, isR, hk, spr;
+  var sps = wf.sprites, i, ev, r, kk, hk, spr;
+  var lay = wf._lay || (wf._lay = []), ln = 0;
+  for (i = 0; i < evs.length; i++){
+    ev = evs[i];
+    if (ev.hand === 1 && hl.R <= 0.001) continue;
+    if (ev.hand === 2 && hl.L <= 0.001) continue;
+    kk = g.keys[ev.midi];
+    if (!kk) continue;
+    r = wfNoteRect(ev, rel, hitY, sp, g);
+    if (!r) continue;
+    var it = lay[ln] || (lay[ln] = {});
+    it.ev = ev; it.kk = kk; it.r = r; it.hk = (ev.hand === 2) ? 'L' : 'R';
+    ln++;
+  }
+  wf._layN = ln;
   /* 在响音：先在命中线上方铺一层柔光（预渲染径向渐变贴图便宜，替代 shadowBlur） */
   if (!preview && wf.glow){
-    for (i = 0; i < evs.length; i++){
-      ev = evs[i];
-      if (ev.hand === 1 && hl.R <= 0.001) continue;
-      if (ev.hand === 2 && hl.L <= 0.001) continue;
-      r = wfNoteRect(ev, rel, hitY, sp, g);
-      if (!r || !r.active) continue;
-      kk = g.keys[ev.midi];
-      hk = ev.hand === 2 ? 'L' : 'R';
+    for (i = 0; i < ln; i++){
+      it = lay[i]; ev = it.ev; r = it.r;
+      if (!r.active) continue;
+      kk = it.kk; hk = it.hk;
       var gw = Math.max(56, r.w * 3.2), gh = Math.min(76, hitY * 0.5);
       c.drawImage(wf.glow[hk], kk.x + kk.w / 2 - gw / 2, hitY - gh * 0.6, gw, gh);
     }
@@ -6778,17 +6888,11 @@ function wfDraw(rel, preview){
   /* 音符条：先白键后黑键（黑键条压在相邻白键之上）；贴 9 宫格精灵 */
   if (sps){
     for (var pass = 0; pass < 2; pass++){
-      for (i = 0; i < evs.length; i++){
-        ev = evs[i];
-        if (ev.hand === 1 && hl.R <= 0.001) continue;
-        if (ev.hand === 2 && hl.L <= 0.001) continue;
-        kk = g.keys[ev.midi];
-        if (!kk || (kk.white ? 1 : 0) !== pass) continue;
-        r = wfNoteRect(ev, rel, hitY, sp, g);
-        if (!r) continue;
-        isR = (ev.hand === 2) ? false : true;
-        hk = isR ? 'R' : 'L';
-        spr = sps[hk][(kk.white ? 'w' : 'b') + (r.active && !preview ? 1 : 0)];
+      for (i = 0; i < ln; i++){
+        it = lay[i]; ev = it.ev; kk = it.kk;
+        if ((kk.white ? 1 : 0) !== pass) continue;
+        r = it.r;
+        spr = sps[it.hk][(kk.white ? 'w' : 'b') + (r.active && !preview ? 1 : 0)];
         if (!spr) continue;
         c.globalAlpha = preview ? 0.42 : 1;
         wfDrawSpr(c, spr, r.x, r.y, r.w, r.h, dpr);
@@ -6802,34 +6906,35 @@ function wfDraw(rel, preview){
      v0.33.2：白键点亮垫在黑键层下面——先把白键点亮 + 闪光画上去，再把 wf.blacks（整排静态黑键）盖回来，
      最后才画黑键点亮。这样白键亮的是整块白键（和下面试听键盘 .wk/.bk 的 z-index 层级完全一致），
      相邻黑键不会被白键的亮色盖住半边、看起来像「黑键也亮了」；同时下落的音符块到琴键顶边就被琴条吃掉。 */
+  var litKeys = wf._lit || (wf._lit = {});
+  var stamp = 0;
   if (!preview){
-    var litKeys = {};
+    stamp = (wf._litStamp || 0) + 1;
+    wf._litStamp = stamp;
     for (var lpass = 0; lpass < 2; lpass++){
       if (lpass === 1 && wf.blacks) c.drawImage(wf.blacks, 0, hitY, W, kh);
-      for (i = 0; i < evs.length; i++){
-        ev = evs[i];
+      for (i = 0; i < ln; i++){
+        it = lay[i]; ev = it.ev; kk = it.kk;
         if (ev.t > rel || ev.e <= rel) continue;
-        if (ev.hand === 1 && hl.R <= 0.001) continue;
-        if (ev.hand === 2 && hl.L <= 0.001) continue;
-        var ak = g.keys[ev.midi];
-        if (!ak) continue;
-        if ((ak.white ? 0 : 1) !== lpass) continue;
-        litKeys[ev.midi] = 1;
-        var ah = ak.white ? kh : kh * 0.62;
-        var ls = wf.lit && wf.lit[(ev.hand === 2 ? 'L' : 'R') + (ak.white ? 'w' : 'b')];
+        if ((kk.white ? 0 : 1) !== lpass) continue;
+        litKeys[ev.midi] = stamp;
+        var ah = kk.white ? kh : kh * 0.62;
+        var ls = wf.lit && wf.lit[(ev.hand === 2 ? 'L' : 'R') + (kk.white ? 'w' : 'b')];
         if (ls){
           var lsP = ls._pad || 0;
-          c.drawImage(ls, ak.x - lsP, hitY - lsP, ak.w + lsP * 2, ah + lsP * 2);
+          c.drawImage(ls, kk.x - lsP, hitY - lsP, kk.w + lsP * 2, ah + lsP * 2);
         } else {
-          c.fillStyle = ev.hand === 2 ? (ak.white ? '#7FB1FF' : '#4A86E8') : (ak.white ? '#5CE8C8' : '#2BB89A');
-          if (ak.white) c.fillRect(ak.x + 1, hitY, ak.w - 2, ah - 1);
-          else c.fillRect(ak.x, hitY, ak.w, ah);
+          c.fillStyle = ev.hand === 2 ? (kk.white ? '#7FB1FF' : '#4A86E8') : (kk.white ? '#5CE8C8' : '#2BB89A');
+          if (kk.white) c.fillRect(kk.x + 1, hitY, kk.w - 2, ah - 1);
+          else c.fillRect(kk.x, hitY, kk.w, ah);
         }
         var age = rel - ev.t;
         if (age >= 0 && age < 0.16){
           var fa = 1 - age / 0.16;
-          c.fillStyle = 'rgba(255,255,255,' + (0.42 * fa).toFixed(3) + ')';
-          wfKeyPath(c, ak.x + 1, hitY + 1, ak.w - 2, ah - 2, 3); c.fill();
+          c.fillStyle = '#FFFFFF';
+          c.globalAlpha = 0.42 * fa;
+          wfKeyPath(c, kk.x + 1, hitY + 1, kk.w - 2, ah - 2, 3); c.fill();
+          c.globalAlpha = 1;
         }
       }
     }
@@ -6839,7 +6944,7 @@ function wfDraw(rel, preview){
     c.textAlign = 'center';
     for (i = 0; i < wf.cLabels.length; i++){
       var lb = wf.cLabels[i];
-      if (litKeys[lb.midi]){ c.fillStyle = '#083026'; c.font = '700 ' + (kh >= 56 ? 9.5 : 8) + 'px system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif' }
+      if (litKeys[lb.midi] === stamp){ c.fillStyle = '#083026'; c.font = '700 ' + (kh >= 56 ? 9.5 : 8) + 'px system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif' }
       else { c.fillStyle = '#6C7A8B'; c.font = wfLabelFont() }
       c.fillText(lb.text, lb.x, lb.y);
     }
@@ -7088,7 +7193,7 @@ function startPipe(job){
   pipeSeen = {}; pipeT0 = Date.now(); pipeAudio = 0; pipeIdx = -1; pipeHold = false;
   drawPipe('upload', '上传音频…', null, 0);
   var wrap = document.getElementById('prog');
-  if (wrap && wrap.scrollIntoView) wrap.scrollIntoView({block: 'center', behavior: 'smooth'});
+  if (wrap && wrap.scrollIntoView) wrap.scrollIntoView({block: 'center', behavior: _scrollBehavior()});
   pipeTimer = setInterval(function(){
     fetch('api/progress?job=' + encodeURIComponent(job))
       .then(function(r){ return r.json() })
@@ -7295,7 +7400,7 @@ function finish(notes, opt){
   document.getElementById('result').classList.add('on');
   /* v0.46.0：手机离线版没有后端，MIDI / 本地识别结果自动存进本机曲谱库 */
   if (BACKEND_OK === false){ try { localSaveCurrent(); } catch (e) { console.warn(e) } }
-  document.getElementById('result').scrollIntoView({behavior:'smooth', block:'start'});
+  document.getElementById('result').scrollIntoView({behavior:_scrollBehavior(), block:'start'});
 }
 
 /* ---------- 9.5 后端通道 ---------- */
@@ -7410,7 +7515,7 @@ function applyBackendResult(data, title){
   setView(state.view || 'staff');
   document.getElementById('result').classList.add('on');
   setTimeout(warmReal, 1200);
-  document.getElementById('result').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  document.getElementById('result').scrollIntoView({ behavior: _scrollBehavior(), block: 'start' });
   // 后端这份谱的左右手模式（data.hand；转录音频 / 老库条目没有这个字段 = 双手合谱）。
   // 和当前选择不一致就补一次重排：不然换了「右手分谱 / 左手分谱」每换一首歌就失效，
   // 打开曲谱库里以前存的双手谱也会跟下拉框对不上。
@@ -7466,18 +7571,24 @@ function renderQueue(){
   if (!box) return;
   var run = (JOB.running && JOB.running.status === 'running') ? JOB.running : null;
   var q = JOB.queue;
-  if (!run && !q.length){ box.classList.remove('on'); box.innerHTML = ''; return; }
+  if (!run && !q.length){ box.classList.remove('on'); box.innerHTML = ''; box._qSeen = null; return; }
   box.classList.add('on');
+  /* v0.54.0：第一次出现的行带 .qnew 进场；已见过的行不重复闪 */
+  var seen = box._qSeen || (box._qSeen = {});
   var h = '';
   if (run){
-    h += '<div class="qrow running" data-qid="' + _qHtmlEsc(run.id) + '">' +
+    var rNew = seen[run.id] ? '' : ' qnew';
+    seen[run.id] = 1;
+    h += '<div class="qrow running' + rNew + '" data-qid="' + _qHtmlEsc(run.id) + '">' +
          '<span class="qdot"></span><span class="qname">' + _qHtmlEsc(run.name) + '</span>' +
          '<span class="qtag">正在转谱</span>' +
          '<button class="qcbtn" type="button" data-qact="cancel-run">停止</button></div>';
   }
   for (var i = 0; i < q.length; i++){
     var it = q[i];
-    h += '<div class="qrow queued" data-qid="' + _qHtmlEsc(it.id) + '">' +
+    var qNew = seen[it.id] ? '' : ' qnew';
+    seen[it.id] = 1;
+    h += '<div class="qrow queued' + qNew + '" data-qid="' + _qHtmlEsc(it.id) + '">' +
          '<span class="qhandle" title="按住拖动调整顺序">⋮⋮</span>' +
          '<span class="qidx">' + (i + 1) + '</span>' +
          '<span class="qname">' + _qHtmlEsc(it.name) + '</span>' +
@@ -7537,6 +7648,13 @@ function _qUp(){
       JOB.queue = nq;
     }
     renderQueue();
+    /* v0.54.0：松手后给被拖的那一行一个轻回弹（qsettle），让落位不突兀 */
+    if (box && d.qid){
+      var rows2 = box.querySelectorAll('.qrow');
+      for (var s = 0; s < rows2.length; s++){
+        if (rows2[s].dataset && rows2[s].dataset.qid === d.qid){ rows2[s].classList.add('qsettle'); break }
+      }
+    }
   }
 }
 function initJobQueueUI(){
@@ -8060,7 +8178,7 @@ function localOpenHistScore(id, my){
     applyBackendResult(res, blob.title);
     drawHist();
     var sec = document.getElementById('result');
-    if (sec) sec.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    if (sec) sec.scrollIntoView({ behavior: _scrollBehavior(), block: 'start' });
   }).catch(function(e){
     if (my !== _histOpenSeq) return;
     if (box) box.style.opacity = '';
@@ -8277,7 +8395,7 @@ function openHistScore(id){
       applyBackendResult(res, blob.title);
       drawHist();                                   // 把「当前」标记挪到这一条
       var sec = document.getElementById('result');
-      if (sec) sec.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      if (sec) sec.scrollIntoView({ behavior: _scrollBehavior(), block: 'start' });
     })
     .catch(function(e){
       if (my !== _histOpenSeq) return;
@@ -9298,7 +9416,7 @@ function loadDemo(){
   renderJianpuView();
   setView(state.view || 'staff');
   document.getElementById('result').classList.add('on');
-  document.getElementById('result').scrollIntoView({behavior:'smooth', block:'start'});
+  document.getElementById('result').scrollIntoView({behavior:_scrollBehavior(), block:'start'});
 }
 
 /* ---------- 启动 ---------- */
