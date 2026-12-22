@@ -5,15 +5,16 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#070A12">
 <title>拾谱 · 把声音变成谱子</title>
+<link rel="preconnect" href="https://miaoda.feishu.cn" crossorigin>
 <link rel="stylesheet" href="https://miaoda.feishu.cn/fonts/css2?family=Noto+Serif+SC:wght@500;700;900&family=Noto+Sans+SC:wght@300;400;500;700&display=swap">
-<link rel="stylesheet" href="./style.css?v=0.42.0">
+<link rel="stylesheet" href="./style.css?v=0.43.0">
 </head>
 
 <body>
 <header class="nav">
   <div class="wrap nav-in">
     <div class="brand"><span class="dot"></span>拾谱 <em>PICKSCORE</em></div>
-    <div class="nav-links"><span>把声音变成谱子</span><span id="verTag">v0.42.0</span></div>
+    <div class="nav-links"><span>把声音变成谱子</span><span id="verTag">v0.43.0</span></div>
   </div>
 </header>
 
@@ -200,7 +201,7 @@
             <div class="n">C</div>
             <div class="b">
               <div class="h">还干不了什么</div>
-              <div class="d">左右手分工（哪个音给左手）靠音高阈值加连续性判断，复杂织体会错；长颤音与快速音阶会被并成装饰音或漏掉；表情术语与渐强渐弱曲线谱面上不标；自由速度只在试听和速度曲线里还原，谱面仍按网格记（这是记谱本身的性质，不是缺陷）；简谱的装饰音只画 tr / ∿ 这类记号，不画实际音型；抖音解析受风控影响。</div>
+              <div class="d">左右手分工按一个八度手型、不交叉和整段连贯性自动分配（还能手动锁定 / 分谱；两只手都覆盖不了的极宽同刻和弦自动标琶音滚奏）；长颤音与快速音阶仍可能被并成装饰音或漏掉；表情术语与渐强渐弱曲线谱面上不标；自由速度只在试听和速度曲线里还原，谱面仍按网格记（这是记谱本身的性质，不是缺陷）；简谱的装饰音只画 tr / ∿ 这类记号，不画实际音型；抖音解析受风控影响。</div>
             </div>
           </div>
         </div>
@@ -388,7 +389,7 @@
   </section>
 
   <div class="wrap foot">
-    <span>拾谱 PICKSCORE · v0.42.0</span>
+    <span>拾谱 PICKSCORE · v0.43.0</span>
     <span>Transkun 转录（音符 F1 0.988）· 自研简谱渲染 · 双手大谱表与踏板</span>
   </div>
 </main>
@@ -452,6 +453,6 @@
   </div>
 </div>
 
-<script src="./app.js?v=0.42.0"></script>
+<script src="./app.js?v=0.43.0"></script>
 </body>
 </html>
