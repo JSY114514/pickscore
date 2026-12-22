@@ -6,14 +6,14 @@
 <meta name="theme-color" content="#070A12">
 <title>拾谱 · 把声音变成谱子</title>
 <link rel="stylesheet" href="https://miaoda.feishu.cn/fonts/css2?family=Noto+Serif+SC:wght@500;700;900&family=Noto+Sans+SC:wght@300;400;500;700&display=swap">
-<link rel="stylesheet" href="./style.css?v=0.41.0">
+<link rel="stylesheet" href="./style.css?v=0.42.0">
 </head>
 
 <body>
 <header class="nav">
   <div class="wrap nav-in">
     <div class="brand"><span class="dot"></span>拾谱 <em>PICKSCORE</em></div>
-    <div class="nav-links"><span>把声音变成谱子</span><span id="verTag">v0.41.0</span></div>
+    <div class="nav-links"><span>把声音变成谱子</span><span id="verTag">v0.42.0</span></div>
   </div>
 </header>
 
@@ -44,7 +44,7 @@
         </div>
         <div class="pipe" id="pipe"></div>
       </div>
-      <!-- v0.41.0：转谱任务队列（正在转 / 排队中，可精准取消、拖动调整排队顺序） -->
+      <!-- v0.42.0：转谱任务队列（正在转 / 排队中，可精准取消、拖动调整排队顺序） -->
       <div class="jobqueue" id="jobQueue"></div>
 
       <!-- ---------- 上传 ---------- -->
@@ -153,7 +153,7 @@
           </div>
           <button class="btn ghost" id="histRefresh">刷新</button>
         </div>
-        <!-- v0.41.0 曲谱库搜索 + 日期筛选 -->
+        <!-- v0.42.0 曲谱库搜索 + 日期筛选 -->
         <div class="hist-tools">
           <div class="hs-wrap">
             <input id="histSearch" class="hist-search" type="search" placeholder="搜索曲名…（空格分隔多个词）" autocomplete="off" spellcheck="false">
@@ -252,7 +252,7 @@
           <div class="propaper" id="proPaper"></div>
         </div>
       </div>
-      <!-- 瀑布流试听（v0.41.0）：音符自上而下落到 88 键上；和「试听键盘」是两个独立功能，两个都保留、可同时开 -->
+      <!-- 瀑布流试听（v0.42.0）：音符自上而下落到 88 键上；和「试听键盘」是两个独立功能，两个都保留、可同时开 -->
       <div class="vkbwrap" id="wfWrap">
         <div class="vkbhead">
           <span class="tlab">瀑布流试听</span>
@@ -263,7 +263,7 @@
         </div>
         <canvas class="wfcv" id="wfCv"></canvas>
       </div>
-      <!-- 试听键盘（v0.41.0）：和虫虫钢琴一样，试听播到哪个音就亮哪个键 -->
+      <!-- 试听键盘（v0.42.0）：和虫虫钢琴一样，试听播到哪个音就亮哪个键 -->
       <div class="vkbwrap" id="vkbWrap">
         <div class="vkbhead">
           <span class="tlab">试听键盘</span>
@@ -316,7 +316,7 @@
             <option value="right">右手分谱</option>
             <option value="left">左手分谱</option>
           </select></label>
-          <label class="volbox handsel" title="手型跨度（一只手物理极限最多跨多少）：默认一个八度 = 12 半音。v0.41.0 起排谱会按「舒服跨度 6 度内」优先拆给两只手，并避免同一只手刚在低音又突然跳去最高音；也可选更小的 10 / 8 半音作为硬上限；改完立刻重排"><span>手型</span><select id="handSpanSel">
+          <label class="volbox handsel" title="手型跨度（一只手物理极限最多跨多少）：默认一个八度 = 12 半音。v0.42.0 起同刻和弦如果两只手都拆不开、单手必超一个八度，会自动标琶音（简谱波浪线 / 五线谱琶音记号 = 快速滚奏，不要求单手硬撑 11 度）；三连音归并也不会再制造超限手型；改完立刻重排"><span>手型</span><select id="handSpanSel">
             <option value="8">6 度内（8 半音）</option>
             <option value="10">7 度内（10 半音）</option>
             <option value="12" selected>1·3·5 指法 · 一个八度</option>
@@ -388,12 +388,12 @@
   </section>
 
   <div class="wrap foot">
-    <span>拾谱 PICKSCORE · v0.41.0</span>
+    <span>拾谱 PICKSCORE · v0.42.0</span>
     <span>Transkun 转录（音符 F1 0.988）· 自研简谱渲染 · 双手大谱表与踏板</span>
   </div>
 </main>
 
-<!-- v0.41.0 曲谱分享弹窗 -->
+<!-- v0.42.0 曲谱分享弹窗 -->
 <div class="share-mask" id="shareMask" hidden>
   <div class="share-dlg" role="dialog" aria-modal="true" aria-labelledby="shareDlgTitle">
     <div class="share-hd">
@@ -420,7 +420,7 @@
   </div>
 </div>
 
-<!-- v0.41.0 歌词 · 反复 / 跳房子 / 跳转记号 面板 -->
+<!-- v0.42.0 歌词 · 反复 / 跳房子 / 跳转记号 面板 -->
 <div class="share-mask" id="jpPubMask" hidden>
   <div class="share-dlg jppub-dlg" role="dialog" aria-modal="true" aria-labelledby="jpPubTitle">
     <div class="share-hd">
@@ -452,6 +452,6 @@
   </div>
 </div>
 
-<script src="./app.js?v=0.41.0"></script>
+<script src="./app.js?v=0.42.0"></script>
 </body>
 </html>
