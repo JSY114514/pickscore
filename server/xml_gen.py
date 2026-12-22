@@ -397,6 +397,7 @@ def build_score_xml(notes, time_sig=(4, 4), fifths=0, bpm=148, pedals=None,
         hands = HM.split_hands(notes, hand_span=hand_span)
 
     ev = _group_events(notes, hands, sub=sub)
+    _arp_span = HM.norm_span(hand_span)      # v0.42.0：>手型上限的同刻和弦标琶音
     end_unit = 0.0
     for h in (1, 2):
         for e in ev[h]:
@@ -675,6 +676,9 @@ def build_score_xml(notes, time_sig=(4, 4), fifths=0, bpm=148, pedals=None,
                             st, al, oc = spell(gm, key_sig, flat)
                             out.append(_note_xml(st, al, oc, 12, sn, grace=True))
                     midis = sorted(e['midis'])
+                    _is_arp = bool(len(midis) > 1 and max(midis) - min(midis) > _arp_span)
+                    if _is_arp:
+                        head.append('<arpeggiate/>')
                     # 五连音 / 七连音整块输出：decompose 会把 5 tick 拆成 3+2（带延音线），
                     # 那就成了两个十六分而不是一个五连音音符。
                     chunks = [it['ticks']] if e.get('tupl') else decompose(it['ticks'])
