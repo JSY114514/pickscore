@@ -21,8 +21,8 @@
 
 ## 下载安装（v0.46.0）
 
-- **Windows 一键安装包（推荐）**：[`拾谱PICKSCORE-v0.46.0-Windows安装包.exe`](https://github.com/JSY114514/pickscore/releases/download/v0.46.0/PICKSCORE-v0.46.0-Windows-Setup.exe)（约 900 MB，解压后约 3.6 GB）。双击按向导安装，默认装到 `D:\拾谱PICKSCORE`（可在安装页改路径，目标盘建议预留 6 GB），自动创建桌面 / 开始菜单快捷方式与卸载项，完成页勾选「立即启动拾谱」即可；已内置 Python 3.11 运行环境、模型与 ffmpeg，无需另装 Python。
-- **Windows 便携一键启动版**：[`拾谱PICKSCORE-v0.46.0-Windows便携版.exe`](https://github.com/JSY114514/pickscore/releases/download/v0.46.0/PICKSCORE-v0.46.0-Windows-Portable.exe)（约 900 MB）。双击选一个目录解压（默认 `D:\拾谱PICKSCORE便携版`），完成页勾选「立即启动拾谱」；不写注册表、不带卸载器，整个文件夹可拷到 U 盘 / 别的电脑，之后双击文件夹里的 `启动拾谱.bat` 即可。
+- **Windows 一键安装包（推荐）**：[`拾谱PICKSCORE-v0.46.0-Windows安装包.exe`](https://github.com/JSY114514/pickscore/releases/download/v0.46.0/PICKSCORE-v0.46.0-Windows-Setup.exe)（约 416 MB，解压后约 1.3 GB）。双击按向导安装，默认装到 `D:\拾谱PICKSCORE`（可在安装页改路径，目标盘建议预留 2 GB），自动创建桌面 / 开始菜单快捷方式与卸载项，完成页勾选「立即启动拾谱」即可；已内置 Python 3.11 运行环境、模型与 ffmpeg，无需另装 Python。
+- **Windows 便携一键启动版**：[`拾谱PICKSCORE-v0.46.0-Windows便携版.exe`](https://github.com/JSY114514/pickscore/releases/download/v0.46.0/PICKSCORE-v0.46.0-Windows-Portable.exe)（约 416 MB）。双击选一个目录解压（默认 `D:\拾谱PICKSCORE便携版`），完成页勾选「立即启动拾谱」；不写注册表、不带卸载器，整个文件夹可拷到 U 盘 / 别的电脑，之后双击文件夹里的 `启动拾谱.bat` 即可。
 - **手机（安卓 / iPhone）**：打开 <https://jsy114514.github.io/pickscore/app/>。安卓 Chrome 点「安装 App」；iPhone 用 Safari 点底部分享 →「添加到主屏幕」。与 App 一样独立窗口运行、离线可看谱/试听/跟弹和保存本机曲谱库。
 - **系统要求**：Windows 10 / 11 x64；macOS / Linux 目前请按 [INSTALL.md](INSTALL.md) 从源码运行。首次启动会加载模型，约 20–40 秒后可用。
 - 所有版本下载：[GitHub Releases · v0.46.0](https://github.com/JSY114514/pickscore/releases/tag/v0.46.0)
