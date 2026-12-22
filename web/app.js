@@ -2138,6 +2138,7 @@ function renderScore(abc){
   if (!('IntersectionObserver' in window)){
     pageMeta.forEach(function(_p, i){ paintPage(host.children[i]) });
     if (typeof vkbRender === 'function'){ try { vkbRender() } catch(e){} }   /* v0.30.0：试听键盘按新谱音频域重画 */
+    if (typeof practiceScoreChanged === 'function'){ try { practiceScoreChanged() } catch(e){} }   /* v0.45.0：换谱刷新最佳成绩 */
     if (typeof wfRender === 'function'){ try { wfRender() } catch(e){} }    /* v0.31.0：瀑布流回到静态预览 */
     return;
   }
@@ -2149,6 +2150,7 @@ function renderScore(abc){
   for (var i = 0; i < host.children.length; i++) scoreObserver.observe(host.children[i]);
   paintPage(host.children[0]);
   if (typeof vkbRender === 'function'){ try { vkbRender() } catch(e){} }
+  if (typeof practiceScoreChanged === 'function'){ try { practiceScoreChanged() } catch(e){} }   /* v0.45.0：换谱刷新最佳成绩 */
   if (typeof wfRender === 'function'){ try { wfRender() } catch(e){} }
 }
 
@@ -4788,8 +4790,10 @@ var PR_KEYMAP = (function(){
 var practice = {
   on: false, evs: [], judged: null, idx: 0,
   perfect: 0, good: 0, miss: 0, wrong: 0, combo: 0, maxCombo: 0,
-  oct: 3, win: 0.15, perfectWin: 0.05, tipTimer: null, flashTimer: null
+  oct: 3, win: 0.15, perfectWin: 0.05, tipTimer: null, flashTimer: null,
+  best: null, done: 0, skipped: 0, finished: false, missedT: []
 };
+var PR_BEST_KEY = 'ps_practice_best';     /* v0.45.0：按曲目保存最佳成绩（id 优先，未建档用 标题+音符指纹） */
 
 function practiceBase(){ return 12 * (practice.oct + 1) }   // oct=3 → C3 = 48
 
@@ -4800,6 +4804,59 @@ function practiceOctLabel(){
 
 function practiceDefaultTip(){
   return 'Z–M 低八度 · Q–U 高八度 · [ ] 换八度';
+}
+
+/* v0.45.0：练习成绩——每首曲各自记最佳准确率 / 最大连击（localStorage），
+   同曲再练只刷新不改最佳；A–B 循环每一遍单独计分、一起争最佳。 */
+function practiceStoreKey(){
+  if (state.scoreId) return 'id:' + state.scoreId;
+  var ns = state.notes || [];
+  var a = ns[0] || {}, b = ns[ns.length - 1] || {};
+  return 'tmp:' + (state.title || '未命名') + ':' + ns.length + ':' + (a.midi || 0) + ':' + (b.midi || 0) + ':' + (a.start || 0) + ':' + (b.start || 0);
+}
+function practiceAccuracy(){
+  var total = practice.perfect + practice.good + practice.miss + practice.wrong;
+  return total ? Math.round(100 * (practice.perfect + 0.65 * practice.good) / total) : null;
+}
+function practiceLoadBest(){
+  practice.best = null;
+  try {
+    var all = JSON.parse(localStorage.getItem(PR_BEST_KEY) || '{}') || {};
+    var b = all[practiceStoreKey()];
+    if (b && typeof b.acc === 'number'){
+      practice.best = { acc: b.acc, combo: b.combo || 0, runs: b.runs || 0, at: b.at || 0, lastAcc: b.lastAcc };
+    }
+  } catch(e){}
+}
+function practiceSaveBest(acc){
+  var key = practiceStoreKey(), all = {}, prev = null;
+  try { all = JSON.parse(localStorage.getItem(PR_BEST_KEY) || '{}') || {} } catch(e){}
+  prev = all[key] || null;
+  var improved = !prev || acc > prev.acc || (acc === prev.acc && practice.maxCombo > (prev.combo || 0));
+  var rec = {
+    acc: improved ? acc : prev.acc,
+    combo: improved ? practice.maxCombo : (prev.combo || 0),
+    runs: ((prev && prev.runs) || 0) + 1,
+    lastAcc: acc,
+    at: improved ? Date.now() : (prev.at || Date.now())
+  };
+  all[key] = rec;
+  try { localStorage.setItem(PR_BEST_KEY, JSON.stringify(all)) } catch(e){}
+  practice.best = { acc: rec.acc, combo: rec.combo, runs: rec.runs, at: rec.at, lastAcc: rec.lastAcc };
+  return improved;
+}
+function practiceFinish(){
+  if (practice.finished) return;
+  var acc = practiceAccuracy();
+  if (acc == null) return;
+  practice.finished = true;
+  var improved = practiceSaveBest(acc);
+  var msg = '本轮完成 · 准确率 ' + acc + '% · 最大连击 ' + practice.maxCombo;
+  if (practice.miss) msg += ' · 漏 ' + practice.miss;
+  if (improved) msg += ' · 新纪录';
+  practiceSetTip(msg, 0);
+  practiceFlash(!practice.miss && !practice.wrong);
+  practiceRender();
 }
 
 function practiceSetTip(t, keepMs){
@@ -4835,8 +4892,14 @@ function practiceRender(){
   set('prMiss', practice.miss);
   set('prWrong', practice.wrong);
   set('prCombo', practice.combo + (practice.combo > 0 && practice.combo === practice.maxCombo && practice.combo >= 10 ? ' 🔥' : ''));
-  var total = practice.perfect + practice.good + practice.miss + practice.wrong;
-  set('prAcc', total ? Math.round(100 * (practice.perfect + 0.65 * practice.good) / total) + '%' : '--');
+  var acc = practiceAccuracy();
+  set('prAcc', acc == null ? '--' : acc + '%');
+  var b = practice.best;
+  set('prBest', b ? (b.acc + '% · ' + b.combo + '连') : '--');
+  var be = document.getElementById('prBest');
+  if (be) be.title = b ? ('最佳 ' + b.acc + '% · 最大连击 ' + b.combo + ' · 已完成 ' + (b.runs || 0) + ' 遍 · 最近 ' + (b.lastAcc != null ? b.lastAcc + '%' : '--') + '；完成一轮后自动记录，同曲只留最好成绩') : '完成一轮后自动记录最佳成绩';
+  var rm = document.getElementById('prRetryMiss');
+  if (rm) rm.hidden = !(practice.finished && practice.missedT.length > 0);
   set('prOct', practiceOctLabel());
 }
 
@@ -4855,8 +4918,17 @@ function practiceArm(){
   practice.idx = 0;
   practice.perfect = practice.good = practice.miss = practice.wrong = 0;
   practice.combo = practice.maxCombo = 0;
+  practice.done = practice.skipped = 0;
+  practice.finished = false; practice.missedT = [];
+  practiceLoadBest();
   practiceSetTip('');
   practiceRender();
+}
+
+/* 新谱加载好 / 从曲谱库打开时（还没起播）：刷新该曲的最佳记录，不丢旧统计之外的会话状态 */
+function practiceScoreChanged(){
+  if (!practice.on || synth.playing) return;
+  practiceArm();
 }
 
 /* 中途打开练习：已经播过去的音不追认，从现在开始算 */
@@ -4864,6 +4936,7 @@ function practiceSkipTo(rel){
   var ke = practice.evs;
   while (practice.idx < ke.length && ke[practice.idx].t < rel - practice.win){
     practice.judged[practice.idx] = 1;
+    practice.skipped++;
     practice.idx++;
   }
 }
@@ -4884,6 +4957,7 @@ function practicePress(midi){
   }
   if (best >= 0){
     practice.judged[best] = 1;
+    practice.done++;
     if (bdt <= practice.perfectWin){
       practice.perfect++; practice.combo++;
       practiceSetTip('完美 · ' + midiName(midi), 900);
@@ -4900,6 +4974,7 @@ function practicePress(midi){
     practiceFlash(false);
   }
   practiceRender();
+  if (practice.done + practice.skipped >= ke.length) practiceFinish();
   return true;
 }
 
@@ -4911,11 +4986,14 @@ function practiceTick(rel){
   while (practice.idx < ke.length && ke[practice.idx].t < rel - w){
     if (!practice.judged[practice.idx]){
       practice.judged[practice.idx] = 2;
+      practice.done++;
+      practice.missedT.push(ke[practice.idx].t);
       practice.miss++; practice.combo = 0; changed = true;
     }
     practice.idx++;
   }
-  if (changed) practiceRender();
+  if (practice.done + practice.skipped >= ke.length) practiceFinish();
+  else if (changed) practiceRender();
 }
 
 function practiceFlashKey(midi){
@@ -4953,6 +5031,16 @@ function practiceReset(){
   else playNoteSequence();
 }
 
+/* v0.45.0：从本轮第一个漏音处重新练习（只算后面的音），不用整首重来 */
+function practiceRetryMiss(){
+  if (!practice.missedT.length || !state.notes || !state.notes.length) return;
+  var sec = Math.max(0, practice.missedT[0]);
+  if (synth.playing) stopAudio();
+  practiceArm();
+  var tok = synth.loadToken;
+  setTimeout(function(){ if (synth.loadToken === tok) playNoteSequence({ from: sec }) }, 110);
+}
+
 function practiceInit(){
   var on0 = false;
   try { on0 = localStorage.getItem('ps_practiceOn') === '1' } catch(e){}
@@ -4960,6 +5048,8 @@ function practiceInit(){
   if (chk) chk.addEventListener('change', function(){ practiceSetOn(chk.checked, true) });
   var rst = document.getElementById('prReset');
   if (rst) rst.addEventListener('click', practiceReset);
+  var rtm = document.getElementById('prRetryMiss');
+  if (rtm) rtm.addEventListener('click', practiceRetryMiss);
   practiceSetOn(on0, false);
   document.addEventListener('keydown', function(ev){
     if (!practice.on) return;
