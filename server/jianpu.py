@@ -30,6 +30,7 @@ KEY_TONIC = {"C": 0, "C#": 1, "Db": 1, "D": 2, "D#": 3, "Eb": 3, "E": 4, "F": 5,
 DIGIT_W = 15.0
 DIGIT_UP = 15.0      # 20px 字号的上伸
 ACC_W = 9.0          # 变音记号 ♭/♯/♮ 画在数字左上（12.5px），比旧版更大更清楚
+ARP_W = 8.0          # v0.42.0：宽和弦的琶音波浪线画在数字左侧，占位同变音记号
 DASH_W = 22.0
 DOT_W = 7.0
 GAP = 4.0
@@ -109,7 +110,7 @@ def _dur_symbol(beats: float):
 class _Item:
     __slots__ = ("digits", "accs", "octs", "midi", "fings", "nids", "under", "dot", "dashes",
                  "x", "w", "start", "end", "beat", "rest", "tie_from", "tie_to",
-                 "vel", "trip", "tupl", "tb", "orn", "gr", "gr_step", "voice", "lyric")
+                 "vel", "trip", "tupl", "tb", "orn", "gr", "gr_step", "voice", "lyric", "arp")
 
     def __init__(self):
         self.voice = 0                 # v0.39.0：同一只手一行内的声部号（0 = 旋律 / 主声部）
@@ -138,6 +139,7 @@ class _Item:
         self.orn = None
         self.gr = None
         self.gr_step = 11.0            # 倚音横向间距；前一音太近时由 render 收缩
+        self.arp = False               # v0.42.0：宽和弦（>手型上限）标琶音滚奏
 
 
 def _item_w(it):
@@ -150,12 +152,17 @@ def _item_w(it):
     w = DIGIT_W + (DOT_W if it.dot else 0) + it.dashes * DASH_W
     if any(a for a in acc):
         w += ACC_W
+    if getattr(it, "arp", False):
+        w += ARP_W
     return w
 
 
 def _acc_pad(it):
     acc = getattr(it, "accs", None) or []
-    return ACC_W if any(a for a in acc) else 0.0
+    pad = ACC_W if any(a for a in acc) else 0.0
+    if getattr(it, "arp", False):
+        pad += ARP_W          # 琶音波浪线占在数字左侧
+    return pad
 
 
 def _digit_x(it):
@@ -274,7 +281,7 @@ VOICE_MAX = 3       # v0.39.0：同一只手一小节内最多拆几个声部（
 VOICE_GAP = 12.0    # 声部之间的垂直间距（上一个声部的下伸 → 下一个声部的上伸）
 
 
-def _layout(notes, units_per_bar, tonic, rest=True, sub=4):
+def _layout(notes, units_per_bar, tonic, rest=True, sub=4, span_max=12):
     """一只手 → 每小节一个 item 列表。同时按下的音合成一个和弦。
 
     跨小节的延音按简谱规矩拆开（两段之间画延音弧），空出来的时间补 0（休止）。
@@ -347,6 +354,7 @@ def _layout(notes, units_per_bar, tonic, rest=True, sub=4):
             it.fings.append(g[6])
             it.nids.append(g[7])
         it.trip = next((g[4] for g in segs_ if g[4]), 0)
+        it.arp = bool(len(it.midi) > 1 and max(it.midi) - min(it.midi) > span_max)
         _tp = tupl_map.get(st, 0)
         it.tb = _tp[1] if _tp else 0
         it.tupl = _tp[0] if _tp else 0
@@ -797,6 +805,21 @@ def _draw_item(it, y, ink, draw_under=True, accent=None):
                 base = cy + 12.5
             for k in range(min(-octv, 3)):
                 p.append(f'<circle cx="{x+DIGIT_W/2:.1f}" cy="{base+k*DOT_STEP:.1f}" r="{DOT_R}" fill="{ink}"/>')
+    if getattr(it, "arp", False):
+        # v0.42.0：宽和弦（同手跨度 > 手型上限）左侧画竖向琶音波浪线 —— 表示滚奏，
+        # 不是要一只手同时摁住 11 度；x 已由 _acc_pad 让出 ARP_W 的位置。
+        xw = x - (ACC_W if any(it.accs) else 0.0) - ARP_W / 2.0
+        yt = _layer_y(it, y, _top_layer(it)) - 18.0
+        yb = y + 2.0
+        segn = max(4, int((yb - yt) / 5.0))
+        pts = [f'M{xw:.1f} {yt:.1f}']
+        for k in range(segn):
+            yy0 = yt + (yb - yt) * (k + 0.5) / segn
+            dx = 1.9 if (k % 2 == 0) else -1.9
+            pts.append(f'L{xw + dx:.1f} {yy0:.1f}')
+        pts.append(f'L{xw:.1f} {yb:.1f}')
+        p.append(f'<path d="{" ".join(pts)}" fill="none" stroke="{ink}" '
+                 f'stroke-width="1.15" stroke-linejoin="round" opacity=".82"/>')
     if draw_under:
         for l in range(it.under):
             yy = y + 8 + l * 4.6
@@ -1178,8 +1201,9 @@ def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
     elif hand == "left":
         right, left = left, []
 
-    mR = _layout(right, upb, tonic, sub=sub)
-    mL = _layout(left, upb, tonic, sub=sub) if two_staff else []
+    _span = HM.norm_span(hand_span)       # v0.42.0：宽和弦赶琶音（简谱 / ABC / XML 同一判据）
+    mR = _layout(right, upb, tonic, sub=sub, span_max=_span)
+    mL = _layout(left, upb, tonic, sub=sub, span_max=_span) if two_staff else []
     nb = max(len(mR), len(mL))
     if nb == 0:
         nb = 1
