@@ -1,0 +1,740 @@
+# -*- coding: utf-8 -*-
+"""拾谱 PICKSCORE · 自动版本检查 + 自动发布最新版
+
+默认（无参数）：检查并自动修正版本号 → 按需自动构建 Windows 安装包/便携版
+→ 推送 main → 同步手机 PWA 到 gh-pages → 建 tag/Release 并上传最新版安装包。
+
+常用：
+  python tools/release.py --check        # 只检查版本一致性/远端发布状态，不改文件
+  python tools/release.py --no-upload    # 只推源码和构建，不传大体积安装包
+  python tools/release.py --rebuild      # 强制重新打包 Windows 安装包
+  python tools/release.py --rebuild --force-upload   # 强制重打并重传 Release 资源
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import concurrent.futures
+import hashlib
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+import time
+from typing import Iterable
+
+import requests
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+SERVER = ROOT / "server"
+WEB = ROOT / "web"
+DIST = ROOT / "dist"
+BUILD = DIST / "_build"
+PACK_DIR = BUILD / "拾谱PICKSCORE"
+TOOLS7Z = DIST / "_tools" / "7Zip" / "7z.exe"
+ISCC = DIST / "_tools" / "InnoSetup" / "ISCC.exe"
+
+OWNER, REPO = "JSY114514", "pickscore"
+API = f"https://api.github.com/repos/{OWNER}/{REPO}"
+PAGES = f"https://{OWNER.lower()}.github.io/{REPO}"
+HDR_BASE = {
+    "User-Agent": "pickscore-auto-release",
+    "Accept": "application/vnd.github+json",
+}
+
+PWA_MAP = [
+    ("web/index.html", "app/index.html"),
+    ("web/app.js", "app/app.js"),
+    ("web/style.css", "app/style.css"),
+    ("web/manifest.webmanifest", "app/manifest.webmanifest"),
+    ("web/sw.js", "app/sw.js"),
+    ("web/vendor/abcjs-basic-min.js", "app/vendor/abcjs-basic-min.js"),
+    ("web/vendor/verovio-toolkit-wasm.js", "app/vendor/verovio-toolkit-wasm.js"),
+    ("web/icons/icon-192.png", "app/icons/icon-192.png"),
+    ("web/icons/icon-512.png", "app/icons/icon-512.png"),
+    ("web/icons/apple-touch-icon.png", "app/icons/apple-touch-icon.png"),
+]
+
+
+def log(msg: str, color: str | None = None) -> None:
+    print(msg, flush=True)
+
+
+def read_token(arg_token: str | None = None) -> str:
+    if arg_token:
+        return arg_token.strip()
+    env = (os.environ.get("GITHUB_TOKEN") or "").strip()
+    if env:
+        return env
+    for p in (ROOT / ".gh_token", SERVER / ".gh_token"):
+        if p.exists():
+            t = p.read_text(encoding="utf-8-sig").strip()
+            if t:
+                return t
+    raise SystemExit("未找到 GitHub Token：请设置 GITHUB_TOKEN，或放到 server/.gh_token")
+
+
+class GitHub:
+    def __init__(self, token: str):
+        self.s = requests.Session()
+        self.s.headers.update(HDR_BASE)
+        self.s.headers["Authorization"] = f"token {token}"
+
+    def req(self, method: str, url: str, *, retries: int = 5, timeout: int = 90, **kw):
+        last = None
+        for attempt in range(1, retries + 1):
+            try:
+                r = self.s.request(method, url, timeout=timeout, **kw)
+                if r.status_code in (429, 500, 502, 503, 504):
+                    last = RuntimeError(f"{r.status_code} {r.text[:160]}")
+                    time.sleep(min(2 * attempt, 10))
+                    continue
+                return r
+            except requests.RequestException as e:
+                last = e
+                log(f"  网络失败({attempt}/{retries}) {method} {url}: {type(e).__name__}")
+                time.sleep(min(2 * attempt, 10))
+        raise RuntimeError(f"{method} {url} 失败: {last}")
+
+    def json(self, method: str, path_or_url: str, **kw):
+        url = path_or_url if path_or_url.startswith("http") else API + path_or_url
+        r = self.req(method, url, **kw)
+        if r.status_code >= 400:
+            raise RuntimeError(f"{method} {url} -> {r.status_code}: {r.text[:260]}")
+        return r.json() if r.text else {}
+
+    def ref_sha(self, branch: str) -> tuple[str, str]:
+        ref = self.json("GET", f"/git/ref/heads/{branch}")
+        head = ref["object"]["sha"]
+        commit = self.json("GET", f"/git/commits/{head}")
+        return head, commit["tree"]["sha"]
+
+    def remote_tree(self, branch: str) -> tuple[str, str, dict[str, str]]:
+        head, tree_sha = self.ref_sha(branch)
+        tree = self.json("GET", f"/git/trees/{tree_sha}?recursive=1")
+        blobs = {x["path"]: x["sha"] for x in tree.get("tree", []) if x.get("type") == "blob"}
+        return head, tree_sha, blobs
+
+
+# ---------------- 版本检查与自动修正 ----------------
+
+def local_version() -> str:
+    src = (SERVER / "main.py").read_text(encoding="utf-8")
+    m = re.search(r'CACHE_VERSION\s*=\s*"([0-9]+(?:\.[0-9]+)+)"', src)
+    if not m:
+        raise SystemExit("server/main.py 缺少 CACHE_VERSION")
+    return m.group(1)
+
+
+def _sub_once(text: str, pattern: str, repl: str, flags: int = 0) -> str:
+    return re.sub(pattern, repl, text, count=1, flags=flags)
+
+
+def artifact_stats(ver: str) -> dict | None:
+    setup = DIST / f"拾谱PICKSCORE-v{ver}-Windows安装包.exe"
+    portable = DIST / f"拾谱PICKSCORE-v{ver}-Windows便携版.exe"
+    if not (setup.exists() and portable.exists()):
+        return None
+    mb = setup.stat().st_size / (1024 * 1024)
+    extract_gb = 1.3
+    try:
+        total = sum(p.stat().st_size for p in PACK_DIR.rglob("*") if p.is_file())
+        if total > 0:
+            extract_gb = round(total / (1024 ** 3), 1)
+    except Exception:
+        pass
+    return {"setup": setup, "portable": portable, "mb": mb, "gb": extract_gb}
+
+
+def check_versions(ver: str) -> list[str]:
+    issues: list[str] = []
+    main = (SERVER / "main.py").read_text(encoding="utf-8")
+    for label, pat in [
+        ("main.py FastAPI version", r'FastAPI\([^\n]*?version="([0-9.]+)"'),
+        ("main.py health version", r'"version"\s*:\s*"([0-9.]+)"'),
+    ]:
+        m = re.search(pat, main)
+        if not m or m.group(1) != ver:
+            issues.append(f"{label} = {m.group(1) if m else '缺失'}（应为 {ver}）")
+    idx = (WEB / "index.html").read_text(encoding="utf-8")
+    idx_vers = set(re.findall(r'\?v=([0-9]+\.[0-9]+\.[0-9]+)', idx))
+    idx_vers |= set(re.findall(r'id="verTag"[^>]*>v?([0-9]+\.[0-9]+\.[0-9]+)', idx))
+    idx_vers |= set(re.findall(r'拾谱 PICKSCORE · v?([0-9]+\.[0-9]+\.[0-9]+)', idx))
+    if idx_vers and idx_vers != {ver}:
+        issues.append(f"web/index.html 版本 = {sorted(idx_vers)}（应为 {ver}）")
+    sw = (WEB / "sw.js").read_text(encoding="utf-8")
+    m = re.search(r"pickscore-pwa-v([0-9]+\.[0-9]+\.[0-9]+)", sw)
+    if not m or m.group(1) != ver:
+        issues.append(f"web/sw.js 缓存版本 = {m.group(1) if m else '缺失'}（应为 {ver}）")
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    m = re.search(r"## 下载安装（v([0-9.]+)）", readme)
+    if not m or m.group(1) != ver:
+        issues.append(f"README 下载区版本 = {m.group(1) if m else '缺失'}（应为 {ver}）")
+    # 文档提醒（不阻塞）
+    for doc, label in [("研发日志.md", "研发日志"), ("技术说明书.md", "技术说明书")]:
+        p = ROOT / doc
+        if p.exists() and f"v{ver}" not in p.read_text(encoding="utf-8", errors="ignore"):
+            issues.append(f"提示：{label} 尚未出现 v{ver} 字样")
+    return issues
+
+
+def sync_versions(ver: str, *, stats: dict | None = None, quiet: bool = False) -> list[str]:
+    """把派生版本号与下载链接统一成 canonical ver；返回修改的文件。"""
+    changed: list[str] = []
+
+    def save_if(rel: str, old: str, new: str):
+        if old != new:
+            (ROOT / rel).write_text(new, encoding="utf-8")
+            changed.append(rel)
+
+    # main.py：所有版本字符串统一
+    rel = "server/main.py"
+    old = (ROOT / rel).read_text(encoding="utf-8")
+    new = old
+    new = re.sub(r'(FastAPI\([^\n]*?version=")[0-9]+\.[0-9]+\.[0-9]+(")', rf"\g<1>{ver}\g<2>", new)
+    new = re.sub(r'("version"\s*:\s*")[0-9]+\.[0-9]+\.[0-9]+(")', rf"\g<1>{ver}\g<2>", new)
+    new = re.sub(r"(拾谱后端 v)[0-9]+\.[0-9]+\.[0-9]+", rf"\g<1>{ver}", new)
+    new = re.sub(r"(拾谱后端 )[0-9]+\.[0-9]+\.[0-9]+( 启动)", rf"\g<1>{ver}\g<2>", new)
+    save_if(rel, old, new)
+
+    # web/index.html
+    rel = "web/index.html"
+    old = (ROOT / rel).read_text(encoding="utf-8")
+    new = old
+    new = re.sub(r"(\?v=)[0-9]+\.[0-9]+\.[0-9]+", rf"\g<1>{ver}", new)
+    new = re.sub(r'(id="verTag"[^>]*>v?)[0-9]+\.[0-9]+\.[0-9]+', rf"\g<1>{ver}", new)
+    new = re.sub(r"(拾谱 PICKSCORE · v?)[0-9]+\.[0-9]+\.[0-9]+", rf"\g<1>{ver}", new)
+    save_if(rel, old, new)
+
+    # web/sw.js
+    rel = "web/sw.js"
+    old = (ROOT / rel).read_text(encoding="utf-8")
+    new = re.sub(r"pickscore-pwa-v[0-9]+\.[0-9]+\.[0-9]+", f"pickscore-pwa-v{ver}", old)
+    save_if(rel, old, new)
+
+    # README 下载区
+    rel = "README.md"
+    old = (ROOT / rel).read_text(encoding="utf-8")
+    new = old
+    m = re.search(r"(## 下载安装（v)[0-9.]+(）.*?)(?=\n## |\Z)", new, flags=re.S)
+    if m:
+        section = m.group(0)
+        section = re.sub(r"v[0-9]+\.[0-9]+\.[0-9]+", f"v{ver}", section)
+        if stats:
+            mb_txt = str(int(round(stats["mb"])))
+            gb_txt = f"{stats['gb']:.1f}"
+            section = re.sub(r"约 [0-9]+(?:\.[0-9]+)? MB", f"约 {mb_txt} MB", section)
+            section = re.sub(r"解压后约 [0-9.]+ GB", f"解压后约 {gb_txt} GB", section)
+        new = new[:m.start()] + section + new[m.end():]
+    save_if(rel, old, new)
+
+    # 打包目录里的使用说明（若已存在）
+    note = PACK_DIR / "使用说明.txt"
+    if note.exists():
+        old = note.read_text(encoding="utf-8")
+        new = re.sub(r"v[0-9]+\.[0-9]+\.[0-9]+", f"v{ver}", old)
+        if stats:
+            new = re.sub(r"解压后约 [0-9.]+ GB", f"解压后约 {stats['gb']:.1f} GB", new)
+            new = re.sub(r"约 [0-9]+(?:\.[0-9]+)? GB", f"约 {stats['gb']:.1f} GB", new)
+        if new != old:
+            note.write_text(new, encoding="utf-8")
+            changed.append("dist/_build/拾谱PICKSCORE/使用说明.txt")
+    if changed and not quiet:
+        log("已自动同步版本信息：" + "、".join(changed))
+    return changed
+
+
+# ---------------- 推送 main ----------------
+
+def collect_local_files() -> dict[str, pathlib.Path]:
+    out: dict[str, pathlib.Path] = {}
+    skip_root_dirs = {
+        ".git", ".venv", "dist", "曲谱", "maestro", "node_modules", "__pycache__",
+        "tmp", "logs", "models", "bin", "_debug", "_ref", "cache",
+    }
+    skip_names = {
+        ".gh_token", "tmp_jianpu.html", "full_jianpu_preview.html", "Thumbs.db",
+        "desktop.ini", "settings.json", "_move.log",
+    }
+    skip_ext = {".pyc", ".onnx", ".pth", ".pt", ".log", ".err", ".exe", ".7z"}
+
+    def allowed(rel_parts: list[str], name: str) -> bool:
+        if name in skip_names or name.startswith(".gh_token"):
+            return False
+        if pathlib.Path(name).suffix.lower() in skip_ext:
+            return False
+        if rel_parts and rel_parts[0] in skip_root_dirs:
+            return False
+        # server 目录只推源码与文档，不推 .venv/tmp/模型/缓存/本地数据
+        if rel_parts and rel_parts[0] == "server":
+            if len(rel_parts) >= 2 and rel_parts[1] in {
+                ".venv", "tmp", "logs", "models", "bin", "_debug", "_ref", "cache",
+                "scores", "shares", "__pycache__",
+            }:
+                return False
+            if len(rel_parts) == 1 and (name.startswith("_") or name == ".gh_token"):
+                return False
+        if len(rel_parts) >= 2 and rel_parts[0] == "tools" and "node_modules" in rel_parts:
+            return False
+        return True
+
+    for p in ROOT.rglob("*"):
+        if not p.is_file():
+            continue
+        rel = p.relative_to(ROOT)
+        parts = list(rel.parts[:-1])
+        if not allowed(parts, p.name):
+            continue
+        out["/".join(rel.parts)] = p
+    return out
+
+
+def git_blob_sha(path: pathlib.Path) -> str:
+    data = path.read_bytes()
+    h = hashlib.sha1()
+    h.update(f"blob {len(data)}\0".encode())
+    h.update(data)
+    return h.hexdigest()
+
+
+def push_main(gh: GitHub, ver: str) -> str:
+    head, tree_sha, remote = gh.remote_tree("main")
+    files = collect_local_files()
+    entries = []
+    uploaded = 0
+    for rel, path in sorted(files.items()):
+        try:
+            sha = git_blob_sha(path)
+        except OSError as e:
+            log(f"  跳过不可读文件 {rel}: {e}")
+            continue
+        if remote.get(rel) == sha:
+            continue
+        data = path.read_bytes()
+        if len(data) > 95 * 1024 * 1024:
+            log(f"  跳过超过 95MB 的单文件 {rel}（{len(data)/1048576:.0f} MB）")
+            continue
+        blob = gh.json("POST", "/git/blobs", json={
+            "content": base64.b64encode(data).decode(), "encoding": "base64"
+        })
+        entries.append({"path": rel, "mode": "100644", "type": "blob", "sha": blob["sha"]})
+        uploaded += 1
+        log(f"  + {rel}")
+    if not entries:
+        log("main 已是最新（无需提交）")
+        return head
+    tree = gh.json("POST", "/git/trees", json={"base_tree": tree_sha, "tree": entries})
+    commit = gh.json("POST", "/git/commits", json={
+        "message": f"v{ver} 自动发布：同步最新版（{uploaded} 个文件）",
+        "tree": tree["sha"], "parents": [head],
+    })
+    r = gh.req("PATCH", f"{API}/git/refs/heads/main", json={
+        "sha": commit["sha"], "force": False
+    })
+    if r.status_code >= 400:
+        raise RuntimeError(f"更新 main 失败 {r.status_code}: {r.text[:240]}")
+    log(f"已推送 main：{uploaded} 个文件，提交 {commit['sha'][:7]}")
+    return commit["sha"]
+
+
+# ---------------- PWA 同步 ----------------
+
+def publish_pwa(gh: GitHub, ver: str) -> None:
+    r = gh.req("GET", f"{API}/git/ref/heads/gh-pages")
+    if r.status_code == 404:
+        log("gh-pages 分支不存在，跳过手机 PWA 同步")
+        return
+    if r.status_code >= 400:
+        raise RuntimeError(f"读取 gh-pages 失败: {r.status_code}")
+    changed = 0
+    for src_rel, dest in PWA_MAP:
+        src = ROOT / src_rel
+        data = src.read_bytes()
+        local_sha = git_blob_sha(src)
+        cur = gh.req("GET", f"{API}/contents/{dest}", params={"ref": "gh-pages"})
+        sha_val = cur.json().get("sha") if cur.status_code == 200 else None
+        if sha_val == local_sha:
+            continue
+        body = {"message": f"v{ver} 自动同步手机 PWA：{src.name}",
+                "content": base64.b64encode(data).decode(), "branch": "gh-pages"}
+        if sha_val:
+            body["sha"] = sha_val
+        put = gh.req("PUT", f"{API}/contents/{dest}", json=body, timeout=180)
+        if put.status_code not in (200, 201):
+            raise RuntimeError(f"PWA 推送 {dest} 失败 {put.status_code}: {put.text[:200]}")
+        changed += 1
+        log(f"  PWA + {dest}")
+    log("手机 PWA 已最新" if changed == 0 else f"手机 PWA 已同步 {changed} 个文件")
+
+
+# ---------------- 构建 Windows 安装包 / 便携版 ----------------
+
+def needs_build(ver: str, force: bool = False) -> tuple[bool, str]:
+    setup = DIST / f"拾谱PICKSCORE-v{ver}-Windows安装包.exe"
+    portable = DIST / f"拾谱PICKSCORE-v{ver}-Windows便携版.exe"
+    if force:
+        return True, "--rebuild"
+    if not (setup.exists() and portable.exists()):
+        return True, "当前版本安装包不存在"
+    exe_mtime = min(setup.stat().st_mtime, portable.stat().st_mtime)
+    latest_src = 0.0
+    latest_name = ""
+    for base in (WEB,):
+        for p in base.rglob("*"):
+            if p.is_file() and p.stat().st_mtime > latest_src:
+                latest_src, latest_name = p.stat().st_mtime, str(p.relative_to(ROOT))
+    for p in SERVER.glob("*.py"):
+        if p.name.startswith("_") or p.name.startswith("bench"):
+            continue
+        if p.stat().st_mtime > latest_src:
+            latest_src, latest_name = p.stat().st_mtime, str(p.relative_to(ROOT))
+    if latest_src > exe_mtime:
+        return True, f"源码更新更晚（{latest_name}）"
+    return False, "安装包已是最新"
+
+
+def render_iss(tpl_name: str, ver: str, stats_gb: float) -> pathlib.Path:
+    tpl = (ROOT / "tools" / tpl_name).read_text(encoding="utf-8")
+    outbase = (f"拾谱PICKSCORE-v{ver}-Windows安装包" if "portable" not in tpl_name
+               else f"拾谱PICKSCORE-v{ver}-Windows便携版")
+    repl = {
+        "{{VERSION}}": ver,
+        "{{OUTBASE}}": outbase,
+        "{{EXTRACT_GB}}": f"{stats_gb:.1f}",
+        "{{NEED_APP_MB}}": "2200",
+        "{{NEED_TMP_MB}}": "700",
+    }
+    for k, v in repl.items():
+        tpl = tpl.replace(k, v)
+    dest = BUILD / tpl_name.replace(".tpl", "")
+    dest.write_text(tpl, encoding="utf-8-sig")
+    return dest
+
+
+def build_windows(ver: str) -> dict:
+    if not PACK_DIR.exists():
+        raise SystemExit(
+            f"未找到打包目录 {PACK_DIR}。请先保留 dist/_build/拾谱PICKSCORE 运行环境后再自动构建。"
+        )
+    for exe in (TOOLS7Z, ISCC):
+        if not exe.exists():
+            raise SystemExit(f"缺少构建工具：{exe}")
+    log("开始自动构建 Windows 安装包（约 5–8 分钟）…")
+
+    # 1) 把最新 web 与 server 代码同步进打包目录
+    web_dst = PACK_DIR / "web"
+    if web_dst.exists():
+        shutil.rmtree(web_dst)
+    shutil.copytree(WEB, web_dst)
+    srv_dst = PACK_DIR / "server"
+    srv_dst.mkdir(parents=True, exist_ok=True)
+    for p in SERVER.glob("*.py"):
+        if p.name.startswith("_") or p.name.startswith("bench"):
+            continue
+        shutil.copy2(p, srv_dst / p.name)
+    for extra in ("README.md", "requirements.txt"):
+        if (SERVER / extra).exists():
+            shutil.copy2(SERVER / extra, srv_dst / extra)
+    for d in ("cache", "logs", "scores", "shares", "tmp", "bin"):
+        q = srv_dst / d
+        if q.exists():
+            shutil.rmtree(q)
+        q.mkdir(parents=True, exist_ok=True)
+    # 清理 __pycache__ / pyc
+    for q in PACK_DIR.rglob("__pycache__"):
+        if q.is_dir():
+            shutil.rmtree(q, ignore_errors=True)
+    for q in PACK_DIR.rglob("*.pyc"):
+        q.unlink(missing_ok=True)
+
+    # 2) 体积估算（解压后）
+    total = sum(p.stat().st_size for p in PACK_DIR.rglob("*") if p.is_file())
+    gb = round(total / (1024 ** 3), 1)
+
+    # 3) 更新使用说明里的版本与体积
+    note = PACK_DIR / "使用说明.txt"
+    if note.exists():
+        txt = note.read_text(encoding="utf-8")
+        txt = re.sub(r"v[0-9]+\.[0-9]+\.[0-9]+", f"v{ver}", txt)
+        txt = re.sub(r"解压后约 [0-9.]+ GB", f"解压后约 {gb:.1f} GB", txt)
+        txt = re.sub(r"约 [0-9]+(?:\.[0-9]+)? GB", f"约 {gb:.1f} GB", txt)
+        note.write_text(txt, encoding="utf-8")
+
+    # 4) 7z 归档（从打包目录内部打包，避免多套一层）
+    archive = BUILD / "PICKSCORE.7z"
+    if archive.exists():
+        archive.unlink()
+    items = [p.name for p in PACK_DIR.iterdir() if p.name != "服务器"]
+    log("7z 压缩中…")
+    with open(BUILD / "7z_pack.log", "wb") as logf:
+        subprocess.run(
+            [str(TOOLS7Z), "a", "-t7z", "-mx=5", "-mmt=16", str(archive), *items],
+            cwd=str(PACK_DIR), stdout=logf, stderr=subprocess.STDOUT, check=True,
+        )
+    log(f"7z 归档完成：{archive.stat().st_size / 1048576:.2f} MB")
+
+    # 5) 生成 iss 并编译两个安装包
+    results = {}
+    for tpl, label in (("installer.iss.tpl", "安装包"), ("portable.iss.tpl", "便携版")):
+        iss = render_iss(tpl, ver, gb)
+        log(f"编译 {label}…")
+        with open(BUILD / f"iscc_{label}.log", "wb") as logf:
+            subprocess.run(
+                [str(ISCC), str(iss)], cwd=str(BUILD),
+                stdout=logf, stderr=subprocess.STDOUT, check=True,
+            )
+        exe = DIST / f"拾谱PICKSCORE-v{ver}-Windows{label}.exe"
+        if not exe.exists():
+            raise RuntimeError(f"编译后未找到 {exe}")
+        results[label] = exe
+        log(f"完成 {label}：{exe.name}（{exe.stat().st_size / 1048576:.2f} MB）")
+    return results
+
+
+# ---------------- Release & 上传 ----------------
+
+def release_body(ver: str, stats: dict) -> str:
+    mb = int(round(stats["mb"]))
+    gb = f"{stats['gb']:.1f}"
+    return f"""## 拾谱 PICKSCORE v{ver}
+
+> 自动发布 · {time.strftime('%Y-%m-%d %H:%M')}（UTC+8）
+
+### 下载
+- **Windows 一键安装包（推荐）**：`PICKSCORE-v{ver}-Windows-Setup.exe`（约 {mb} MB，解压后约 {gb} GB）。
+- **Windows 便携一键启动版**：`PICKSCORE-v{ver}-Windows-Portable.exe`（约 {mb} MB，不写注册表、不带卸载器）。
+- **手机（安卓 / iPhone）PWA**：<{PAGES}/app/>（Chrome「安装 App」/ Safari「添加到主屏幕」）。
+
+### 说明
+- 安装包已内置 Python 3.11、模型与 ffmpeg，无需另装环境；目标盘建议预留 2 GB。
+- 源码与完整文档：<https://github.com/{OWNER}/{REPO}>
+"""
+
+
+def sha256_file(path: pathlib.Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def ensure_release(gh: GitHub, ver: str, body: str) -> dict:
+    tag = f"v{ver}"
+    r = gh.req("GET", f"{API}/releases/tags/{tag}")
+    if r.status_code == 200:
+        rel = r.json()
+        if rel.get("body") != body or rel.get("name") != f"v{ver}":
+            rel = gh.json("PATCH", f"/releases/{rel['id']}", json={
+                "name": f"v{ver}", "body": body, "make_latest": "true",
+            })
+        return rel
+    if r.status_code != 404:
+        raise RuntimeError(f"查询 Release 失败 {r.status_code}: {r.text[:200]}")
+    # 建 tag（若不存在）
+    tr = gh.req("GET", f"{API}/git/ref/tags/{tag}")
+    if tr.status_code == 404:
+        head, _ = gh.ref_sha("main")
+        gh.json("POST", "/git/refs", json={"ref": f"refs/tags/{tag}", "sha": head})
+    log(f"新建 Release {tag}")
+    return gh.json("POST", "/releases", json={
+        "tag_name": tag, "target_commitish": "main", "name": f"v{ver}",
+        "body": body, "draft": False, "prerelease": False, "make_latest": "true",
+    })
+
+
+def upload_asset(gh: GitHub, upload_url: str, file: pathlib.Path, name: str, sha: str) -> None:
+    upload_url = upload_url.split("{", 1)[0]
+    size_mb = file.stat().st_size / 1048576
+    for attempt in range(1, 4):
+        try:
+            with open(file, "rb") as f:
+                r = requests.post(
+                    upload_url, params={"name": name},
+                    headers={
+                        "Authorization": gh.s.headers["Authorization"],
+                        "User-Agent": HDR_BASE["User-Agent"],
+                        "Accept": "application/vnd.github+json",
+                        "Content-Type": "application/octet-stream",
+                        "Content-Length": str(file.stat().st_size),
+                    },
+                    data=f, timeout=(30, 3600),
+                )
+            if r.status_code in (201, 200):
+                digest = (r.json().get("digest") or "")
+                if digest and digest != f"sha256:{sha}":
+                    raise RuntimeError(f"上传后 digest 不一致: {digest}")
+                log(f"  ✓ 上传 {name}（{size_mb:.1f} MB）")
+                return
+            log(f"  上传 {name} 失败 {r.status_code}（{attempt}/3）: {r.text[:160]}")
+        except Exception as e:
+            log(f"  上传 {name} 异常（{attempt}/3）: {type(e).__name__}: {e}")
+        time.sleep(5 * attempt)
+    raise RuntimeError(f"上传 {name} 连续失败")
+
+
+def publish_release(gh: GitHub, ver: str, stats: dict, *, force_upload=False, no_upload=False) -> bool:
+    tag = f"v{ver}"
+    body = release_body(ver, stats)
+    rel = ensure_release(gh, ver, body)
+    desired = [
+        (stats["setup"], f"PICKSCORE-v{ver}-Windows-Setup.exe"),
+        (stats["portable"], f"PICKSCORE-v{ver}-Windows-Portable.exe"),
+    ]
+    existing = {a["name"]: a for a in rel.get("assets", [])}
+    to_upload = []
+    for local, asset_name in desired:
+        sha = sha256_file(local)
+        cur = existing.get(asset_name)
+        if (cur and cur.get("state") == "uploaded"
+                and cur.get("digest") == f"sha256:{sha}" and not force_upload):
+            log(f"Release 资源已是最新：{asset_name}")
+            continue
+        if cur:
+            gh.req("DELETE", f"{API}/releases/assets/{cur['id']}")
+            log(f"已删除旧资源 {asset_name}")
+        to_upload.append((local, asset_name, sha))
+    if not to_upload:
+        return True
+    if no_upload:
+        log("--no-upload：跳过上传 Release 安装包")
+        return True
+    log(f"开始上传 {len(to_upload)} 个 Release 资源（大文件约 10 分钟）…")
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as ex:
+        futs = [ex.submit(upload_asset, gh, rel["upload_url"], p, n, s)
+                for p, n, s in to_upload]
+        for fut in futs:
+            fut.result()
+    return True
+
+
+# ---------------- 检查模式 ----------------
+
+def run_check(gh: GitHub | None, ver: str) -> int:
+    log(f"本地版本：v{ver}")
+    issues = check_versions(ver)
+    if issues:
+        log("版本检查发现问题：")
+        for x in issues:
+            log("  ! " + x)
+    else:
+        log("版本一致性：通过（main.py / index.html / sw.js / README 全部一致）")
+    stats = artifact_stats(ver)
+    if stats:
+        log(f"本地安装包：Setup {stats['mb']:.1f} MB、Portable、解压约 {stats['gb']:.1f} GB")
+    else:
+        log("本地安装包：当前版本尚未构建")
+    need, why = needs_build(ver)
+    log(f"是否需要重建：{'是（' + why + '）' if need else '否（' + why + '）'}")
+
+    if gh:
+        try:
+            rr = gh.req("GET", f"{API}/releases/latest")
+            if rr.status_code == 200:
+                latest = rr.json()
+                log(f"GitHub 最新 Release：{latest.get('tag_name')}")
+            elif rr.status_code == 404:
+                log("GitHub 最新 Release：暂无")
+            r = gh.req("GET", f"{API}/releases/tags/v{ver}")
+            if r.status_code == 200:
+                rel = r.json()
+                names = {a["name"]: a for a in rel.get("assets", [])}
+                for local_name, asset_name in (
+                    (stats["setup"] if stats else None, f"PICKSCORE-v{ver}-Windows-Setup.exe"),
+                    (stats["portable"] if stats else None, f"PICKSCORE-v{ver}-Windows-Portable.exe"),
+                ):
+                    a = names.get(asset_name)
+                    if not a:
+                        log(f"  Release 资源缺失：{asset_name}")
+                        issues.append(f"Release 缺少 {asset_name}")
+                    elif local_name and a.get("digest") != f"sha256:{sha256_file(local_name)}":
+                        log(f"  Release 资源哈希不一致：{asset_name}")
+                        issues.append(f"Release 资源哈希不一致：{asset_name}")
+                    else:
+                        log(f"  Release 资源正常：{asset_name}（{a.get('size', 0)/1048576:.1f} MB）")
+            else:
+                log(f"v{ver} 的 Release 尚未创建")
+                issues.append(f"缺少 Release v{ver}")
+            # main 差异 count
+            head, _, remote = gh.remote_tree("main")
+            files = collect_local_files()
+            diff = sum(1 for rel, p in files.items() if remote.get(rel) != git_blob_sha(p))
+            log(f"main 待推送文件：{diff} 个")
+        except Exception as e:
+            log(f"远端检查失败：{type(e).__name__}: {e}")
+            issues.append("远端检查失败")
+    hard = [x for x in issues if not x.startswith("提示：")]
+    return 1 if hard else 0
+
+
+# ---------------- 主流程 ----------------
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="拾谱 PICKSCORE 自动版本检查与发布")
+    ap.add_argument("--check", action="store_true", help="只检查，不修改/不推送")
+    ap.add_argument("--no-upload", action="store_true", help="不向 Release 上传安装包")
+    ap.add_argument("--rebuild", action="store_true", help="强制重新构建安装包")
+    ap.add_argument("--force-upload", action="store_true", help="即使哈希一致也重新上传 Release 资源")
+    ap.add_argument("--no-pwa", action="store_true", help="跳过 gh-pages 手机 PWA 同步")
+    ap.add_argument("--no-push", action="store_true", help="不推送 main")
+    ap.add_argument("--token", default="", help="GitHub Token（默认读 env / .gh_token）")
+    args = ap.parse_args()
+
+    ver = local_version()
+
+    if args.check:
+        gh = None
+        try:
+            gh = GitHub(read_token(args.token))
+        except SystemExit as e:
+            log(str(e))
+        return run_check(gh, ver)
+
+    gh = GitHub(read_token(args.token))
+    log(f"=== 拾谱自动发布 v{ver} ===")
+
+    # 1) 先同步代码里的版本号（不含体积）
+    sync_versions(ver)
+
+    # 2) 需要时自动构建
+    need, why = needs_build(ver, force=args.rebuild)
+    if need:
+        log(f"触发自动打包：{why}")
+        build_windows(ver)
+    else:
+        log(f"跳过打包：{why}")
+
+    # 3) 构建后再同步体积/下载链接到 README 与使用说明
+    stats = artifact_stats(ver)
+    if stats:
+        sync_versions(ver, stats=stats)
+
+    # 4) 推 main
+    if not args.no_push:
+        log("同步源码到 GitHub main…")
+        push_main(gh, ver)
+    else:
+        log("--no-push：跳过 main 推送")
+
+    # 5) 同步手机 PWA
+    if not args.no_pwa:
+        log("同步手机 PWA（gh-pages /app/）…")
+        publish_pwa(gh, ver)
+
+    # 6) 发布 Release + 上传最新版
+    if not stats:
+        log("当前版本没有本地安装包，跳过 Release 上传")
+        return 1
+    log("检查/发布 GitHub Release…")
+    publish_release(gh, ver, stats, force_upload=args.force_upload, no_upload=args.no_upload)
+
+    log("")
+    log(f"完成：源码已同步，Release v{ver}：https://github.com/{OWNER}/{REPO}/releases/tag/v{ver}")
+    log(f"手机 PWA：{PAGES}/app/")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
