@@ -4295,6 +4295,7 @@ function stopAudio(){
   var vw = document.getElementById('vkbWrap');
   if (vw) vw.classList.remove('sticky');
   if (typeof vkbClear === 'function'){ try { vkbClear() } catch(e){} }
+  if (typeof practiceClearTargets === 'function'){ try { practiceClearTargets() } catch(e){} }
   if (typeof wfClear === 'function'){ try { wfClear() } catch(e){} }
   try { followStop() } catch(e){}
   syncPlayBtn();
@@ -4916,7 +4917,7 @@ function playNoteSequence(opt){
   synth.gR = gR; synth.gL = gL;
   applyHandVolume();
 
-  var t0 = ctx.currentTime + 0.20;
+  var t0 = ctx.currentTime + 0.20 + ((typeof practice !== 'undefined' && practice && practice.on) ? PR_LEAD : 0);
   var clickBuf = makeClickBuffer(ctx);
   var perBar = (state.timeSig && state.timeSig.beats) || 4;
   var beatGrid = tm.barLen / perBar;            /* 一拍 = 几格 */
@@ -5204,6 +5205,7 @@ function vkbRender(){
   });
   if (rl) rl.textContent = '88 键 · A0 – C8';
   if (typeof midiPaintHeld === 'function') midiPaintHeld();   /* v0.51.0：重画键盘后恢复 MIDI 按住高亮 */
+  if (typeof practicePaintTargets === 'function' && typeof practice !== 'undefined' && practice) practicePaintTargets(practice.rel, true);   /* v0.52.0：恢复跟练目标键 */
 }
 
 /* 重击脉冲（v0.30.1）：同一个键每被弹响一次都重播 hit 动画，重复音不再是「一直亮着」。 */
@@ -5327,12 +5329,15 @@ function vkbInit(){
   if (typeof practiceInit === 'function') practiceInit();
 }
 
-/* ---------- 7.6.1 跟弹练习（v0.44.0 · 虫虫钢琴式跟弹打分） ----------
+/* ---------- 7.6.1 跟弹练习（v0.44.0 · 虫虫钢琴式跟弹打分；v0.52.0 目标引导 + 毫秒反馈） ----------
    打开「跟弹练习」后：
    · 电脑键盘：Z–M = 起始八度 C–B，Q–U = 高一个八度 C–B（再往右 I O P 到 E）；
      [ / ] 整体降 / 升八度；也可以用鼠标 / 触摸直接点 88 键键盘。
    · 每按一个键用当前音色试音，并和这次试听排程（synth.keyEvs，同一份亮键 / 发声数据）
      里最近的未判定音比对：±50ms 内「完美」，±150ms 内「不错」，超时没按「漏」，按错音「错」。
+   · v0.52.0：起播前 0.8 秒预备；键盘提前 1 秒标出下一个要弹的键（临近变实线呼吸），HUD 显示
+     「下一个」音名 / 和弦与倒计时；判定提示带偏快 / 偏慢毫秒数和错音应弹音名；HUD 增加进度条；
+     漏音与错音都计入「错音重练」（从最早错处重新播放，中途即可点）。
    · 暂停时 AudioContext 冻结，时间轴也冻结，键盘评分暂停；重新播放自动重开一轮。
    纯前端，不依赖后端。 */
 var PR_KEYMAP = (function(){
@@ -5344,11 +5349,13 @@ var PR_KEYMAP = (function(){
   ['KeyI','Digit9','KeyO','Digit0','KeyP'].forEach(function(c, i){ m[c] = 24 + i });
   return m;
 })();
+var PR_LEAD = 0.8;   /* v0.52.0：跟练起播预备时间（秒），让第一个音前有反应余地 */
 var practice = {
   on: false, evs: [], judged: null, idx: 0,
   perfect: 0, good: 0, miss: 0, wrong: 0, combo: 0, maxCombo: 0,
   oct: 3, win: 0.15, perfectWin: 0.05, tipTimer: null, flashTimer: null,
-  best: null, done: 0, skipped: 0, finished: false, missedT: []
+  best: null, done: 0, skipped: 0, finished: false, missedT: [], badT: [],
+  rel: null, tgt: {}, tgtPainted: {}, nextText: '', lastJudge: null, scrollSig: ''
 };
 var PR_BEST_KEY = 'ps_practice_best';     /* v0.45.0：按曲目保存最佳成绩（id 优先，未建档用 标题+音符指纹） */
 
@@ -5375,6 +5382,115 @@ function practiceStoreKey(){
 function practiceAccuracy(){
   var total = practice.perfect + practice.good + practice.miss + practice.wrong;
   return total ? Math.round(100 * (practice.perfect + 0.65 * practice.good) / total) : null;
+}
+function practiceGrade(acc){
+  if (acc == null) return '--';
+  if (acc >= 95) return 'S';
+  if (acc >= 88) return 'A';
+  if (acc >= 78) return 'B';
+  if (acc >= 65) return 'C';
+  return 'D';
+}
+
+/* v0.52.0：下一个要弹的音（同刻多音 = 和弦，全部列出）与倒计时 */
+function practiceNextInfo(rel){
+  var ke = practice.evs || [], i, m;
+  if (practice.finished) return { text: '本轮完成', keys: [] };
+  if (!ke.length) return { text: '--', keys: [] };
+  var j = practice.idx || 0;
+  while (j < ke.length && practice.judged && practice.judged[j]) j++;
+  if (j >= ke.length) return { text: '--', keys: [] };
+  var t0 = ke[j].t, ms = [];
+  for (i = j; i < ke.length && ke[i].t <= t0 + 0.045; i++){
+    if (practice.judged && practice.judged[i]) continue;
+    ms.push(ke[i].midi);
+  }
+  ms.sort(function(a, b){ return a - b });
+  var uniq = [];
+  for (i = 0; i < ms.length; i++) if (!uniq.length || uniq[uniq.length - 1] !== ms[i]) uniq.push(ms[i]);
+  var nm = uniq.slice(0, 4).map(midiName).join(' + ') + (uniq.length > 4 ? ' +…' : '');
+  if (rel != null && !practice.finished){
+    var dt = t0 - rel;
+    if (dt > 0.06) nm += ' · ' + dt.toFixed(1) + 's';
+    else if (dt >= -practice.win) nm += ' · 现在';
+  }
+  return { text: nm, keys: uniq };
+}
+
+function practiceSetTargetEl(midi, state, force){
+  var els = vkb.el && vkb.el[midi];
+  if (!els || !els.length) return;
+  var on = state > 0, now = state === 2;
+  for (var i = 0; i < els.length; i++){
+    var el = els[i];
+    if (force || el.classList.contains('tgt') !== on) el.classList.toggle('tgt', on);
+    if (force || el.classList.contains('tgtNow') !== now) el.classList.toggle('tgtNow', now);
+  }
+}
+function practiceClearTargets(){
+  var old = practice.tgtPainted || {}, k;
+  for (k in old) if (old.hasOwnProperty(k)) practiceSetTargetEl(+k, 0, false);
+  practice.tgtPainted = {}; practice.tgt = {}; practice.scrollSig = '';
+}
+/* 手机窄屏 88 键要横向滚动：目标键在可视区外时，把键盘滚到能看见目标的位置（同一组目标只滚一次，不抢手动滚动） */
+function practiceScrollTargets(){
+  var box = document.getElementById('vkb');
+  if (!box || box.scrollWidth <= box.clientWidth + 4) return;
+  var br = box.getBoundingClientRect(), left = Infinity, right = -Infinity, any = false, k;
+  for (k in practice.tgt) if (practice.tgt.hasOwnProperty(k)){
+    var els = vkb.el && vkb.el[k];
+    if (!els || !els.length) continue;
+    var r = els[0].getBoundingClientRect();
+    if (!r.width) continue;
+    if (r.left < left) left = r.left;
+    if (r.right > right) right = r.right;
+    any = true;
+  }
+  if (!any) return;
+  if (left >= br.left + 18 && right <= br.right - 18) return;
+  var center = (left + right) / 2 - br.left + box.scrollLeft;
+  var maxLeft = Math.max(0, box.scrollWidth - box.clientWidth);
+  var to = Math.max(0, Math.min(maxLeft, center - box.clientWidth / 2));
+  try { if (box.scrollTo) box.scrollTo({ left: to, behavior: 'smooth' }); else box.scrollLeft = to; }
+  catch(e){ try { box.scrollLeft = to } catch(e2){} }
+}
+/* 每帧调用：把未来 1.05 秒内未判定的音标在 88 键键盘上（临近判定窗口的变实线呼吸）；
+   同时刷新 HUD 的「下一个」文本。force=true 用于键盘 DOM 重画后恢复高亮。 */
+function practicePaintTargets(rel, force){
+  var ke = practice.evs || [], want = {}, i, m, st, n = 0;
+  if (practice.on && !practice.finished && rel != null){
+    var look = rel + 1.05, low = rel - practice.win - 0.02;
+    for (i = practice.idx || 0; i < ke.length; i++){
+      if (ke[i].t > look) break;
+      if (practice.judged && practice.judged[i]) continue;
+      if (ke[i].t < low) continue;
+      m = ke[i].midi;
+      st = (ke[i].t - rel <= 0.16) ? 2 : 1;
+      if (!want[m] || st > want[m]){ if (!want[m]) n++; want[m] = st; }
+      if (n >= 16) break;
+    }
+  }
+  var old = practice.tgtPainted || {}, k;
+  for (k in old) if (old.hasOwnProperty(k) && want[k] == null) practiceSetTargetEl(+k, 0, false);
+  for (k in want) if (want.hasOwnProperty(k)) practiceSetTargetEl(+k, want[k], !!force);
+  practice.tgt = want;
+  practice.tgtPainted = want;
+  if (practice.on && !practice.finished){
+    var sig = [];
+    for (k in want) if (want.hasOwnProperty(k)) sig.push(k);
+    sig = sig.sort(function(a, b){ return a - b }).join(',');
+    if (sig && sig !== practice.scrollSig){
+      practice.scrollSig = sig;
+      practiceScrollTargets();
+    }
+  }
+  var info = practiceNextInfo(rel);
+  var nx = document.getElementById('prNext');
+  if (nx && practice.nextText !== info.text){
+    nx.textContent = info.text;
+    nx.title = practice.finished ? '本轮已完成' : (info.text === '--' ? '播放后这里会提示下一个要弹的音' : '下一个要弹：' + info.text);
+    practice.nextText = info.text;
+  }
 }
 function practiceLoadBest(){
   practice.best = null;
@@ -5409,8 +5525,9 @@ function practiceFinish(){
   if (acc == null) return;
   practice.finished = true;
   var improved = practiceSaveBest(acc);
-  var msg = '本轮完成 · 准确率 ' + acc + '% · 最大连击 ' + practice.maxCombo;
+  var msg = '本轮完成 · 准确率 ' + acc + '% · 最大连击 ' + practice.maxCombo + ' · 评级 ' + practiceGrade(acc);
   if (practice.miss) msg += ' · 漏 ' + practice.miss;
+  if (practice.wrong) msg += ' · 错 ' + practice.wrong;
   if (improved) msg += ' · 新纪录';
   practiceSetTip(msg, 0);
   practiceFlash(!practice.miss && !practice.wrong);
@@ -5445,6 +5562,11 @@ function practiceFlash(ok){
 
 function practiceRender(){
   var set = function(id, v){ var el = document.getElementById(id); if (el) el.textContent = v };
+  var total = (practice.evs || []).length;
+  var progN = practice.finished ? total : Math.min(total, (practice.done || 0) + (practice.skipped || 0));
+  set('prProg', progN + '/' + total);
+  var pf = document.getElementById('prProgFill');
+  if (pf) pf.style.width = (total ? Math.round(100 * progN / total) : 0) + '%';
   set('prPerfect', practice.perfect);
   set('prGood', practice.good);
   set('prMiss', practice.miss);
@@ -5457,7 +5579,11 @@ function practiceRender(){
   var be = document.getElementById('prBest');
   if (be) be.title = b ? ('最佳 ' + b.acc + '% · 最大连击 ' + b.combo + ' · 已完成 ' + (b.runs || 0) + ' 遍 · 最近 ' + (b.lastAcc != null ? b.lastAcc + '%' : '--') + '；完成一轮后自动记录，同曲只留最好成绩') : '完成一轮后自动记录最佳成绩';
   var rm = document.getElementById('prRetryMiss');
-  if (rm) rm.hidden = !(practice.finished && practice.missedT.length > 0);
+  if (rm){
+    var badN = (practice.missedT ? practice.missedT.length : 0) + (practice.badT ? practice.badT.length : 0);
+    rm.hidden = !badN;
+    rm.title = badN ? '从本轮第一个漏音 / 错音处重新播放（只练这一处往后）' : '没有漏音或错音';
+  }
   var po = document.getElementById('prOct');
   if (po){
     if (typeof midi !== 'undefined' && midi.connected){
@@ -5468,11 +5594,33 @@ function practiceRender(){
       po.title = '电脑键盘与屏幕琴键的八度范围（[ / ] 切换）';
     }
   }
+  practicePaintTargets(practice.rel, false);
 }
 
-/* 取这次试听里「耳朵能听见的」音：被独奏 / 音量 0 关掉的那只手不算任务 */
+/* 取这次试听里「耳朵能听见的」音：被独奏 / 音量 0 关掉的那只手不算任务。
+   v0.52.0：还没起播（synth.keyEvs 为空）时按当前谱面临时推导一份预览排程，
+   让 HUD 的进度 / 下一个音在按播放前就能看到；真正起播时 vkbArm 会用 synth.keyEvs 重新 Arm。 */
 function practiceArm(){
   var ke = (synth.keyEvs || []).slice();
+  if (!ke.length && state.notes && state.notes.length && typeof playbackTimeline === 'function' && typeof buildEvents === 'function' && typeof prepareEvents === 'function'){
+    try {
+      var tl = playbackTimeline(), all = buildEvents(state.notes, tl.tm);
+      var hmode = state.handMode || 'both';
+      var evs = prepareEvents(all, 0, hmode);
+      var ab = synth.loop ? getABRange(tl.tm, tl.bars) : null;
+      if (ab){
+        var evsLoop = [];
+        for (var li = 0; li < evs.length; li++){
+          var le = evs[li], lAbs = le.t;
+          if (lAbs >= ab.lb - 1e-4) continue;
+          if (le.dur > ab.lb - lAbs) le.dur = Math.max(0.05, ab.lb - lAbs);
+          evsLoop.push(le);
+        }
+        evs = evsLoop;
+      }
+      ke = evs.map(function(e){ return { t: e.t, e: e.t + Math.max(0.14, e.dur), midi: e.midi, hand: evHand(e) } });
+    } catch(e0){}
+  }
   var hl = (typeof handLevels === 'function') ? handLevels() : { R: 1, L: 1 };
   ke = ke.filter(function(ev){
     if (ev.hand === 1) return hl.R > 0.001;
@@ -5486,7 +5634,10 @@ function practiceArm(){
   practice.perfect = practice.good = practice.miss = practice.wrong = 0;
   practice.combo = practice.maxCombo = 0;
   practice.done = practice.skipped = 0;
-  practice.finished = false; practice.missedT = [];
+  practice.finished = false; practice.missedT = []; practice.badT = [];
+  practice.rel = null; practice.lastJudge = null; practice.nextText = '';
+  practice.scrollSig = '';
+  practiceClearTargets();
   practiceLoadBest();
   practiceSetTip('');
   practiceRender();
@@ -5508,38 +5659,72 @@ function practiceSkipTo(rel){
   }
 }
 
+/* v0.52.0：错音时找最近的未判定音（±0.75 秒内给应弹提示；更远则找接下来 1.5 秒内最近的一个），
+   把它的时间记进 badT，错音重练就能从这一处开始。 */
+function practiceBadTime(rel){
+  var ke = practice.evs, near = -1, nd = 1e9, next = -1, ntd = 1e9;
+  for (var i = practice.idx || 0; i < ke.length; i++){
+    var d = ke[i].t - rel;
+    if (practice.judged && practice.judged[i]) continue;
+    if (d > 1.5) break;
+    if (d < -0.75) continue;
+    if (Math.abs(d) < nd){ nd = Math.abs(d); near = i }
+    if (d >= -practice.win && d < ntd){ ntd = d; next = i }
+  }
+  var pick = near >= 0 ? near : next;
+  var hint = (near >= 0 && nd <= 0.75) ? ke[near].midi : -1;
+  var t = pick >= 0 ? ke[pick].t : Math.max(0, rel);
+  if (t >= 0){
+    var dup = false;
+    for (var j = 0; j < practice.badT.length; j++) if (Math.abs(practice.badT[j] - t) < 0.03){ dup = true; break }
+    if (!dup) practice.badT.push(t);
+  }
+  return hint;
+}
+
 function practicePress(midi){
   if (!practice.on || !synth.playing || synth.paused || !practice.evs.length) return false;
   var ctx = audioCtx;
   if (!ctx) return false;
   var rel = ctx.currentTime - synth.t0;
-  var ke = practice.evs, best = -1, bdt = 1e9, w = practice.win;
-  for (var i = 0; i < ke.length; i++){
+  var ke = practice.evs;
+  if (rel < ke[0].t - practice.win) return false;   /* 起播预备 / 长休止前按键只试音，不判错 */
+  var best = -1, bdt = 1e9, w = practice.win;
+  /* 只扫下标指针前方 ±w 的未判定事件（已漏 / 已判的都在 idx 之前或被标记） */
+  for (var i = practice.idx || 0; i < ke.length; i++){
+    if (ke[i].t > rel + w) break;
     if (practice.judged[i]) continue;
-    var dt = ke[i].t - rel;
-    if (dt < -w || dt > w) continue;
+    if (ke[i].t < rel - w) continue;
     if (ke[i].midi !== midi) continue;
-    var ad = Math.abs(dt);
+    var ad = Math.abs(ke[i].t - rel);
     if (ad < bdt){ bdt = ad; best = i }
   }
   if (best >= 0){
     practice.judged[best] = 1;
     practice.done++;
+    var dt = ke[best].t - rel, ms = Math.round(dt * 1000);
+    var timing = '';
+    if (Math.abs(ms) >= 5) timing = ' · ' + (ms > 0 ? '偏快 ' : '偏慢 ') + Math.abs(ms) + 'ms';
     if (bdt <= practice.perfectWin){
       practice.perfect++; practice.combo++;
-      practiceSetTip('完美 · ' + midiName(midi), 900);
+      practice.lastJudge = { kind: 'perfect', midi: midi, ms: ms, at: rel, target: ke[best].midi };
+      practiceSetTip('完美 · ' + midiName(midi) + timing, 1000);
       practiceFlash(true);
     } else {
       practice.good++; practice.combo++;
-      practiceSetTip('不错 · ' + midiName(midi), 900);
+      practice.lastJudge = { kind: 'good', midi: midi, ms: ms, at: rel, target: ke[best].midi };
+      practiceSetTip('不错 · ' + midiName(midi) + timing, 1000);
       practiceFlash(true);
     }
     if (practice.combo > practice.maxCombo) practice.maxCombo = practice.combo;
   } else {
     practice.wrong++; practice.combo = 0;
-    practiceSetTip('没对上拍 · ' + midiName(midi), 900);
+    var hint = practiceBadTime(rel);
+    practice.lastJudge = { kind: 'wrong', midi: midi, ms: null, at: rel, target: hint };
+    practiceSetTip('没对上拍 · ' + midiName(midi) + (hint >= 0 ? ' · 应弹 ' + midiName(hint) : ''), 1000);
     practiceFlash(false);
   }
+  practice.rel = rel;
   practiceRender();
   if (practice.done + practice.skipped >= ke.length) practiceFinish();
   return true;
@@ -5549,6 +5734,7 @@ function practiceTick(rel){
   if (!practice.on) return;
   var ke = practice.evs;
   if (!ke.length) return;
+  practice.rel = rel;
   var changed = false, w = practice.win;
   while (practice.idx < ke.length && ke[practice.idx].t < rel - w){
     if (!practice.judged[practice.idx]){
@@ -5561,6 +5747,7 @@ function practiceTick(rel){
   }
   if (practice.done + practice.skipped >= ke.length) practiceFinish();
   else if (changed) practiceRender();
+  else practicePaintTargets(rel, false);
 }
 
 function practiceFlashKey(midi){
@@ -5580,6 +5767,10 @@ function practiceSetOn(on, persist){
   var chk = document.getElementById('practiceChk'), bar = document.getElementById('prBar');
   if (chk && chk.checked !== practice.on) chk.checked = practice.on;
   if (bar) bar.hidden = !practice.on;
+  if (!practice.on){
+    practice.rel = null;
+    practiceClearTargets();
+  }
   practiceRender();
   if (practice.on && !vkb.on) vkbSetOn(true, true);     // 没键盘时打开练习：顺手把 88 键亮出来
   if (practice.on){
@@ -5598,10 +5789,12 @@ function practiceReset(){
   else playNoteSequence();
 }
 
-/* v0.45.0：从本轮第一个漏音处重新练习（只算后面的音），不用整首重来 */
+/* v0.45.0：从本轮第一个漏音处重新练习（只算后面的音），不用整首重来
+   v0.52.0：错音和漏音一起算，取最早的一处；中途出现错音后按钮即可点。 */
 function practiceRetryMiss(){
-  if (!practice.missedT.length || !state.notes || !state.notes.length) return;
-  var sec = Math.max(0, practice.missedT[0]);
+  var times = (practice.missedT || []).concat(practice.badT || []);
+  if (!times.length || !state.notes || !state.notes.length) return;
+  var sec = Math.max(0, Math.min.apply(null, times));
   if (synth.playing) stopAudio();
   practiceArm();
   var tok = synth.loadToken;
