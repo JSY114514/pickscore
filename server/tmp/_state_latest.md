@@ -18,7 +18,7 @@
 - 产物：`D:\拾谱\dist\拾谱PICKSCORE-v0.46.0-Windows安装包.exe`（896.5 MB）、`...便携版.exe`（896.5 MB）；源归档 `D:\拾谱\dist\_build\PICKSCORE.7z`（892 MB，无顶层目录）；脚本 `installer.iss` / `portable.iss`。
 - 结构：嵌入 `PICKSCORE.7z` + `7z.exe` + `7z.dll`，`CurStepChanged(ssPostInstall)` 解压并校验退出码；安装包默认 `D:\拾谱PICKSCORE`、带快捷方式/卸载；便携版默认 `D:\拾谱PICKSCORE便携版`、不写注册表/无卸载。
 - 验证：静默安装 223 s / 39,039 文件 / 3.60 GB；便携解压 225 s / 39,037 文件 / 3.59 GB；内置 python 启动 `/api/health` = 0.46.0，`/` = 200。
-- 文档：README 新增「下载安装（v0.46.0）」；GitHub Release v0.46.0 上传两个 EXE；main 补推 v0.46.0。
+- 文档：README 新增「下载安装（v0.46.0）」；GitHub Release v0.46.0 已上传（资源名 ASCII：PICKSCORE-v0.46.0-Windows-Setup.exe / PICKSCORE-v0.46.0-Windows-Portable.exe，GitHub 会去掉中文资源名导致重名）；main 已推 v0.46.0（20/20）。_push_v46.py、_upload_portable_v46.py 在 server/tmp/。
 
 ## 上一版 · 2026-12-22 · v0.45.0 跟弹练习 2.0（最佳成绩 + 错音重练 + A–B 循环）
 
