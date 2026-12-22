@@ -400,9 +400,19 @@ input[type=text]::placeholder{color:var(--faint)}
 /* v0.49.0：线程数 / 进程数手动选择 */
 .perfrow{margin-top:12px;padding:13px 16px 12px;border-radius:14px;grid-template-columns:repeat(auto-fit,minmax(170px,220px))}
 .perfrow .ctl>span{font-size:11.5px}
-.perfnote{grid-column:1/-1;font-size:11.5px;line-height:1.6;color:var(--faint);min-height:1em}
+.perfnote{grid-column:1/-1;font-size:11.5px;line-height:1.62;color:var(--faint);min-height:1em;display:flex;flex-direction:column;gap:5px}
 .perfnote b{color:var(--muted);font-weight:600}
 .perfnote.warn{color:#F2C97D}
+.perfnote .perf-help{color:var(--faint);line-height:1.7}
+.perfnote .perf-hw,.perfnote .perf-load,.perfnote .perf-status,.perfnote .perf-cap{padding:6px 9px;border-radius:8px;background:rgba(255,255,255,.035);border:1px solid rgba(255,255,255,.06)}
+.perfnote .perf-cap{color:#FFB3A7;background:rgba(255,120,100,.08);border-color:rgba(255,120,100,.22)}
+.perfnote .perf-status{color:var(--muted)}
+.perf-badge{display:inline-block;margin-left:3px;padding:0 7px;border-radius:999px;font-size:10.5px;font-weight:600;line-height:1.75;border:1px solid transparent;white-space:nowrap}
+.perf-badge.ok{color:#8FE3B0;background:rgba(80,200,140,.12);border-color:rgba(80,200,140,.3)}
+.perf-badge.warn{color:#F2C97D;background:rgba(242,201,125,.12);border-color:rgba(242,201,125,.32)}
+.perf-badge.danger{color:#FF9B9B;background:rgba(255,120,120,.12);border-color:rgba(255,120,120,.35)}
+.perf-warnline{margin-top:4px;color:#F2C97D;line-height:1.55}
+.perfrow select option:disabled{color:#667085}
 
 /* ===================== 边界说明 ===================== */
 .limits{margin:64px auto 80px}
