@@ -1,9 +1,18 @@
-# 拾谱 PICKSCORE · 上下文检查点（v0.43.0 当前）
+# 拾谱 PICKSCORE · 上下文检查点（v0.44.0 当前）
 
 > 用途：上下文被压缩 / 换会话时，先读这一份就能接着干。
 > 更新时间：2026-12-21（v0.32.0 瀑布流 2.0：预渲染贴图渲染器 + 跟播提前排页，纯前端；文档 / PDF / 推送已同步）
 
-## 最新 · 2026-12-22 · v0.43.0 整体项目优化（性能 / 工程化 / 文档口径）
+## 最新 · 2026-12-22 · v0.44.0 跟弹练习（电脑键盘 / 88 键点击 + 实时评分）
+
+- **目标**：对齐虫虫钢琴的跟弹练习，听完自己弹并实时打分。
+- **前端**：`web/app.js` 新增 §7.6.1（在 vkbInit 之后、瀑布流之前）：`PR_KEYMAP`（KeyZ..KeyM=0..11，KeyQ..KeyU=12..23，KeyI..KeyP=24..28）、`practice` 状态、`practiceArm/practiceSkipTo/practicePress/practiceTick/practiceReset/practiceSetOn/practiceInit`；`vkbArm` 调 `practiceArm`，`vkbInit` 调 `practiceInit`，`pianoTick` 旁新增 `practiceTick`，`vkb` pointerdown 调 `practicePress`。
+- **UI**：`web/index.html` `#vkbWrap` 加 `#practiceChk` 与 `#prBar`（准确率/完美/不错/漏/错/连击/八度/提示/重来）；`web/style.css` 加 `.prbar` 与手机适配。
+- **判定**：`synth.keyEvs` 过滤独奏/静音手后排序；±50 ms 完美、±150 ms 不错、超时漏、错音错；准确率=(完美+0.65×不错)/总数；暂停冻结；每轮 `vkbArm` 重置；中途开启跳过已播音。
+- **测试**：`_v44_practice_test.js` 14/14；`node --check app.js`；`_test_perf_cache.py` 11/11。
+- **版本**：`_bump.py 0.44.0`；`_doc_v44.py` + `_md2html.py` + PDF；`_push_v44.py`。
+
+## 上一版 · 2026-12-22 · v0.43.0 整体项目优化（性能 / 工程化 / 文档口径）
 
 - **后端性能**：`main.py` 新增 `_SCORE_META_CACHE`（key=路径，value=((mtime_ns,size), meta)，持有 `_SCORE_META_LOCK`），`_score_meta` 命中缓存直接返回副本；`api_scores` 清僵尸项；`score_save` 音频去重改用 `_score_meta`；`api_score_get` 返回 `Response(p.read_bytes(), media_type="application/json; charset=utf-8")`。
 - **传输压缩**：`_SmartGZipMiddleware(GZipMiddleware)`，≥1 KB 响应 gzip(level=6)，`/api/sample/` 直接透传不压缩；实测单谱 1,475,721 B → 108,268 B。
