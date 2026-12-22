@@ -2951,6 +2951,10 @@ function followStart(ctx, t0, base){
     proHighlight(t);
     if (typeof pianoTick === 'function') pianoTick(ctx.currentTime - t0);   /* v0.30.0：试听键盘亮键 */
     if (typeof practiceTick === 'function') practiceTick(ctx.currentTime - t0);   /* v0.44.0：跟弹漏音 / 统计 */
+    if (typeof practice !== 'undefined' && practice && practice.waiting){
+      follow.raf = 0;   /* v0.53.0：等音模式冻住时钟，先停掉跟播 rAF，弹对后 practiceWaitDone() 重新 followStart */
+      return;
+    }
     if (typeof wfTick === 'function') wfTick(ctx.currentTime - t0);         /* v0.31.0：瀑布流下落音符 */
     follow.raf = raf(tick);
   }
@@ -4255,6 +4259,12 @@ function pauseAudio(){
 function resumeAudio(){
   if (!synth.playing || !synth.paused || !audioCtx) return;
   synth.paused = false;
+  /* v0.53.0：等音暂停后按了暂停再继续 → 直接放行这一拍，避免时钟恢复但练习还停在等音状态 */
+  if (typeof practice !== 'undefined' && practice && practice.waiting){
+    practice.waiting = false;
+    var b0 = document.getElementById('prBar');
+    if (b0) b0.classList.remove('pr-wait');
+  }
   try { audioCtx.resume() } catch(e){}
   followStart(audioCtx, synth.t0, synth.base);
   syncPlayBtn();
@@ -4296,6 +4306,9 @@ function stopAudio(){
   if (vw) vw.classList.remove('sticky');
   if (typeof vkbClear === 'function'){ try { vkbClear() } catch(e){} }
   if (typeof practiceClearTargets === 'function'){ try { practiceClearTargets() } catch(e){} }
+  if (typeof practiceWaitAbort === 'function'){ try { practiceWaitAbort() } catch(e){} }
+  if (ctx && ctx.state === 'suspended'){ try { ctx.resume() } catch(e){} }   /* 等音停住时按停止：别把 AudioContext 留在挂起态 */
+  if (typeof practiceHeatMark === 'function'){ try { practiceHeatMark(null) } catch(e){} }
   if (typeof wfClear === 'function'){ try { wfClear() } catch(e){} }
   try { followStop() } catch(e){}
   syncPlayBtn();
@@ -4979,6 +4992,12 @@ function playNoteSequence(opt){
     src.start(t); src.stop(t + 0.09);
   }
 
+  /* v0.53.0：跟练起播预备拍——预备 0.8 秒里响两声木鱼（后一声略重），耳朵跟着做准备 */
+  if (typeof practice !== 'undefined' && practice && practice.on && PR_LEAD >= 0.76){
+    click(t0 - 0.8, false);
+    click(t0 - 0.4, true);
+  }
+
   function voice(e){
     var pick = pickSample(ctx, T, tb, e.midi);
     var buf = pick.buf, rate = pick.rate || 1;
@@ -5350,14 +5369,19 @@ var PR_KEYMAP = (function(){
   return m;
 })();
 var PR_LEAD = 0.8;   /* v0.52.0：跟练起播预备时间（秒），让第一个音前有反应余地 */
+var PR_HEAT_MAX = 12; /* v0.53.0：分段热力条最多切成 12 段（按小节合并） */
 var practice = {
   on: false, evs: [], judged: null, idx: 0,
   perfect: 0, good: 0, miss: 0, wrong: 0, combo: 0, maxCombo: 0,
   oct: 3, win: 0.15, perfectWin: 0.05, tipTimer: null, flashTimer: null,
   best: null, done: 0, skipped: 0, finished: false, missedT: [], badT: [],
-  rel: null, tgt: {}, tgtPainted: {}, nextText: '', lastJudge: null, scrollSig: ''
+  rel: null, tgt: {}, tgtPainted: {}, nextText: '', lastJudge: null, scrollSig: '',
+  hand: 'both', waitOn: false, waiting: false, waitT: 0, errTimes: [],
+  heatSig: '', heatCur: -2
 };
 var PR_BEST_KEY = 'ps_practice_best';     /* v0.45.0：按曲目保存最佳成绩（id 优先，未建档用 标题+音符指纹） */
+var PR_HAND_KEY = 'ps_practiceHand';      /* v0.53.0：练习范围 双手 / 右手 / 左手 */
+var PR_WAIT_KEY = 'ps_practiceWait';      /* v0.53.0：等音模式（到音自动停住，弹对再继续） */
 
 function practiceBase(){ return 12 * (practice.oct + 1) }   // oct=3 → C3 = 48
 
@@ -5369,6 +5393,231 @@ function practiceOctLabel(){
 function practiceDefaultTip(){
   if (typeof midi !== 'undefined' && midi.connected) return 'MIDI 键盘直连 · 按键即评分 · 电脑键盘 Z–M / Q–U 也可用';
   return 'Z–M 低八度 · Q–U 高八度 · [ ] 换八度';
+}
+function practiceIdleTip(){
+  return (practice.waiting && practice.waitOn) ? practiceWaitPrompt() : practiceDefaultTip();
+}
+function practiceWaitPrompt(){
+  var ex = practiceExpectedInfo(practice.rel != null ? practice.rel : practice.waitT);
+  return '等你弹 · ' + (ex.text || '下一个音');
+}
+
+/* v0.53.0：找当前该弹的音（±0.75 秒内最近未判定音；更远找 1.5 秒内最近的未来音），
+   同刻 ±0.05 秒视为和弦，返回音名文本（最多 4 个 + …）。 */
+function practiceExpectedInfo(rel){
+  var ke = practice.evs || [], near = -1, nd = 1e9, next = -1, ntd = 1e9, i;
+  for (i = practice.idx || 0; i < ke.length; i++){
+    var d = ke[i].t - rel;
+    if (practice.judged && practice.judged[i]) continue;
+    if (d > 1.5) break;
+    if (d < -0.75) continue;
+    if (Math.abs(d) < nd){ nd = Math.abs(d); near = i }
+    if (d >= -practice.win && d < ntd){ ntd = d; next = i }
+  }
+  var pick = near >= 0 ? near : next;
+  if (pick < 0) return { midi: -1, text: '', t: Math.max(0, rel), idx: -1 };
+  var t0 = ke[pick].t, ms = [], j;
+  for (j = practice.idx || 0; j < ke.length; j++){
+    if (ke[j].t > t0 + 0.05) break;
+    if (ke[j].t < t0 - 0.05) continue;
+    if (practice.judged && practice.judged[j]) continue;
+    ms.push(ke[j].midi);
+  }
+  ms.sort(function(a, b){ return a - b });
+  var uniq = [];
+  for (j = 0; j < ms.length; j++) if (!uniq.length || uniq[uniq.length - 1] !== ms[j]) uniq.push(ms[j]);
+  var text = uniq.slice(0, 4).map(midiName).join(' + ') + (uniq.length > 4 ? ' +…' : '');
+  return { midi: ke[pick].midi, text: text, t: t0, idx: pick };
+}
+
+/* v0.53.0：练习范围（双手 / 右手 / 左手；没选的那只手仍作为伴奏播放） */
+function practiceSetHand(v, persist){
+  practice.hand = (v === 'right' || v === 'left') ? v : 'both';
+  var sel = document.getElementById('prHandSel');
+  if (sel && sel.value !== practice.hand) sel.value = practice.hand;
+  if (persist){ try { localStorage.setItem(PR_HAND_KEY, practice.hand) } catch(e){} }
+  if (!practice.on) return;
+  if (practice.waiting) practiceWaitAbort();
+  if (synth.playing && !synth.paused){
+    var b = Math.max(0, (typeof follow !== 'undefined' && follow.bar >= 0) ? follow.bar : 0);
+    stopAudio();
+    var tok = synth.loadToken;
+    setTimeout(function(){ if (synth.loadToken === tok) playNoteSequence({ fromBar: b }) }, 120);
+  } else {
+    practiceArm();
+    if (synth.playing && audioCtx && !synth.paused) practiceSkipTo(audioCtx.currentTime - synth.t0);
+  }
+  var emptyRange = practice.on && !synth.playing && !synth.pending && !practice.evs.length;
+  practiceSetTip(emptyRange ? '当前练习范围没有可弹的音 · 换「练习」范围或谱面分谱'
+    : ('练习范围 → ' + (practice.hand === 'right' ? '右手（左手伴奏）' : (practice.hand === 'left' ? '左手（右手伴奏）' : '双手'))), emptyRange ? 0 : 1300);
+}
+
+/* v0.53.0：等音模式开关；中途关掉会把停住的那一拍放行 */
+function practiceSetWait(on, persist){
+  practice.waitOn = !!on;
+  var chk = document.getElementById('prWaitChk');
+  if (chk && chk.checked !== practice.waitOn) chk.checked = practice.waitOn;
+  if (persist){ try { localStorage.setItem(PR_WAIT_KEY, practice.waitOn ? '1' : '0') } catch(e){} }
+  if (!practice.waitOn && practice.waiting){
+    practiceWaitDone();
+    practiceSetTip('等音模式已关闭 · 继续播放', 1100);
+    practiceRender();
+  } else if (practice.on){
+    practiceSetTip(practice.waitOn ? '等音模式：到每个音自动停住，弹对再继续（漏音不再计时）' : '', 1700);
+  }
+}
+
+/* v0.53.0：分段练习——按小节把曲子切成最多 12 段，错过的段落显示热力色，点一下循环重练这一小段 */
+function practiceBarsInfo(){
+  if (!state.notes || !state.notes.length) return null;
+  var tl = playbackTimeline(), tm = tl.tm, bars = Math.max(1, tl.bars | 0);
+  var starts = [], i;
+  for (i = 0; i <= bars; i++) starts.push(tm.tOf(i * tm.barLen));
+  var segN = Math.min(PR_HEAT_MAX, bars), segs = [];
+  for (i = 0; i < segN; i++){
+    var b0 = Math.floor(i * bars / segN), b1 = Math.floor((i + 1) * bars / segN) - 1;
+    if (b1 < b0) b1 = b0;
+    segs.push({ i: i, b0: b0, b1: b1, t0: starts[b0], t1: starts[Math.min(bars, b1 + 1)] });
+  }
+  return { bars: bars, segs: segs, starts: starts };
+}
+function practiceBarAtAbs(info, t){
+  var st = info.starts, bars = info.bars;
+  if (t <= st[0]) return 0;
+  if (t >= st[bars]) return bars - 1;
+  var lo = 0, hi = bars;
+  while (lo < hi - 1){ var m = (lo + hi) >> 1; if (st[m] <= t) lo = m; else hi = m; }
+  return Math.min(bars - 1, Math.max(0, lo));
+}
+function practiceSegOfBar(info, bar){
+  for (var i = 0; i < info.segs.length; i++) if (bar >= info.segs[i].b0 && bar <= info.segs[i].b1) return i;
+  return -1;
+}
+function practiceRecordErr(relT){
+  if (relT == null || relT < 0) return;
+  var base = (synth && synth.base) || 0, abs = base + relT;
+  var arr = practice.errTimes || (practice.errTimes = []);
+  for (var i = 0; i < arr.length; i++) if (Math.abs(arr[i] - abs) < 0.03) return;
+  arr.push(abs);
+  if (arr.length > 400) arr.splice(0, arr.length - 400);
+}
+function practiceHeatMark(rel){
+  var box = document.getElementById('prHeat');
+  if (!box || box.hidden) return;
+  var cur = -1;
+  if (practice.on && !practice.finished && rel != null && state.notes && state.notes.length){
+    try {
+      var info = practiceBarsInfo(), base = (synth && synth.base) || 0;
+      cur = practiceSegOfBar(info, practiceBarAtAbs(info, base + rel));
+    } catch(e){}
+  }
+  if (cur === practice.heatCur) return;
+  practice.heatCur = cur;
+  var kids = box.children;
+  for (var i = 0; i < kids.length; i++){
+    var on = (+kids[i].getAttribute('data-seg')) === cur;
+    if (kids[i].classList.contains('cur') !== on) kids[i].classList.toggle('cur', on);
+  }
+}
+function practiceHeatRender(){
+  var box = document.getElementById('prHeat');
+  if (!box) return;
+  var info = null;
+  try { info = practiceBarsInfo(); } catch(e){}
+  if (!practice.on || !practice.evs || !practice.evs.length || !info || !info.segs.length){
+    box.hidden = true; practice.heatSig = ''; practice.heatCur = -2; return;
+  }
+  box.hidden = false;
+  var counts = [], i;
+  for (i = 0; i < info.segs.length; i++) counts.push(0);
+  var errs = practice.errTimes || [];
+  for (i = 0; i < errs.length; i++){
+    var b = practiceBarAtAbs(info, errs[i]);
+    var s = practiceSegOfBar(info, b);
+    if (s >= 0) counts[s]++;
+  }
+  var sig = info.bars + '|' + counts.join(',');
+  if (sig !== practice.heatSig){
+    practice.heatSig = sig; practice.heatCur = -2;
+    var html = '';
+    for (i = 0; i < info.segs.length; i++){
+      var sg = info.segs[i], c = counts[i];
+      var cls = 'pr-seg' + (c >= 2 ? ' e2' : (c === 1 ? ' e1' : ''));
+      var rng = sg.b1 > sg.b0 ? ('第 ' + (sg.b0 + 1) + '–' + (sg.b1 + 1) + ' 小节') : ('第 ' + (sg.b0 + 1) + ' 小节');
+      var tip = rng + (c ? (' · ' + c + ' 处失误') : ' · 无失误') + ' · 点击循环重练这一段';
+      html += '<button type="button" class="' + cls + '" data-seg="' + i + '" style="flex-grow:' + (sg.b1 - sg.b0 + 1) +
+              '" title="' + tip + '" aria-label="' + tip + '"></button>';
+    }
+    box.innerHTML = html;
+  }
+  practiceHeatMark(practice.rel);
+}
+function practicePlaySegment(idx){
+  if (!state.notes || !state.notes.length) return;
+  var info = practiceBarsInfo(), sg = info && info.segs[idx];
+  if (!sg) return;
+  var la = document.getElementById('loopA'), lb = document.getElementById('loopB'), lc = document.getElementById('loopChk');
+  if (la) la.value = String(sg.b0 + 1);
+  if (lb) lb.value = String(sg.b1 + 1);
+  if (lc) lc.checked = true;
+  synth.loop = true;
+  if (synth.playing || synth.pending) stopAudio();
+  var tok = synth.loadToken;
+  practiceSetTip('循环重练 ' + (sg.b1 > sg.b0 ? ('第 ' + (sg.b0 + 1) + '–' + (sg.b1 + 1) + ' 小节') : ('第 ' + (sg.b0 + 1) + ' 小节')) + ' · 再点其他段可切换', 1800);
+  setTimeout(function(){ if (synth.loadToken === tok) playNoteSequence({ fromBar: sg.b0 }) }, 110);
+}
+
+/* v0.53.0：等音模式——到下一个音自动冻住 AudioContext（音频时钟、已排音符、高亮一起停），
+   弹对目标音（和弦要全按完）才恢复；按错只提示应弹什么，不记漏音。 */
+function practiceWaitChordRemain(){
+  var ke = practice.evs || [], t0 = practice.waitT, i;
+  for (i = practice.idx || 0; i < ke.length; i++){
+    if (ke[i].t > t0 + 0.05) break;
+    if (ke[i].t < t0 - 0.05) continue;
+    if (!(practice.judged && practice.judged[i])) return true;
+  }
+  return false;
+}
+function practiceWaitHold(targetT, rel){
+  if (practice.waiting) return;
+  practice.waiting = true; practice.waitT = targetT;
+  practice.rel = (rel != null ? rel : targetT - 0.03);
+  try { practicePaintTargets(practice.rel, true) } catch(e){}
+  var ctx = audioCtx;
+  try { if (ctx && ctx.state === 'running') ctx.suspend() } catch(e){}
+  var bar = document.getElementById('prBar');
+  if (bar) bar.classList.add('pr-wait');
+  practiceSetTip('', 0);
+  practiceRender();
+}
+function practiceWaitAbort(){
+  practice.waiting = false;
+  var bar = document.getElementById('prBar');
+  if (bar) bar.classList.remove('pr-wait');
+}
+function practiceWaitDone(){
+  if (!practice.waiting) return;
+  practice.waiting = false;
+  var bar = document.getElementById('prBar');
+  if (bar) bar.classList.remove('pr-wait');
+  if (synth.playing && !synth.paused && audioCtx){
+    try { if (audioCtx.state === 'suspended') audioCtx.resume() } catch(e){}
+    /* 延到下一轮事件循环再重启跟播，避免在 practicePress 还没写完判定/完成提示时同步 tick */
+    setTimeout(function(){
+      if (synth.playing && !synth.paused && !practice.waiting){
+        try { followStart(audioCtx, synth.t0, synth.base) } catch(e){}
+      }
+    }, 0);
+  }
+  syncPlayBtn();
+}
+function practiceWaitAbortAndResume(){
+  var was = practice.waiting;
+  practiceWaitAbort();
+  if (was && synth.playing && audioCtx && !synth.paused){
+    try { if (audioCtx.state === 'suspended') audioCtx.resume() } catch(e){}
+    try { followStart(audioCtx, synth.t0, synth.base) } catch(e){}
+  }
 }
 
 /* v0.45.0：练习成绩——每首曲各自记最佳准确率 / 最大连击（localStorage），
@@ -5523,6 +5772,7 @@ function practiceFinish(){
   if (practice.finished) return;
   var acc = practiceAccuracy();
   if (acc == null) return;
+  practiceWaitAbort();
   practice.finished = true;
   var improved = practiceSaveBest(acc);
   var msg = '本轮完成 · 准确率 ' + acc + '% · 最大连击 ' + practice.maxCombo + ' · 评级 ' + practiceGrade(acc);
@@ -5538,11 +5788,11 @@ function practiceSetTip(t, keepMs){
   var el = document.getElementById('prTip');
   if (!el) return;
   if (practice.tipTimer){ clearTimeout(practice.tipTimer); practice.tipTimer = null }
-  el.textContent = t || practiceDefaultTip();
+  el.textContent = t || practiceIdleTip();
   if (keepMs){
     practice.tipTimer = setTimeout(function(){
       var e2 = document.getElementById('prTip');
-      if (e2) e2.textContent = practiceDefaultTip();
+      if (e2) e2.textContent = practiceIdleTip();
       practice.tipTimer = null;
     }, keepMs);
   }
@@ -5594,6 +5844,11 @@ function practiceRender(){
       po.title = '电脑键盘与屏幕琴键的八度范围（[ / ] 切换）';
     }
   }
+  var hs = document.getElementById('prHandSel');
+  if (hs && hs.value !== practice.hand) hs.value = practice.hand;
+  var wc = document.getElementById('prWaitChk');
+  if (wc && wc.checked !== practice.waitOn) wc.checked = practice.waitOn;
+  practiceHeatRender();
   practicePaintTargets(practice.rel, false);
 }
 
@@ -5627,6 +5882,10 @@ function practiceArm(){
     if (ev.hand === 2) return hl.L > 0.001;
     return true;
   });
+  var hadEv = ke.length > 0;
+  /* v0.53.0：练习范围只判一只手，另一只手仍照常伴奏播放 */
+  if (practice.hand === 'right') ke = ke.filter(function(ev){ return evHand(ev) === 1 });
+  else if (practice.hand === 'left') ke = ke.filter(function(ev){ return evHand(ev) === 2 });
   ke.sort(function(a, b){ return a.t - b.t });
   practice.evs = ke;
   practice.judged = new Uint8Array(ke.length);
@@ -5637,9 +5896,13 @@ function practiceArm(){
   practice.finished = false; practice.missedT = []; practice.badT = [];
   practice.rel = null; practice.lastJudge = null; practice.nextText = '';
   practice.scrollSig = '';
+  practice.waiting = false; practice.waitT = 0;
+  practice.errTimes = []; practice.heatSig = ''; practice.heatCur = -2;
+  var b0 = document.getElementById('prBar');
+  if (b0) b0.classList.remove('pr-wait');
   practiceClearTargets();
   practiceLoadBest();
-  practiceSetTip('');
+  practiceSetTip(hadEv && !ke.length && practice.on ? '当前练习范围没有可弹的音 · 换「练习」范围或谱面分谱' : '');
   practiceRender();
 }
 
@@ -5662,22 +5925,14 @@ function practiceSkipTo(rel){
 /* v0.52.0：错音时找最近的未判定音（±0.75 秒内给应弹提示；更远则找接下来 1.5 秒内最近的一个），
    把它的时间记进 badT，错音重练就能从这一处开始。 */
 function practiceBadTime(rel){
-  var ke = practice.evs, near = -1, nd = 1e9, next = -1, ntd = 1e9;
-  for (var i = practice.idx || 0; i < ke.length; i++){
-    var d = ke[i].t - rel;
-    if (practice.judged && practice.judged[i]) continue;
-    if (d > 1.5) break;
-    if (d < -0.75) continue;
-    if (Math.abs(d) < nd){ nd = Math.abs(d); near = i }
-    if (d >= -practice.win && d < ntd){ ntd = d; next = i }
-  }
-  var pick = near >= 0 ? near : next;
-  var hint = (near >= 0 && nd <= 0.75) ? ke[near].midi : -1;
-  var t = pick >= 0 ? ke[pick].t : Math.max(0, rel);
+  var ex = practiceExpectedInfo(rel);
+  var hint = (ex.midi >= 0 && Math.abs(ex.t - rel) <= 0.75) ? ex.midi : -1;
+  var t = ex.midi >= 0 ? ex.t : Math.max(0, rel);
   if (t >= 0){
     var dup = false;
     for (var j = 0; j < practice.badT.length; j++) if (Math.abs(practice.badT[j] - t) < 0.03){ dup = true; break }
     if (!dup) practice.badT.push(t);
+    practiceRecordErr(t);
   }
   return hint;
 }
@@ -5703,25 +5958,38 @@ function practicePress(midi){
     practice.judged[best] = 1;
     practice.done++;
     var dt = ke[best].t - rel, ms = Math.round(dt * 1000);
-    var timing = '';
-    if (Math.abs(ms) >= 5) timing = ' · ' + (ms > 0 ? '偏快 ' : '偏慢 ') + Math.abs(ms) + 'ms';
-    if (bdt <= practice.perfectWin){
-      practice.perfect++; practice.combo++;
-      practice.lastJudge = { kind: 'perfect', midi: midi, ms: ms, at: rel, target: ke[best].midi };
-      practiceSetTip('完美 · ' + midiName(midi) + timing, 1000);
+    if (practice.waiting){
+      /* 等音模式：弹对就放行（和弦要全部按完），不显示快慢毫秒 */
+      practice.good++; practice.combo++;
+      var stillW = practiceWaitChordRemain();
+      if (!stillW) practiceWaitDone();
+      var restTxt = stillW ? practiceExpectedInfo(rel).text : '';
+      practice.lastJudge = { kind: 'good', midi: midi, ms: null, at: rel, target: ke[best].midi, wait: true };
+      practiceSetTip('弹对了 · ' + midiName(midi) + (restTxt ? ' · 还差 ' + restTxt : ''), 950);
       practiceFlash(true);
     } else {
-      practice.good++; practice.combo++;
-      practice.lastJudge = { kind: 'good', midi: midi, ms: ms, at: rel, target: ke[best].midi };
-      practiceSetTip('不错 · ' + midiName(midi) + timing, 1000);
-      practiceFlash(true);
+      var timing = '';
+      if (Math.abs(ms) >= 5) timing = ' · ' + (ms > 0 ? '偏快 ' : '偏慢 ') + Math.abs(ms) + 'ms';
+      if (bdt <= practice.perfectWin){
+        practice.perfect++; practice.combo++;
+        practice.lastJudge = { kind: 'perfect', midi: midi, ms: ms, at: rel, target: ke[best].midi };
+        practiceSetTip('完美 · ' + midiName(midi) + timing, 1000);
+        practiceFlash(true);
+      } else {
+        practice.good++; practice.combo++;
+        practice.lastJudge = { kind: 'good', midi: midi, ms: ms, at: rel, target: ke[best].midi };
+        practiceSetTip('不错 · ' + midiName(midi) + timing, 1000);
+        practiceFlash(true);
+      }
     }
     if (practice.combo > practice.maxCombo) practice.maxCombo = practice.combo;
   } else {
     practice.wrong++; practice.combo = 0;
     var hint = practiceBadTime(rel);
+    var exw = practiceExpectedInfo(rel);
+    var expTxt = exw.text || (hint >= 0 ? midiName(hint) : '');
     practice.lastJudge = { kind: 'wrong', midi: midi, ms: null, at: rel, target: hint };
-    practiceSetTip('没对上拍 · ' + midiName(midi) + (hint >= 0 ? ' · 应弹 ' + midiName(hint) : ''), 1000);
+    practiceSetTip('没对上拍 · ' + midiName(midi) + (expTxt ? ' · 应弹 ' + expTxt : ''), 1100);
     practiceFlash(false);
   }
   practice.rel = rel;
@@ -5732,22 +6000,33 @@ function practicePress(midi){
 
 function practiceTick(rel){
   if (!practice.on) return;
+  if (practice.waiting) return;
   var ke = practice.evs;
   if (!ke.length) return;
   practice.rel = rel;
+  /* v0.53.0：等音模式——下一个音快到时先冻住时钟，不进入漏音判定 */
+  if (practice.waitOn && !practice.finished && practice.idx < ke.length){
+    var wi = practice.idx;
+    while (wi < ke.length && practice.judged && practice.judged[wi]) wi++;
+    if (wi < ke.length && rel >= ke[wi].t - 0.04 && rel <= ke[wi].t + practice.win){
+      practiceWaitHold(ke[wi].t, rel);
+      return;
+    }
+  }
   var changed = false, w = practice.win;
   while (practice.idx < ke.length && ke[practice.idx].t < rel - w){
     if (!practice.judged[practice.idx]){
       practice.judged[practice.idx] = 2;
       practice.done++;
       practice.missedT.push(ke[practice.idx].t);
+      practiceRecordErr(ke[practice.idx].t);
       practice.miss++; practice.combo = 0; changed = true;
     }
     practice.idx++;
   }
   if (practice.done + practice.skipped >= ke.length) practiceFinish();
   else if (changed) practiceRender();
-  else practicePaintTargets(rel, false);
+  else { practicePaintTargets(rel, false); practiceHeatMark(rel); }
 }
 
 function practiceFlashKey(midi){
@@ -5763,6 +6042,7 @@ function practiceKeyDown(midiNote, vel){
 }
 
 function practiceSetOn(on, persist){
+  if (!on && practice.waiting) practiceWaitAbortAndResume();
   practice.on = !!on;
   var chk = document.getElementById('practiceChk'), bar = document.getElementById('prBar');
   if (chk && chk.checked !== practice.on) chk.checked = practice.on;
@@ -5794,7 +6074,9 @@ function practiceReset(){
 function practiceRetryMiss(){
   var times = (practice.missedT || []).concat(practice.badT || []);
   if (!times.length || !state.notes || !state.notes.length) return;
-  var sec = Math.max(0, Math.min.apply(null, times));
+  /* v0.53.0：错音时间是相对本次起播的时间，换成绝对时间轴秒数（中途从某小节起播也能重练对位置） */
+  var base = (synth && synth.base) || 0;
+  var sec = Math.max(0, base + Math.min.apply(null, times));
   if (synth.playing) stopAudio();
   practiceArm();
   var tok = synth.loadToken;
@@ -5804,12 +6086,33 @@ function practiceRetryMiss(){
 function practiceInit(){
   var on0 = false;
   try { on0 = localStorage.getItem('ps_practiceOn') === '1' } catch(e){}
+  try {
+    var h0 = localStorage.getItem(PR_HAND_KEY);
+    if (h0 === 'right' || h0 === 'left') practice.hand = h0;
+    practice.waitOn = localStorage.getItem(PR_WAIT_KEY) === '1';
+  } catch(e){}
   var chk = document.getElementById('practiceChk');
   if (chk) chk.addEventListener('change', function(){ practiceSetOn(chk.checked, true) });
   var rst = document.getElementById('prReset');
   if (rst) rst.addEventListener('click', practiceReset);
   var rtm = document.getElementById('prRetryMiss');
   if (rtm) rtm.addEventListener('click', practiceRetryMiss);
+  var hs = document.getElementById('prHandSel');
+  if (hs){
+    hs.value = practice.hand;
+    hs.addEventListener('change', function(){ practiceSetHand(hs.value, true) });
+  }
+  var wc = document.getElementById('prWaitChk');
+  if (wc){
+    wc.checked = practice.waitOn;
+    wc.addEventListener('change', function(){ practiceSetWait(wc.checked, true) });
+  }
+  var heat = document.getElementById('prHeat');
+  if (heat) heat.addEventListener('click', function(ev){
+    var el = ev.target;
+    while (el && el !== heat && el.getAttribute('data-seg') == null) el = el.parentNode;
+    if (el && el !== heat) practicePlaySegment(+el.getAttribute('data-seg'));
+  });
   practiceSetOn(on0, false);
   document.addEventListener('keydown', function(ev){
     if (!practice.on) return;
