@@ -1,6 +1,0 @@
-2026-12-23 00:06:12 INFO [api] 拾谱后端 0.52.0 启动，tmp=D:\拾谱\server\tmp
-2026-12-23 00:06:12 INFO [api] 硬件自动匹配：Windows AMD64 · Intel(R) Core(TM) i5-10210U CPU @ 1.60GHz (4C8T) · 内存 7.8GB（可用 1.7GB） · 推理线程 6 · 并行进程 1
-INFO:     127.0.0.1:55206 - "GET /api/health HTTP/1.1" 200 OK
-2026-12-23 00:06:22 INFO [pipeline] Transkun 推理线程数 = 6（cpu=4C8T, 内存=7.8GB, 来源=auto）
-2026-12-23 00:06:22 INFO [api] piano 模型预热完成
-INFO:     127.0.0.1:65130 - "GET /api/health HTTP/1.1" 200 OK

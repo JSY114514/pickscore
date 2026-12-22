@@ -261,7 +261,7 @@ def collect_local_files() -> dict[str, pathlib.Path]:
         ".gh_token", "tmp_jianpu.html", "full_jianpu_preview.html", "Thumbs.db",
         "desktop.ini", "settings.json", "_move.log",
     }
-    skip_ext = {".pyc", ".onnx", ".pth", ".pt", ".log", ".err", ".exe", ".7z"}
+    skip_ext = {".pyc", ".onnx", ".pth", ".pt", ".log", ".err", ".out", ".exe", ".7z"}
 
     def allowed(rel_parts: list[str], name: str) -> bool:
         if name in skip_names or name.startswith(".gh_token"):
