@@ -2420,6 +2420,7 @@ function followStart(ctx, t0, base){
     setPlayPos(bar, t);
     proHighlight(t);
     if (typeof pianoTick === 'function') pianoTick(ctx.currentTime - t0);   /* v0.30.0：试听键盘亮键 */
+    if (typeof practiceTick === 'function') practiceTick(ctx.currentTime - t0);   /* v0.44.0：跟弹漏音 / 统计 */
     if (typeof wfTick === 'function') wfTick(ctx.currentTime - t0);         /* v0.31.0：瀑布流下落音符 */
     follow.raf = raf(tick);
   }
@@ -4598,6 +4599,7 @@ function vkbClear(){
 function vkbArm(){
   vkb.idx = 0; vkb.cur = [];
   vkbClear();
+  if (typeof practiceArm === 'function') practiceArm();   /* v0.44.0：跟弹练习每轮重新统计 */
 }
 
 /* 画一次 88 键键盘（固定 A0–C8，只画一次，不会因为换谱重画打断正在亮的键）。 */
@@ -4761,6 +4763,228 @@ function vkbInit(){
     if (!(m > 0)) return;
     vkbTapFlash(el);
     pianoTap(m);
+    if (typeof practicePress === 'function') practicePress(m);   /* v0.44.0：点键盘也能跟弹打分 */
+  });
+  if (typeof practiceInit === 'function') practiceInit();
+}
+
+/* ---------- 7.6.1 跟弹练习（v0.44.0 · 虫虫钢琴式跟弹打分） ----------
+   打开「跟弹练习」后：
+   · 电脑键盘：Z–M = 起始八度 C–B，Q–U = 高一个八度 C–B（再往右 I O P 到 E）；
+     [ / ] 整体降 / 升八度；也可以用鼠标 / 触摸直接点 88 键键盘。
+   · 每按一个键用当前音色试音，并和这次试听排程（synth.keyEvs，同一份亮键 / 发声数据）
+     里最近的未判定音比对：±50ms 内「完美」，±150ms 内「不错」，超时没按「漏」，按错音「错」。
+   · 暂停时 AudioContext 冻结，时间轴也冻结，键盘评分暂停；重新播放自动重开一轮。
+   纯前端，不依赖后端。 */
+var PR_KEYMAP = (function(){
+  var m = {};
+  ['KeyZ','KeyS','KeyX','KeyD','KeyC','KeyV','KeyG','KeyB','KeyH','KeyN','KeyJ','KeyM']
+    .forEach(function(c, i){ m[c] = i });
+  ['KeyQ','Digit2','KeyW','Digit3','KeyE','KeyR','Digit5','KeyT','Digit6','KeyY','Digit7','KeyU']
+    .forEach(function(c, i){ m[c] = 12 + i });
+  ['KeyI','Digit9','KeyO','Digit0','KeyP'].forEach(function(c, i){ m[c] = 24 + i });
+  return m;
+})();
+var practice = {
+  on: false, evs: [], judged: null, idx: 0,
+  perfect: 0, good: 0, miss: 0, wrong: 0, combo: 0, maxCombo: 0,
+  oct: 3, win: 0.15, perfectWin: 0.05, tipTimer: null, flashTimer: null
+};
+
+function practiceBase(){ return 12 * (practice.oct + 1) }   // oct=3 → C3 = 48
+
+function practiceOctLabel(){
+  var lo = practiceBase(), hi = lo + 28;
+  return '键盘 ' + midiName(lo) + '–' + midiName(hi);
+}
+
+function practiceDefaultTip(){
+  return 'Z–M 低八度 · Q–U 高八度 · [ ] 换八度';
+}
+
+function practiceSetTip(t, keepMs){
+  var el = document.getElementById('prTip');
+  if (!el) return;
+  if (practice.tipTimer){ clearTimeout(practice.tipTimer); practice.tipTimer = null }
+  el.textContent = t || practiceDefaultTip();
+  if (keepMs){
+    practice.tipTimer = setTimeout(function(){
+      var e2 = document.getElementById('prTip');
+      if (e2) e2.textContent = practiceDefaultTip();
+      practice.tipTimer = null;
+    }, keepMs);
+  }
+}
+
+function practiceFlash(ok){
+  var bar = document.getElementById('prBar');
+  if (!bar) return;
+  bar.classList.remove('pr-good', 'pr-bad');
+  void bar.offsetWidth;
+  bar.classList.add(ok ? 'pr-good' : 'pr-bad');
+  if (practice.flashTimer) clearTimeout(practice.flashTimer);
+  practice.flashTimer = setTimeout(function(){
+    try { bar.classList.remove('pr-good', 'pr-bad') } catch(e){}
+  }, 260);
+}
+
+function practiceRender(){
+  var set = function(id, v){ var el = document.getElementById(id); if (el) el.textContent = v };
+  set('prPerfect', practice.perfect);
+  set('prGood', practice.good);
+  set('prMiss', practice.miss);
+  set('prWrong', practice.wrong);
+  set('prCombo', practice.combo + (practice.combo > 0 && practice.combo === practice.maxCombo && practice.combo >= 10 ? ' 🔥' : ''));
+  var total = practice.perfect + practice.good + practice.miss + practice.wrong;
+  set('prAcc', total ? Math.round(100 * (practice.perfect + 0.65 * practice.good) / total) + '%' : '--');
+  set('prOct', practiceOctLabel());
+}
+
+/* 取这次试听里「耳朵能听见的」音：被独奏 / 音量 0 关掉的那只手不算任务 */
+function practiceArm(){
+  var ke = (synth.keyEvs || []).slice();
+  var hl = (typeof handLevels === 'function') ? handLevels() : { R: 1, L: 1 };
+  ke = ke.filter(function(ev){
+    if (ev.hand === 1) return hl.R > 0.001;
+    if (ev.hand === 2) return hl.L > 0.001;
+    return true;
+  });
+  ke.sort(function(a, b){ return a.t - b.t });
+  practice.evs = ke;
+  practice.judged = new Uint8Array(ke.length);
+  practice.idx = 0;
+  practice.perfect = practice.good = practice.miss = practice.wrong = 0;
+  practice.combo = practice.maxCombo = 0;
+  practiceSetTip('');
+  practiceRender();
+}
+
+/* 中途打开练习：已经播过去的音不追认，从现在开始算 */
+function practiceSkipTo(rel){
+  var ke = practice.evs;
+  while (practice.idx < ke.length && ke[practice.idx].t < rel - practice.win){
+    practice.judged[practice.idx] = 1;
+    practice.idx++;
+  }
+}
+
+function practicePress(midi){
+  if (!practice.on || !synth.playing || synth.paused || !practice.evs.length) return false;
+  var ctx = audioCtx;
+  if (!ctx) return false;
+  var rel = ctx.currentTime - synth.t0;
+  var ke = practice.evs, best = -1, bdt = 1e9, w = practice.win;
+  for (var i = 0; i < ke.length; i++){
+    if (practice.judged[i]) continue;
+    var dt = ke[i].t - rel;
+    if (dt < -w || dt > w) continue;
+    if (ke[i].midi !== midi) continue;
+    var ad = Math.abs(dt);
+    if (ad < bdt){ bdt = ad; best = i }
+  }
+  if (best >= 0){
+    practice.judged[best] = 1;
+    if (bdt <= practice.perfectWin){
+      practice.perfect++; practice.combo++;
+      practiceSetTip('完美 · ' + midiName(midi), 900);
+      practiceFlash(true);
+    } else {
+      practice.good++; practice.combo++;
+      practiceSetTip('不错 · ' + midiName(midi), 900);
+      practiceFlash(true);
+    }
+    if (practice.combo > practice.maxCombo) practice.maxCombo = practice.combo;
+  } else {
+    practice.wrong++; practice.combo = 0;
+    practiceSetTip('没对上拍 · ' + midiName(midi), 900);
+    practiceFlash(false);
+  }
+  practiceRender();
+  return true;
+}
+
+function practiceTick(rel){
+  if (!practice.on) return;
+  var ke = practice.evs;
+  if (!ke.length) return;
+  var changed = false, w = practice.win;
+  while (practice.idx < ke.length && ke[practice.idx].t < rel - w){
+    if (!practice.judged[practice.idx]){
+      practice.judged[practice.idx] = 2;
+      practice.miss++; practice.combo = 0; changed = true;
+    }
+    practice.idx++;
+  }
+  if (changed) practiceRender();
+}
+
+function practiceFlashKey(midi){
+  var els = vkb.el && vkb.el[midi];
+  if (!els) return;
+  for (var i = 0; i < els.length; i++) vkbTapFlash(els[i]);
+}
+
+function practiceKeyDown(midi){
+  practiceFlashKey(midi);
+  pianoTap(midi);
+  practicePress(midi);
+}
+
+function practiceSetOn(on, persist){
+  practice.on = !!on;
+  var chk = document.getElementById('practiceChk'), bar = document.getElementById('prBar');
+  if (chk && chk.checked !== practice.on) chk.checked = practice.on;
+  if (bar) bar.hidden = !practice.on;
+  practiceRender();
+  if (practice.on && !vkb.on) vkbSetOn(true, true);     // 没键盘时打开练习：顺手把 88 键亮出来
+  if (practice.on){
+    practiceArm();
+    if (synth.playing && audioCtx && !synth.paused) practiceSkipTo(audioCtx.currentTime - synth.t0);
+  } else {
+    practiceSetTip('');
+  }
+  if (persist){ try { localStorage.setItem('ps_practiceOn', practice.on ? '1' : '0') } catch(e){} }
+}
+
+function practiceReset(){
+  practiceArm();
+  if (!state.notes || !state.notes.length) return;
+  if (synth.playing){ stopAudio(); var tok = synth.loadToken; setTimeout(function(){ if (synth.loadToken === tok) playNoteSequence() }, 100) }
+  else playNoteSequence();
+}
+
+function practiceInit(){
+  var on0 = false;
+  try { on0 = localStorage.getItem('ps_practiceOn') === '1' } catch(e){}
+  var chk = document.getElementById('practiceChk');
+  if (chk) chk.addEventListener('change', function(){ practiceSetOn(chk.checked, true) });
+  var rst = document.getElementById('prReset');
+  if (rst) rst.addEventListener('click', practiceReset);
+  practiceSetOn(on0, false);
+  document.addEventListener('keydown', function(ev){
+    if (!practice.on) return;
+    if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
+    var tg = ev.target || {};
+    var tag = String(tg.tagName || '').toLowerCase();
+    if (tag === 'input' || tag === 'textarea' || tag === 'select' || tg.isContentEditable) return;
+    var ne = document.getElementById('noteEdit');
+    if (ne && ne.style.display === 'block') return;
+    var sm = document.getElementById('shareMask'), jm = document.getElementById('jpPubMask');
+    if ((sm && !sm.hidden) || (jm && !jm.hidden)) return;
+    if (ev.code === 'BracketLeft' || ev.code === 'BracketRight'){
+      ev.preventDefault();
+      if (ev.repeat) return;
+      practice.oct = Math.max(0, Math.min(7, practice.oct + (ev.code === 'BracketRight' ? 1 : -1)));
+      practiceRender();
+      practiceSetTip('键盘八度 → ' + practiceOctLabel(), 900);
+      return;
+    }
+    var rel = PR_KEYMAP[ev.code];
+    if (rel == null) return;
+    ev.preventDefault();
+    if (ev.repeat) return;
+    if (!state.notes || !state.notes.length) return;
+    practiceKeyDown(practiceBase() + rel);
   });
 }
 
