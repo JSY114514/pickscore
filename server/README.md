@@ -19,6 +19,7 @@ v0.16 的主线是**拍号**：上一版 15 首压测里拍号只对 6/15，是�
 
 ## 版本记录
 
+- **v0.46.0**：手机 PWA 离线版。新增 manifest / Service Worker / 图标 / 安装按钮，GitHub Pages `/pickscore/app/` 可直接装到安卓与 iPhone 主屏幕；无后端时 MIDI 本地转谱、试听、跟弹与本机曲库（IndexedDB）可用，断网也能启动。`_v46_pwa_test.js` 25/25。
 - **v0.45.0**：跟弹练习 2.0。每首曲最佳成绩（准确率 / 连击 / 遍数）存 localStorage，完成后自动结算并提示新纪录；漏音后出现「错音重练」从首个漏音处重播（只练后续音）；A–B 循环每遍单独计分、最佳保留。`_v45_practice2_test.js` 18/18。
 - **v0.44.0**：跟弹练习。试听键盘新增「跟弹练习」开关，电脑键盘 / 点击 88 键跟着试听弹，`synth.keyEvs` 同源任务表 ±50 ms 完美 / ±150 ms 不错 / 漏 / 错，HUD 实时显示准确率、连击、八度，支持 `[ ]` 换八度、重来、暂停冻结评分。`_v44_practice_test.js` 14/14。
 - **v0.43.0**：整体项目优化。`/api/scores` 元信息缓存（按 mtime/size 失效，实测 185 ms → 热 7 ms）、`score_save` 去重走缓存；`/api/scores/{sid}` 直接回原文件字节；`_SmartGZipMiddleware` 压缩 JSON（1.45 MB → 108 KB）且跳过 `/api/sample/*` wav；`_bump.py` 精确替换保留历史注释；首页能力边界文案更新。测试 `_test_perf_cache.py` 11/11、`_v34_search_test.js` 15/15。
