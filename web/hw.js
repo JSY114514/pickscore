@@ -16,7 +16,9 @@
 
   function profileFrom(input) {
     input = input || {};
-    var cores = Math.max(1, Math.floor(Number(input.cores) || 4));
+    var rawCores = Number(input.cores);
+    var hardwareUnknown = !!input.hardwareUnknown || !(rawCores > 0);
+    var cores = Math.max(1, Math.floor(rawCores || 4));
     var mobile = !!input.mobile;
     var deviceMemory = Number(input.deviceMemory) || 0;   // Chrome: 0.25/0.5/1/2/4/8，Safari: 0
     var storageQuotaGB = (typeof input.storageQuotaGB === 'number' && input.storageQuotaGB > 0)
@@ -56,9 +58,11 @@
         (deviceMemory === 0 || deviceMemory >= 4) &&
         (storageQuotaGB === null || storageQuotaGB >= 20);
     }
+    reason = hardwareUnknown ? ('未能读取 CPU 核心数，按保守值 4 核规划；可手动选择线程数 / 进程数') : reason;
     return {
       mobile: mobile,
       cores: cores,
+      hardwareUnknown: hardwareUnknown,
       deviceMemory: deviceMemory,
       storageQuotaGB: storageQuotaGB,
       storageUsageGB: Number(input.storageUsageGB) || 0,
@@ -82,10 +86,13 @@
     var mobile = /Android|iPhone|iPad|iPod|Mobile/i.test(ua) ||
       !!(nav.userAgentData && nav.userAgentData.mobile) ||
       (/Macintosh/i.test(ua) && (nav.maxTouchPoints || 0) > 1);
-    var cores = nav.hardwareConcurrency || (mobile ? 4 : 4);
+    var hc = Number(nav.hardwareConcurrency);
+    var hardwareUnknown = !(hc > 0);
+    var cores = hardwareUnknown ? 4 : hc;
     var scr = (typeof screen !== 'undefined') ? screen : { width: 0, height: 0 };
     return profileFrom({
       cores: cores,
+      hardwareUnknown: hardwareUnknown,
       mobile: mobile,
       deviceMemory: nav.deviceMemory || 0,
       dpr: (typeof window !== 'undefined' && window.devicePixelRatio) || 1,
@@ -123,6 +130,7 @@
       var deviceMemory = (typeof navigator !== 'undefined' && navigator.deviceMemory) || 0;
       return profileFrom({
         cores: base.cores,
+        hardwareUnknown: base.hardwareUnknown,
         mobile: mobile,
         deviceMemory: deviceMemory,
         storageQuotaGB: st ? st.quotaGB : null,
@@ -138,6 +146,7 @@
   function describe(p) {
     return p.tierLabel + ' · ' + p.cores + ' 核' +
       (p.model ? ' · ' + p.model : '') +
+      (p.hardwareUnknown ? ' · 硬件信息不足' : '') +
       ' · 本地音频 ' + p.workerThreads + ' 线程 / ' + p.parallelJobs + ' 任务' +
       (p.mobile ? ' · ' + (p.baselineMet ? '达到 6GB+128GB / 天玑7025 基线' : '低于推荐基线，已自动降载') : '');
   }

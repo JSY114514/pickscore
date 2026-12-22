@@ -178,9 +178,14 @@ def detect() -> dict:
     }
 
 
+MAX_THREADS = 8      # 推理线程上限（v0.49.0 也作为界面手动选择的合法范围）
+MAX_PROCESSES = 4    # 并行重任务槽位上限
+
+
 def plan(hw: dict | None = None, threads_override: int = 0,
-         processes_override: int = 0) -> dict:
-    """按硬件与实测曲线给出推理线程数 / 并行重任务槽位数。"""
+         processes_override: int = 0, use_env: bool = True) -> dict:
+    """按硬件与实测曲线给出推理线程数 / 并行重任务槽位数。
+    use_env=False：运行时用户重新选择「自动 / 手动」时忽略启动时的 PS_THREADS。"""
     hw = hw or detect()
     logical = max(1, int(hw.get("cpuLogical") or 4))
     physical = max(1, int(hw.get("cpuPhysical") or logical // 2 or 1))
@@ -200,14 +205,15 @@ def plan(hw: dict | None = None, threads_override: int = 0,
         threads = min(threads, max(1, physical))
     if 0 < mem_avail < 1.2:
         threads = min(threads, 2)
-    threads = max(1, min(8, threads))
+    threads = max(1, min(MAX_THREADS, threads))
     threads_source = "auto"
 
     env_threads = 0
-    try:
-        env_threads = int(os.environ.get("PS_THREADS", "0") or 0)
-    except ValueError:
-        env_threads = 0
+    if use_env and os.environ.get("PS_THREADS_AUTO") != "1":
+        try:
+            env_threads = int(os.environ.get("PS_THREADS", "0") or 0)
+        except ValueError:
+            env_threads = 0
     if threads_override and threads_override > 0:
         threads, threads_source = int(threads_override), "config"
     elif env_threads > 0:
@@ -222,7 +228,7 @@ def plan(hw: dict | None = None, threads_override: int = 0,
     procs_source = "auto"
     if processes_override and processes_override > 0:
         procs, procs_source = int(processes_override), "config"
-    procs = max(1, min(4, procs))
+    procs = max(1, min(MAX_PROCESSES, procs))
 
     ffmpeg_threads = max(1, min(4, threads // 2 or 1))
     return {
@@ -236,15 +242,17 @@ def plan(hw: dict | None = None, threads_override: int = 0,
     }
 
 
-def apply_env(threads: int) -> None:
-    """在 import torch / onnxruntime 之前统一限制底层数学库线程，避免各库各自开满。"""
+def apply_env(threads: int, force: bool = False) -> None:
+    """在 import torch / onnxruntime 之前统一限制底层数学库线程，避免各库各自开满。
+    force=True：运行时用户手动改线程数，覆盖已有环境变量并标记为程序自动写入。"""
     t = str(max(1, int(threads)))
     for k in _THREAD_ENV_KEYS:
-        if not os.environ.get(k):
+        if force or not os.environ.get(k):
             os.environ[k] = t
-    # 子进程（sep_worker / beats）与主进程用同一套规划；显式 PS_THREADS 保留
-    if not os.environ.get("PS_THREADS"):
+    # 子进程（sep_worker / beats）与主进程用同一套规划；启动时显式 PS_THREADS 保留
+    if force or not os.environ.get("PS_THREADS"):
         os.environ["PS_THREADS"] = t
+        os.environ["PS_THREADS_AUTO"] = "1"
 
 
 def summary(hw: dict, runtime: dict) -> str:

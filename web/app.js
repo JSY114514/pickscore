@@ -9,13 +9,197 @@
 /* ---------- 0. 全局状态与工具 ---------- */
 var API_BASE = '';   // 本地由同一个 FastAPI 托管，接口走同源相对路径
 
-/* v0.47.0：手机 / 电脑硬件探测 → 自适应 Worker 线程池（详见 hw.js） */
-var CLIENT_HW = (window.PickScoreHW && window.PickScoreHW.detectSync()) || {
+/* v0.47.0：手机 / 电脑硬件探测 → 自适应 Worker 线程池（详见 hw.js）
+   v0.49.0：CLIENT_HW_AUTO 保留自动规划值；用户手动选线程数 / 进程数时写到 CLIENT_HW，不清掉兜底依据 */
+var CLIENT_HW_AUTO = (window.PickScoreHW && window.PickScoreHW.detectSync()) || {
   mobile: false, cores: 4, workerThreads: 2, parallelJobs: 1,
   tier: 'fallback', tierLabel: '未检测到硬件信息', baselineMet: false,
-  reason: 'hw.js 未加载，使用保守配置'
+  reason: 'hw.js 未加载，使用保守配置', hardwareUnknown: true
 };
+var CLIENT_HW = CLIENT_HW_AUTO;
 window.PS_HW = CLIENT_HW;
+
+/* ---------- 0.5 性能设置（v0.49.0：手动选择线程数 / 进程数） ---------- */
+var PERF = {
+  threads: 0, processes: 0,     // 0 = 自动；1..8 / 1..4 = 手动
+  server: null,                 // /api/runtime 最近一次返回
+  serverUnknown: false,         // 后端硬件探测是否走兜底
+  status: ''                    // 最近一次修改结果提示
+};
+var PERF_LIMITS = { threads: 8, processes: 4, localWorkers: 6 };
+
+function _perfLsGet(k){ try { return localStorage.getItem(k) } catch (e) { return null } }
+function _perfLsSet(k, v){ try { localStorage.setItem(k, v) } catch (e) {} }
+function _perfInt(v, hi){
+  var n = parseInt(v, 10);
+  if (!isFinite(n) || n < 0) return 0;
+  return Math.min(hi, n);
+}
+function _perfPrefsFromStorage(){
+  var t = _perfLsGet('ps_perf_threads'), p = _perfLsGet('ps_perf_procs');
+  PERF.threads = _perfInt(t, PERF_LIMITS.threads);
+  PERF.processes = _perfInt(p, PERF_LIMITS.processes);
+  return (_perfLsGet('ps_perf_set') === '1') || t !== null || p !== null;
+}
+function _perfSaveStorage(){
+  _perfLsSet('ps_perf_set', '1');
+  _perfLsSet('ps_perf_threads', String(PERF.threads));
+  _perfLsSet('ps_perf_procs', String(PERF.processes));
+}
+
+function _perfUpdateTagTitle(){
+  var tag = document.getElementById('verTag');
+  if (!tag || !CLIENT_HW || !window.PickScoreHW || !window.PickScoreHW.describe) return;
+  var extra = '';
+  if (PERF.server && PERF.server.runtime){
+    var rt = PERF.server.runtime;
+    extra = '\n后端：' + rt.threads + ' 线程 / ' + rt.processes + ' 个并行任务';
+  }
+  tag.title = window.PickScoreHW.describe(CLIENT_HW) + '\n' + (CLIENT_HW.reason || '') + extra;
+}
+
+function _perfResetDetectPool(){
+  if (!_detectPool) return;
+  if (_detectTasks && Object.keys(_detectTasks).length) return;   // 正在识别：等这一轮结束，下次启动池时按新线程数重建
+  for (var i = 0; i < _detectPool.length; i++){
+    try { _detectPool[i].terminate() } catch (e) {}
+  }
+  _detectPool = null;
+}
+
+function _perfApplyClient(){
+  var base = {}, src = CLIENT_HW_AUTO || CLIENT_HW || {};
+  for (var k in src) base[k] = src[k];
+  if (PERF.threads > 0){
+    base.autoWorkerThreads = src.workerThreads;
+    base.workerThreads = Math.max(1, Math.min(PERF_LIMITS.localWorkers, PERF.threads));
+    base.manualWorkerThreads = true;
+  }
+  if (PERF.processes > 0){
+    base.autoParallelJobs = src.parallelJobs;
+    base.parallelJobs = PERF.processes;
+    base.manualParallelJobs = true;
+  }
+  CLIENT_HW = base;
+  window.PS_HW = base;
+  _perfResetDetectPool();
+  var ts = document.getElementById('hwThreadsSel');
+  var ps = document.getElementById('hwProcsSel');
+  if (ts) ts.value = String(PERF.threads);
+  if (ps) ps.value = String(PERF.processes);
+  _perfUpdateTagTitle();
+  _perfUpdateNote();
+}
+
+function _perfUpdateNote(){
+  var el = document.getElementById('hwPerfNote');
+  if (!el) return;
+  var unknown = !!(CLIENT_HW && CLIENT_HW.hardwareUnknown) || PERF.serverUnknown;
+  var html = '';
+  if (CLIENT_HW && CLIENT_HW.hardwareUnknown){
+    html += '未能读取本机硬件信息，已按保守值运行，可直接在上方手动选择。';
+  }
+  if (BACKEND_OK === true && PERF.server && PERF.server.runtime){
+    var rt = PERF.server.runtime, ov = PERF.server.overrides || {};
+    var tSrc = ov.threads ? '手动' : (rt.threadsSource === 'fallback' ? '兜底' : '自动');
+    var pSrc = ov.processes ? '手动' : (rt.processesSource === 'fallback' ? '兜底' : '自动');
+    html += (html ? '<br>' : '') + '后端实际：<b>' + rt.threads + ' 线程</b>（' + tSrc + '）· <b>' +
+      rt.processes + ' 个并行任务</b>（' + pSrc + '）｜本地 Worker：<b>' +
+      ((CLIENT_HW && CLIENT_HW.workerThreads) || 2) + ' 线程</b>';
+  } else if (BACKEND_OK === false){
+    html += (html ? '<br>' : '') + '离线本地模式：<b>' +
+      ((CLIENT_HW && CLIENT_HW.workerThreads) || 2) + ' 个识别线程</b>（' +
+      (PERF.threads ? '手动' : (unknown && CLIENT_HW && CLIENT_HW.hardwareUnknown ? '保守值' : '自动')) +
+      '）；进程数在后端模式生效';
+  } else {
+    html += (html ? '<br>' : '') + '正在读取性能设置…';
+  }
+  if (PERF.status) html += '<br>' + PERF.status;
+  el.innerHTML = html;
+  if (unknown) el.classList.add('warn'); else el.classList.remove('warn');
+}
+
+function _perfPostToServer(t, p){
+  return fetch('api/runtime', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ threads: t, processes: p })
+  }).then(function(r){
+    return r.json().catch(function(){ return null }).then(function(j){ return { ok: r.ok, status: r.status, body: j } })
+  }).then(function(res){
+    if (!res.ok || !res.body || !res.body.ok){
+      throw new Error((res.body && res.body.detail) || ('HTTP ' + res.status));
+    }
+    PERF.server = res.body;
+    PERF.status = '已应用并保存，下次启动仍生效。';
+    _perfApplyClient();
+  }).catch(function(e){
+    PERF.status = '应用失败：' + ((e && e.message) || e || '后端无响应');
+    _perfUpdateNote();
+  });
+}
+
+function _perfApplySelection(t, p){
+  PERF.threads = _perfInt(t, PERF_LIMITS.threads);
+  PERF.processes = _perfInt(p, PERF_LIMITS.processes);
+  PERF.status = '';
+  _perfSaveStorage();
+  _perfApplyClient();
+  var run = function(ok){
+    if (ok){
+      PERF.status = '正在应用…';
+      _perfUpdateNote();
+      _perfPostToServer(PERF.threads, PERF.processes);
+    } else {
+      PERF.status = '已保存到本机（离线模式，下次打开仍生效）。';
+      _perfUpdateNote();
+    }
+  };
+  if (BACKEND_OK === null) probeBackend().then(run);
+  else run(BACKEND_OK === true);
+}
+
+function _perfSyncFromServer(){
+  return fetch('api/runtime', { cache: 'no-store' })
+    .then(function(r){ return r.ok ? r.json() : null })
+    .then(function(j){
+      if (!j || !j.ok) return;
+      PERF.serverUnknown = !(j.hardware && j.hardware.cpuLogical) ||
+        !!(j.runtime && (j.runtime.threadsSource === 'fallback' || j.runtime.processesSource === 'fallback'));
+      var so = j.overrides || {};
+      var hasLocal = (_perfLsGet('ps_perf_set') === '1') ||
+        _perfLsGet('ps_perf_threads') !== null || _perfLsGet('ps_perf_procs') !== null;
+      if (hasLocal){
+        // 本机存过选择：先按本机值显示；若与服务端持久化值不同，把本机选择推给后端
+        var st = _perfInt(so.threads, PERF_LIMITS.threads), sp = _perfInt(so.processes, PERF_LIMITS.processes);
+        PERF.server = j;
+        if (PERF.threads !== st || PERF.processes !== sp){
+          _perfPostToServer(PERF.threads, PERF.processes);
+        } else {
+          _perfApplyClient();
+        }
+      } else {
+        // 首次使用 / 换浏览器：回显后端 settings.json 里保存的上次选择
+        PERF.threads = _perfInt(so.threads, PERF_LIMITS.threads);
+        PERF.processes = _perfInt(so.processes, PERF_LIMITS.processes);
+        PERF.server = j;
+        _perfApplyClient();
+      }
+    }).catch(function(){});
+}
+
+function initPerfSettings(){
+  var ts = document.getElementById('hwThreadsSel');
+  var ps = document.getElementById('hwProcsSel');
+  if (!ts || !ps) return;
+  _perfPrefsFromStorage();
+  _perfApplyClient();
+  ts.addEventListener('change', function(){ _perfApplySelection(ts.value, PERF.processes) });
+  ps.addEventListener('change', function(){ _perfApplySelection(PERF.threads, ps.value) });
+  probeBackend().then(function(ok){
+    if (ok) _perfSyncFromServer();
+    else _perfUpdateNote();
+  });
+}
 
 var state = {
   notes: [],      // [{midi, start, dur}] 单位：1/16 音符
@@ -1090,10 +1274,17 @@ function pickTempo(tempos, division){
    电脑按逻辑核自动 2–6 线程；Worker 不可用时自动回退主线程同步实现。 */
 var _detectPool = null;
 function _detectPoolWorkers(){
+  var n = Math.max(1, Math.min(6, (CLIENT_HW && CLIENT_HW.workerThreads) || 2));
+  // v0.49.0：用户改了线程数，且当前没在识别 → 按新线程数重建 Worker 池
+  if (_detectPool && _detectPool.length !== n && !Object.keys(_detectTasks || {}).length){
+    for (var k = 0; k < _detectPool.length; k++){
+      try { _detectPool[k].terminate() } catch (e) {}
+    }
+    _detectPool = null;
+  }
   if (_detectPool) return _detectPool;
   _detectPool = [];
   if (typeof Worker === 'undefined') return _detectPool;
-  var n = Math.max(1, Math.min(6, (CLIENT_HW && CLIENT_HW.workerThreads) || 2));
   for (var i = 0; i < n; i++){
     try {
       var w = new Worker('./detect-worker.js');
@@ -6144,7 +6335,10 @@ function probeBackend(){
   function markStatic(){
     BACKEND_OK = false;
     var t = document.getElementById('verTag');
-    if (t) t.textContent = 'v0.46.0 · 手机离线版';
+    if (t){
+      var mv = /v[0-9]+(?:\.[0-9]+)*/.exec(t.textContent || '');
+      t.textContent = (mv ? mv[0] : '') + ' · 手机离线版';
+    }
     return false;
   }
   return fetch('api/health', { cache: 'no-store' })
@@ -8053,18 +8247,15 @@ function initPwa(){
   }
   /* v0.47.0：异步补齐存储配额/机型等硬件信息，更新版本标签提示与 Worker 池配置 */
   function initHwProfile(){
-    var tag = document.getElementById('verTag');
-    if (tag && CLIENT_HW && window.PickScoreHW){
-      tag.title = window.PickScoreHW.describe(CLIENT_HW) + '\n' + (CLIENT_HW.reason || '');
-    }
+    _perfApplyClient();
     if (!window.PickScoreHW || !window.PickScoreHW.detect) return;
     window.PickScoreHW.detect().then(function(p){
-      CLIENT_HW = p;
-      window.PS_HW = p;
-      if (tag) tag.title = window.PickScoreHW.describe(p) + '\n' + (p.reason || '');
-      try { console.info('[拾谱] 硬件自动匹配：' + window.PickScoreHW.describe(p) + '；' + p.reason); } catch (e) {}
+      CLIENT_HW_AUTO = p;
+      _perfApplyClient();
+      try { console.info('[拾谱] 硬件自动匹配：' + window.PickScoreHW.describe(CLIENT_HW) + '；' + (p.reason || '')); } catch (e) {}
     }).catch(function(){});
   }
+  initPerfSettings();
   initHwProfile();
 }
 

@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-拾谱后端 v0.48.0
+拾谱后端 v0.49.0
 两条引擎，自动选路：
   piano  —— Transkun v2（半 CRF 事件级钢琴转录，MAESTRO v3 onset+offset F1 0.983）
   basic  —— basic-pitch（通用单声部 / 轻复音，兜底）
@@ -30,7 +30,7 @@ TMP = BASE_DIR / "tmp"
 TMP.mkdir(exist_ok=True)
 CACHE_DIR = BASE_DIR / "cache"          # 同一份音频 + 同一套参数，第二次直接秒出
 CACHE_DIR.mkdir(exist_ok=True)
-CACHE_VERSION = "0.48.0"           # 0.11.0：MusicXML 改为按格自建，旧缓存里的谱面时间轴是错的，必须重算
+CACHE_VERSION = "0.49.0"           # 0.11.0：MusicXML 改为按格自建，旧缓存里的谱面时间轴是错的，必须重算
 
 
 def _code_stamp() -> str:
@@ -197,6 +197,7 @@ def _score_path(sid: str) -> pathlib.Path:
     return p
 
 import config as CFGMOD                                   # 所有可调参数都在 config.py
+import hardware as HWMOD                                  # v0.49.0：运行时手动选择线程/进程
 CFG = CFGMOD.CFG
 LOG = CFGMOD.setup_logging().getChild("pipeline")
 
@@ -206,7 +207,7 @@ SEG_HOP = CFG["seg_hop"]                # 每段前进步长，8→12 可省 1/3
 SEP_MODEL = CFG["sep_model"]            # 人声/伴奏分离，2-stem，CPU 可跑
 DEMUCS_MODEL = CFG["demucs_model"]      # 6-stem，能单独把钢琴轨拿出来的就是它
 
-app = FastAPI(title="拾谱 API", version="0.48.0")
+app = FastAPI(title="拾谱 API", version="0.49.0")
 
 # 网页版（豆包托管 / 本地 html）要能跨域调本机后端；后端只监听 127.0.0.1，不对外
 app.add_middleware(
@@ -325,6 +326,29 @@ def _mark_cancel(job):
         return False
 
 
+def _resize_job_slots(new_slots):
+    """运行时改并行槽位：往信号量补/收许可。JOB_SLOTS 是准入上限，调小不会打断正在跑的任务。"""
+    global JOB_SLOTS
+    ns = max(1, min(int(HWMOD.MAX_PROCESSES), int(new_slots or 1)))
+    with _JOB_LOCK:
+        old = int(JOB_SLOTS)
+        if ns == old:
+            return old
+        JOB_SLOTS = ns
+        diff = ns - old
+        if diff > 0:
+            for _ in range(diff):
+                try:
+                    _JOB_SEM.release()
+                except ValueError:
+                    pass
+        elif diff < 0:
+            for _ in range(-diff):
+                if not _JOB_SEM.acquire(blocking=False):
+                    break
+    return ns
+
+
 def release_job_slot(job):
     """v0.42.0/v0.47.0：取消时立刻归还槽位，不等旧线程跑到下一个检查点，
     这样误选文件后马上重拖正确文件不会撞 409 / 干等上一份跑完。支持多槽位。"""
@@ -388,18 +412,27 @@ def guard_job(name="任务", job=None):
     v0.47.0：支持多槽位 `_JOB_ACTIVE`，僵尸任务只接管最老的那一个。"""
     owner = job or ("anon:%s:%s" % (name, threading.get_ident()))
     with _JOB_LOCK:
-        got = _JOB_SEM.acquire(blocking=False)
+        # 先按 JOB_SLOTS 计数判断（运行时调小槽位后，信号量可能还残留旧许可，不能超发）
+        if len(_JOB_ACTIVE) < JOB_SLOTS:
+            got = True
+            try:
+                _JOB_SEM.acquire(blocking=False)   # 同步信号量计数，失败也不拦（准入以 JOB_SLOTS 为准）
+            except Exception:
+                pass
+        else:
+            got = False
         if not got and _JOB_ACTIVE:
             oldest = min(_JOB_ACTIVE, key=_JOB_ACTIVE.get)
             age = time.time() - (_JOB_ACTIVE[oldest] or time.time())
             if age > _JOB_STALE:                       # 客户端中途断开会让任务挂住，别让整站瘫掉
                 LOG.warning("上一个任务已挂 %.0f 分钟，判定僵尸，接管槽位", age / 60.0)
                 _JOB_ACTIVE.pop(oldest, None)
-                try:
-                    _JOB_SEM.release()
-                except ValueError:
-                    pass
-                got = _JOB_SEM.acquire(blocking=False)
+                got = len(_JOB_ACTIVE) < JOB_SLOTS
+                if got:
+                    try:
+                        _JOB_SEM.release()
+                    except ValueError:
+                        pass
         if not got:
             age = time.time() - (_JOB_START[0] or time.time())
             raise HTTPException(
@@ -479,7 +512,7 @@ def _cleanup_old_tmp(days=None):
 
 @app.on_event("startup")
 def _on_start():
-    _LOG.info("拾谱后端 0.48.0 启动，tmp=%s", TMP)
+    _LOG.info("拾谱后端 0.49.0 启动，tmp=%s", TMP)
     try:
         import hardware as HWMOD
         hw, rt = CFG.get("hardware") or {}, CFG.get("runtime") or {}
@@ -2575,6 +2608,95 @@ def download_audio(url: str, outdir: pathlib.Path, cancel=None) -> pathlib.Path:
 # ============================================================
 # 接口
 # ============================================================
+# v0.49.0：运行时性能设置（线程数 / 并行进程数；0 = 自动）。界面改完立即应用并落盘 settings.json。
+class RuntimeIn(BaseModel):
+    threads: int = 0
+    processes: int = 0
+
+
+def _hw_public():
+    hw = dict(CFG.get("hardware") or {})
+    return {
+        "os": hw.get("os", ""), "arch": hw.get("arch", ""),
+        "cpuName": hw.get("cpuName", ""),
+        "cpuLogical": hw.get("cpuLogical", 0),
+        "cpuPhysical": hw.get("cpuPhysical", 0),
+        "memTotalGB": hw.get("memTotalGB", 0),
+        "memAvailGB": hw.get("memAvailGB", 0),
+        "diskFreeGB": hw.get("diskFreeGB", 0),
+    }
+
+
+def _runtime_snapshot():
+    rt = dict(CFG.get("runtime") or {})
+    return {
+        "ok": True,
+        "hardware": _hw_public(),
+        "runtime": {
+            "threads": rt.get("threads", CFG.get("threads")),
+            "processes": rt.get("processes", CFG.get("processes")),
+            "ffmpegThreads": rt.get("ffmpegThreads", CFG.get("ffmpeg_threads")),
+            "threadsSource": rt.get("threadsSource", "auto"),
+            "processesSource": rt.get("processesSource", "auto"),
+            "reason": rt.get("reason", ""),
+            "jobSlots": int(JOB_SLOTS),
+        },
+        "overrides": {
+            "threads": int(rt.get("overrideThreads", 0) or 0),
+            "processes": int(rt.get("overrideProcesses", 0) or 0),
+        },
+        "limits": {
+            "maxThreads": int(HWMOD.MAX_THREADS),
+            "maxProcesses": int(HWMOD.MAX_PROCESSES),
+        },
+    }
+
+
+@app.get("/api/runtime")
+def api_runtime_get():
+    return _runtime_snapshot()
+
+
+@app.post("/api/runtime")
+def api_runtime_set(body: RuntimeIn):
+    t = int(body.threads or 0)
+    p = int(body.processes or 0)
+    if t < 0 or t > HWMOD.MAX_THREADS:
+        raise HTTPException(status_code=400, detail="线程数只能选 0（自动）或 1–%d" % HWMOD.MAX_THREADS)
+    if p < 0 or p > HWMOD.MAX_PROCESSES:
+        raise HTTPException(status_code=400, detail="进程数只能选 0（自动）或 1–%d" % HWMOD.MAX_PROCESSES)
+    hw = CFG.get("hardware") or HWMOD.detect()
+    procs_eff = 1 if (CFG.get("single_job") and p == 0) else p
+    plan = HWMOD.plan(hw, t, procs_eff, use_env=False)
+    plan["overrideThreads"] = t
+    plan["overrideProcesses"] = p
+    HWMOD.apply_env(plan["threads"], force=True)
+    CFG["threads"] = plan["threads"]
+    CFG["processes"] = plan["processes"]
+    CFG["ffmpeg_threads"] = plan["ffmpegThreads"]
+    CFG["runtime"] = plan
+    # 模型已经加载时也让 torch 立即换线程数；没加载的等首次加载读 CFG["threads"]
+    if "torch" in sys.modules:
+        try:
+            sys.modules["torch"].set_num_threads(int(plan["threads"]))
+        except Exception:
+            pass
+    _resize_job_slots(plan["processes"])
+    persisted = True
+    try:
+        CFGMOD.save_runtime_overrides(t, p)
+    except Exception as e:
+        persisted = False
+        LOG.warning("保存性能设置到 settings.json 失败：%s", e)
+    LOG.info("性能设置更新：线程 %s（%s，实际 %s）/ 进程 %s（%s，实际 %s）",
+             t, "手动" if t else "自动", plan["threads"],
+             p, "手动" if p else "自动", plan["processes"])
+    snap = _runtime_snapshot()
+    snap["applied"] = True
+    snap["persisted"] = persisted
+    return snap
+
+
 @app.get("/api/health")
 def health():
     import importlib.util as _iu
@@ -2584,7 +2706,7 @@ def health():
         active = len(_JOB_ACTIVE)
         busy_sec = round(time.time() - _JOB_START[0], 1) if _JOB_START[0] else 0
     return {
-        "ok": True, "name": "pickscore", "version": "0.48.0",
+        "ok": True, "name": "pickscore", "version": "0.49.0",
         "engines": ["auto", "piano", "basic"],
         "modes": ["fast", "refine"],
         "separators": {
@@ -2604,15 +2726,7 @@ def health():
         "activeJobs": active,
         "maxSeconds": MAX_SECONDS,
         # v0.47.0：硬件自动检测 + 自适应线程/并行任务规划（电脑端）
-        "hardware": {
-            "os": hw.get("os", ""), "arch": hw.get("arch", ""),
-            "cpuName": hw.get("cpuName", ""),
-            "cpuLogical": hw.get("cpuLogical", 0),
-            "cpuPhysical": hw.get("cpuPhysical", 0),
-            "memTotalGB": hw.get("memTotalGB", 0),
-            "memAvailGB": hw.get("memAvailGB", 0),
-            "diskFreeGB": hw.get("diskFreeGB", 0),
-        },
+        "hardware": _hw_public(),
         "runtime": {
             "threads": rt.get("threads", CFG.get("threads")),
             "processes": rt.get("processes", CFG.get("processes")),
@@ -2620,6 +2734,10 @@ def health():
             "threadsSource": rt.get("threadsSource", "auto"),
             "processesSource": rt.get("processesSource", "auto"),
             "reason": rt.get("reason", ""),
+            # v0.49.0：界面回显用户选择（0 = 自动）
+            "overrideThreads": int(rt.get("overrideThreads", 0) or 0),
+            "overrideProcesses": int(rt.get("overrideProcesses", 0) or 0),
+            "jobSlots": int(JOB_SLOTS),
         },
         # 实测基线：贝多芬月光三整曲（415s，6538 音，mir_eval 标准匹配，容差 50ms/50 音分）
         "benchmark": {

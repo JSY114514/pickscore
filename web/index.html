@@ -14,14 +14,14 @@
 <meta name="mobile-web-app-capable" content="yes">
 <link rel="preconnect" href="https://miaoda.feishu.cn" crossorigin>
 <link rel="stylesheet" href="https://miaoda.feishu.cn/fonts/css2?family=Noto+Serif+SC:wght@500;700;900&family=Noto+Sans+SC:wght@300;400;500;700&display=swap">
-<link rel="stylesheet" href="./style.css?v=0.48.0">
+<link rel="stylesheet" href="./style.css?v=0.49.0">
 </head>
 
 <body>
 <header class="nav">
   <div class="wrap nav-in">
     <div class="brand"><span class="dot"></span>拾谱 <em>PICKSCORE</em></div>
-    <div class="nav-links"><span>把声音变成谱子</span><span id="verTag">v0.48.0</span><button id="btnInstall" class="btn-install" type="button" hidden>安装 App</button></div>
+    <div class="nav-links"><span>把声音变成谱子</span><span id="verTag">v0.49.0</span><button id="btnInstall" class="btn-install" type="button" hidden>安装 App</button></div>
   </div>
 </header>
 
@@ -97,6 +97,35 @@
               <option value="refine">精修（2 倍耗时）</option>
             </select>
           </label>
+        </div>
+
+        <!-- v0.49.0 性能：硬件识别不出来或想自己控制并发时，手动选线程数 / 进程数 -->
+        <div class="enginerow perfrow" id="perfRow">
+          <label class="ctl">
+            <span title="推理 / 本地音高识别使用的 CPU 线程数；自动 = 按硬件探测结果规划">线程数</span>
+            <select id="hwThreadsSel" title="手动选择线程数；0 = 自动按硬件规划。修改后对新任务立即生效">
+              <option value="0">自动（按硬件）</option>
+              <option value="1">1 线程</option>
+              <option value="2">2 线程</option>
+              <option value="3">3 线程</option>
+              <option value="4">4 线程</option>
+              <option value="5">5 线程</option>
+              <option value="6">6 线程</option>
+              <option value="7">7 线程</option>
+              <option value="8">8 线程</option>
+            </select>
+          </label>
+          <label class="ctl">
+            <span title="后端同时处理的转谱任务数（并行重任务槽位）；自动 = 按内存规划">进程数（并行任务）</span>
+            <select id="hwProcsSel" title="手动选择后端同时处理的转谱任务数；0 = 自动按内存规划">
+              <option value="0">自动（按内存）</option>
+              <option value="1">1 个并行任务</option>
+              <option value="2">2 个并行任务</option>
+              <option value="3">3 个并行任务</option>
+              <option value="4">4 个并行任务</option>
+            </select>
+          </label>
+          <div class="perfnote" id="hwPerfNote">正在读取性能设置…</div>
         </div>
 
         <div class="note">
@@ -412,7 +441,7 @@
   </section>
 
   <div class="wrap foot">
-    <span>拾谱 PICKSCORE · v0.48.0</span>
+    <span>拾谱 PICKSCORE · v0.49.0</span>
     <span>Transkun 转录（音符 F1 0.988）· 自研简谱渲染 · 双手大谱表与踏板</span>
   </div>
 </main>
@@ -476,7 +505,7 @@
   </div>
 </div>
 
-<script src="./hw.js?v=0.48.0"></script>
-<script src="./app.js?v=0.48.0"></script>
+<script src="./hw.js?v=0.49.0"></script>
+<script src="./app.js?v=0.49.0"></script>
 </body>
 </html>

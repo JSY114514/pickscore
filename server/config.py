@@ -92,6 +92,8 @@ def load():
         if cfg.get("single_job") and not procs_over:
             procs_over = 1
         plan = HWMOD.plan(hw, threads_over, procs_over)
+        plan["overrideThreads"] = threads_over
+        plan["overrideProcesses"] = int(cfg.get("processes") or 0) if cfg.get("single_job") else procs_over
         HWMOD.apply_env(plan["threads"])
         cfg["threads"] = plan["threads"]
         cfg["processes"] = plan["processes"]
@@ -111,8 +113,28 @@ def load():
         cfg["runtime"] = {"threads": cfg["threads"], "processes": cfg["processes"],
                           "ffmpegThreads": cfg["ffmpeg_threads"],
                           "threadsSource": "fallback", "processesSource": "fallback",
+                          "overrideThreads": int(cfg.get("threads") or 0),
+                          "overrideProcesses": int(cfg.get("processes") or 0),
                           "reason": "硬件探测失败，保守值"}
     return cfg
+
+
+def save_runtime_overrides(threads: int, processes: int) -> None:
+    """把界面选择的线程数 / 进程数写回 settings.json（0 = 自动）。
+    只改这两个键，保留 settings.json 里用户/历史写入的其他配置。"""
+    data = {}
+    if SETTINGS_PATH.exists():
+        try:
+            old = json.loads(SETTINGS_PATH.read_text(encoding="utf-8"))
+            if isinstance(old, dict):
+                data = old
+        except Exception:
+            data = {}
+    data["threads"] = int(threads)
+    data["processes"] = int(processes)
+    tmp = SETTINGS_PATH.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(SETTINGS_PATH)
 
 
 CFG = load()
