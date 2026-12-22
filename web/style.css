@@ -54,8 +54,16 @@ a{color:var(--mint);text-decoration:none}
   box-shadow:0 0 16px rgba(111,227,196,.7);
 }
 .brand em{font-style:normal;color:var(--faint);font-size:11px;letter-spacing:.22em;font-family:"Noto Sans SC",sans-serif;font-weight:400}
-.nav-links{display:flex;gap:22px;font-size:13px;color:var(--muted)}
+.nav-links{display:flex;gap:22px;font-size:13px;color:var(--muted);align-items:center}
 .nav-links span{cursor:default}
+.btn-install{
+  display:inline-flex;align-items:center;gap:5px;
+  padding:6px 13px;border-radius:999px;border:1px solid rgba(111,227,196,.45);
+  background:rgba(111,227,196,.12);color:#CFFAF0;font:inherit;font-size:12.5px;
+  cursor:pointer;white-space:nowrap;transition:background .2s,border-color .2s;
+}
+.btn-install:hover{background:rgba(111,227,196,.22);border-color:rgba(111,227,196,.7)}
+.btn-install[hidden]{display:none!important}
 
 /* ===================== Hero ===================== */
 .hero{padding:74px 0 44px;text-align:center}
@@ -415,10 +423,21 @@ input[type=text]::placeholder{color:var(--faint)}
   .hero{padding:52px 0 32px}
   .panel{padding:20px 16px 24px}
   .drop{padding:34px 16px}
-  .nav-links{display:none}
+  .nav-links{gap:10px}
+  .nav-links > span{display:none}
   .paper{padding:18px 10px}
   .limits{margin:44px 0 60px}
 }
+
+/* ---------- v0.46.0 手机 PWA 独立窗口 ---------- */
+@media (display-mode: standalone), (display-mode: minimal-ui){
+  .hero{display:none}
+  .work{padding-top:18px}
+  .nav{padding-top:env(safe-area-inset-top)}
+  body{padding-bottom:env(safe-area-inset-bottom)}
+}
+body.standalone .hero{display:none}
+body.standalone .work{padding-top:18px}
 
 /* ---------- v0.8.0 在线改谱 ---------- */
 .edithint{
