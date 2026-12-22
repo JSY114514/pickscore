@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-拾谱后端 v0.61.0
+拾谱后端 v0.61.1
 两条引擎，自动选路：
   piano  —— Transkun v2（半 CRF 事件级钢琴转录，MAESTRO v3 onset+offset F1 0.983）
   basic  —— basic-pitch（通用单声部 / 轻复音，兜底）
@@ -31,7 +31,7 @@ TMP = BASE_DIR / "tmp"
 TMP.mkdir(exist_ok=True)
 CACHE_DIR = BASE_DIR / "cache"          # 同一份音频 + 同一套参数，第二次直接秒出
 CACHE_DIR.mkdir(exist_ok=True)
-CACHE_VERSION = "0.61.0"           # 0.11.0：MusicXML 改为按格自建，旧缓存里的谱面时间轴是错的，必须重算
+CACHE_VERSION = "0.61.1"           # 0.11.0：MusicXML 改为按格自建，旧缓存里的谱面时间轴是错的，必须重算
 
 
 def _code_stamp() -> str:
@@ -208,7 +208,7 @@ SEG_HOP = CFG["seg_hop"]                # 每段前进步长，8→12 可省 1/3
 SEP_MODEL = CFG["sep_model"]            # 人声/伴奏分离，2-stem，CPU 可跑
 DEMUCS_MODEL = CFG["demucs_model"]      # 6-stem，能单独把钢琴轨拿出来的就是它
 
-app = FastAPI(title="拾谱 API", version="0.61.0")
+app = FastAPI(title="拾谱 API", version="0.61.1")
 
 # 网页版（豆包托管 / 本地 html）要能跨域调本机后端；后端只监听 127.0.0.1，不对外
 app.add_middleware(
@@ -239,11 +239,13 @@ async def _static_cache_headers(request: Request, call_next):
     resp = await call_next(request)
     try:
         p = request.url.path or ""
-        if p.startswith("/vendor/"):
-            resp.headers.setdefault("Cache-Control", "public, max-age=31536000, immutable")
-        elif p in ("/", "/index.html", "/app.js", "/style.css", "/hw.js", "/sw.js",
-                   "/manifest.webmanifest", "/detect-worker.js"):
-            resp.headers.setdefault("Cache-Control", "no-cache")
+        # v0.61.1：只给成功响应加长缓存；404 / 500 带 immutable 会被浏览器记一年，补文件后也拿不到
+        if resp.status_code in (200, 304):
+            if p.startswith("/vendor/"):
+                resp.headers.setdefault("Cache-Control", "public, max-age=31536000, immutable")
+            elif p in ("/", "/index.html", "/app.js", "/style.css", "/hw.js", "/sw.js",
+                       "/manifest.webmanifest", "/detect-worker.js"):
+                resp.headers.setdefault("Cache-Control", "no-cache")
     except Exception:
         pass
     return resp
@@ -534,7 +536,7 @@ def _cleanup_old_tmp(days=None):
 
 @app.on_event("startup")
 def _on_start():
-    _LOG.info("拾谱后端 0.61.0 启动，tmp=%s", TMP)
+    _LOG.info("拾谱后端 0.61.1 启动，tmp=%s", TMP)
     try:
         import hardware as HWMOD
         hw, rt = CFG.get("hardware") or {}, CFG.get("runtime") or {}
@@ -2773,7 +2775,7 @@ def health():
         active = len(_JOB_ACTIVE)
         busy_sec = round(time.time() - _JOB_START[0], 1) if _JOB_START[0] else 0
     return {
-        "ok": True, "name": "pickscore", "version": "0.61.0",
+        "ok": True, "name": "pickscore", "version": "0.61.1",
         "engines": ["auto", "piano", "basic"],
         "modes": ["fast", "refine"],
         "separators": {
@@ -3640,9 +3642,11 @@ async def api_rebuild(body: RebuildIn):
             finally:
                 if _xml_stem is not None:
                     shutil.rmtree(_xml_stem.parent, ignore_errors=True)
-            _REBUILD_CACHE[_rkey] = (abc, abc_map, svg, xml)
-            while len(_REBUILD_CACHE) > _REBUILD_CACHE_MAX:
-                _REBUILD_CACHE.popitem(last=False)
+            # v0.61.1：只缓存完整结果；简谱 / MusicXML 某一步临时失败时不能把残缺结果写进缓存
+            if svg is not None and xml is not None:
+                _REBUILD_CACHE[_rkey] = (abc, abc_map, svg, xml)
+                while len(_REBUILD_CACHE) > _REBUILD_CACHE_MAX:
+                    _REBUILD_CACHE.popitem(last=False)
         # 曲谱库同步：从库里打开的就刷新那条；MIDI 直传 / 本地识别没有 id 的，
         # 第一次 rebuild 顺手建一条，之后前端记着这个 id，改一个音只更新不新增。
         _sid = body.scoreId if re.fullmatch(r"[0-9A-Za-z_-]{1,64}", body.scoreId or "") else ""
