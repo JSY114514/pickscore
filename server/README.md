@@ -19,6 +19,7 @@ v0.16 的主线是**拍号**：上一版 15 首压测里拍号只对 6/15，是�
 
 ## 版本记录
 
+- **v0.44.0**：跟弹练习。试听键盘新增「跟弹练习」开关，电脑键盘 / 点击 88 键跟着试听弹，`synth.keyEvs` 同源任务表 ±50 ms 完美 / ±150 ms 不错 / 漏 / 错，HUD 实时显示准确率、连击、八度，支持 `[ ]` 换八度、重来、暂停冻结评分。`_v44_practice_test.js` 14/14。
 - **v0.43.0**：整体项目优化。`/api/scores` 元信息缓存（按 mtime/size 失效，实测 185 ms → 热 7 ms）、`score_save` 去重走缓存；`/api/scores/{sid}` 直接回原文件字节；`_SmartGZipMiddleware` 压缩 JSON（1.45 MB → 108 KB）且跳过 `/api/sample/*` wav；`_bump.py` 精确替换保留历史注释；首页能力边界文案更新。测试 `_test_perf_cache.py` 11/11、`_v34_search_test.js` 15/15。
 - **v0.42.0**：宽和弦自动琶音（滚奏）+ 三连音跨度保护。`hands.arp_chords` 统一识别同手同刻跨度 > 手型上限（12 半音）的宽和弦：简谱左侧画竖向波浪线、ABC 加 `!arpeggio!`、MusicXML 加 `<arpeggiate/>`；`split_hands` 三连音整组归并前校验跨度，会制造超限手型则回滚（前端 `splitHands` 同步）；`6e50ff` 16 组、`ec2b21` 57 组宽和弦三端标记全覆盖，`_test_arp.py` 16/16、`_test_hand_span.py/.js` 25/25。
 - **v0.41.0**：排谱大优化（连贯双手）+ 转谱任务队列。`hands.py:split_hands` 改束宽 12 beam search（手位中心移动代价：5 半音免费、超出平方罚，超 12 半音重罚；舒适跨度 8 半音平方罚，物理极限仍 12 半音 / 5 键；三连音整组同手且手动锁优先），前端 `splitHands` 逐位一致；7 首曲库同刻跨度超限 238→0、交叉 0。前端新增多文件入队、`#jobQueue` 任务列表（正在转 + 排队中）、排队项 ⋮⋮ 拖拽排序、精准取消排队项、取消运行项自动 pump 下一项。测试：`_v41_queue_test.js` 12/12、`_v24_cancel_test.js` 29/29、`_test_hand_span` 25/25、`_test_v29_hand_parity` 35/35、`_test_hand_mode` / `_test_hand_collide` 全过。
