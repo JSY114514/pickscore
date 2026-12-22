@@ -914,9 +914,26 @@ function splitHands(notes, spanMax){
       if (fixOf(notes[g[q]])){ ln++; if (hs[g[q]] === 1) l1++; }
     }
     var win = ln ? ((l1 * 2 >= ln) ? 1 : 2) : ((c1 * 2 >= g.length) ? 1 : 2);
+    var old = hs.slice();   /* v0.42.0：整组归并若制造 >MAX_SPAN 的同刻手型就回滚 */
     for (var q2 = 0; q2 < g.length; q2++){
       if (!fixOf(notes[g[q2]])) hs[g[q2]] = win;
     }
+    var bad = false;
+    for (var q3 = 0; q3 < g.length && !bad; q3++){
+      var onset = notes[g[q3]].start;
+      for (var hh = 1; hh <= 2 && !bad; hh++){
+        var lo = null, hi = null;
+        for (var jj = 0; jj < n; jj++){
+          if (hs[jj] === hh && notes[jj].start === onset){
+            var mm = notes[jj].midi;
+            if (lo === null || mm < lo) lo = mm;
+            if (hi === null || mm > hi) hi = mm;
+          }
+        }
+        if (lo !== null && hi !== null && hi - lo > MAX_SPAN) bad = true;
+      }
+    }
+    if (bad){ for (var q4 = 0; q4 < n; q4++) hs[q4] = old[q4]; }
   });
   return hs;
 }
