@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-拾谱后端 v0.47.0
+拾谱后端 v0.48.0
 两条引擎，自动选路：
   piano  —— Transkun v2（半 CRF 事件级钢琴转录，MAESTRO v3 onset+offset F1 0.983）
   basic  —— basic-pitch（通用单声部 / 轻复音，兜底）
@@ -13,7 +13,7 @@ import contextlib, ipaddress, socket, re, hashlib, json, secrets
 from urllib.parse import urlparse, quote
 import urllib.request
 
-from fastapi import FastAPI, UploadFile, File, HTTPException, Response
+from fastapi import FastAPI, UploadFile, File, HTTPException, Response, Request
 from fastapi.responses import RedirectResponse, JSONResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
@@ -30,7 +30,7 @@ TMP = BASE_DIR / "tmp"
 TMP.mkdir(exist_ok=True)
 CACHE_DIR = BASE_DIR / "cache"          # 同一份音频 + 同一套参数，第二次直接秒出
 CACHE_DIR.mkdir(exist_ok=True)
-CACHE_VERSION = "0.47.0"           # 0.11.0：MusicXML 改为按格自建，旧缓存里的谱面时间轴是错的，必须重算
+CACHE_VERSION = "0.48.0"           # 0.11.0：MusicXML 改为按格自建，旧缓存里的谱面时间轴是错的，必须重算
 
 
 def _code_stamp() -> str:
@@ -206,7 +206,7 @@ SEG_HOP = CFG["seg_hop"]                # 每段前进步长，8→12 可省 1/3
 SEP_MODEL = CFG["sep_model"]            # 人声/伴奏分离，2-stem，CPU 可跑
 DEMUCS_MODEL = CFG["demucs_model"]      # 6-stem，能单独把钢琴轨拿出来的就是它
 
-app = FastAPI(title="拾谱 API", version="0.47.0")
+app = FastAPI(title="拾谱 API", version="0.48.0")
 
 # 网页版（豆包托管 / 本地 html）要能跨域调本机后端；后端只监听 127.0.0.1，不对外
 app.add_middleware(
@@ -479,7 +479,7 @@ def _cleanup_old_tmp(days=None):
 
 @app.on_event("startup")
 def _on_start():
-    _LOG.info("拾谱后端 0.47.0 启动，tmp=%s", TMP)
+    _LOG.info("拾谱后端 0.48.0 启动，tmp=%s", TMP)
     try:
         import hardware as HWMOD
         hw, rt = CFG.get("hardware") or {}, CFG.get("runtime") or {}
@@ -1536,7 +1536,8 @@ def quantize_sections(raw, default_bpm=110):
 
 def build_musicxml(notes, bpm, path_stem: pathlib.Path, pedals=None, two_staff=True, fifths=0,
                    time_sig=(4, 4), grid_times=None, title='', flat=False, legacy=False,
-                   chords=None, sub=4, tempo_marks=None, hand=None, hand_span=0):
+                   chords=None, sub=4, tempo_marks=None, hand=None, hand_span=0,
+                   hands=None):
     """音符数组 → 钢琴大谱表 MusicXML。
 
     v0.11.0 起直接用 xml_gen 按十六分格自己排时间，不再走 MIDI → music21。
@@ -1554,7 +1555,7 @@ def build_musicxml(notes, bpm, path_stem: pathlib.Path, pedals=None, two_staff=T
                                            grid_times=grid_times, title=title,
                                            flat=flat, chords=chords, sub=sub,
                                            tempo_marks=tempo_marks, hand=hand,
-                                           hand_span=hand_span)
+                                           hand_span=hand_span, hands=hands)
         except Exception:
             traceback.print_exc()
 
@@ -2429,10 +2430,16 @@ def transcribe(wav_path: pathlib.Path, title='未命名', engine='auto', separat
         tempo_marks = []
     tm_dict = {m["bar"]: m["kind"] for m in tempo_marks}
 
+    # v0.48.0 性能：ABC / 简谱 / MusicXML 共用同一份左右手划分（以前三处各跑一次
+    # beam search，2500 音长曲仅重复分谱就白花约 0.7 s）。ABC 要按 (start,midi) 排序后的手别，
+    # 简谱 / MusicXML 按原下标。
+    _hs_all = HM.split_hands(notes)
+    _hs_order = sorted(range(len(notes)), key=lambda i: (notes[i]["start"], notes[i]["midi"]))
+    _hs_abc = [_hs_all[i] for i in _hs_order]
     abc, abc_map = build_abc(notes, title=title, key_name=key_name, key_sig=key_sig, bpm=bpm,
                              time_sig=time_sig, flat=key_flat, trace=True, pedals=pedals,
                              chords=chords, sub=grid_sub,
-                             tempo_marks=tm_dict)
+                             tempo_marks=tm_dict, hands=_hs_abc)
 
     _pg("theory", "调性 %s · %d/%d" % (key_name, time_sig[0], time_sig[1]))
     _t("abc")
@@ -2445,7 +2452,7 @@ def transcribe(wav_path: pathlib.Path, title='未命名', engine='auto', separat
         jianpu_svg = JI.render_jianpu(notes, bpm=bpm, key_name=key_name,
                                      time_sig=time_sig, width=CFG["jianpu_width"],
                                      title=title, sub=grid_sub, chords=chords,
-                                     tempo_marks=tm_dict)
+                                     tempo_marks=tm_dict, hands=_hs_all)
     except Exception:
         traceback.print_exc()
 
@@ -2457,7 +2464,7 @@ def transcribe(wav_path: pathlib.Path, title='未命名', engine='auto', separat
                                   fifths=fifths, time_sig=time_sig,
                                   grid_times=([x - grid[0] for x in grid] if grid else None),
                                   title=title, flat=key_flat, chords=chords, sub=grid_sub,
-                                  tempo_marks=tm_dict)
+                                  tempo_marks=tm_dict, hands=_hs_all)
     except Exception:
         traceback.print_exc()
         musicxml = None
@@ -2577,7 +2584,7 @@ def health():
         active = len(_JOB_ACTIVE)
         busy_sec = round(time.time() - _JOB_START[0], 1) if _JOB_START[0] else 0
     return {
-        "ok": True, "name": "pickscore", "version": "0.47.0",
+        "ok": True, "name": "pickscore", "version": "0.48.0",
         "engines": ["auto", "piano", "basic"],
         "modes": ["fast", "refine"],
         "separators": {
@@ -2648,14 +2655,49 @@ def api_scores():
     return {"ok": True, "items": items[:60], "keep": SCORE_KEEP}
 
 
+# v0.48.0 性能：曲谱库单条 JSON 1–3 MB，以前每次打开都读盘 + 重新 gzip 压缩。
+# 这里按 (mtime_ns, size) 缓存原文和压缩块，并给 ETag / 304，重复打开同一条谱几乎零开销。
+_SCORE_RAW_CACHE = {}
+_SCORE_RAW_LOCK = threading.Lock()
+_SCORE_RAW_KEEP = 8
+
+
 @app.get("/api/scores/{sid}")
-def api_score_get(sid: str):
+def api_score_get(sid: str, request: Request):
     p = _score_path(sid)
     try:
-        # 直接回原文件字节：省掉 json.loads + JSONResponse 重新序列化 1–2 MB 的 CPU 开销，
-        # 上层 GZipMiddleware 会压缩传输。
-        return Response(content=p.read_bytes(),
-                        media_type="application/json; charset=utf-8")
+        st = p.stat()
+        stamp = (st.st_mtime_ns, st.st_size)
+        etag = '"' + format(st.st_mtime_ns, "x") + "-" + format(st.st_size, "x") + '"'
+        hdr = {"ETag": etag, "Cache-Control": "private, no-cache", "Vary": "Accept-Encoding"}
+        if request.headers.get("if-none-match") == etag:
+            return Response(status_code=304, headers=hdr)
+        want_gz = "gzip" in (request.headers.get("accept-encoding") or "").lower()
+        with _SCORE_RAW_LOCK:
+            ent = _SCORE_RAW_CACHE.get(sid)
+            if ent:
+                _SCORE_RAW_CACHE.pop(sid, None)      # LRU：最近用过的挪到末尾
+            if ent and ent[0] == stamp:
+                raw, gz = ent[1], ent[2]
+                _SCORE_RAW_CACHE[sid] = ent
+            else:
+                raw = p.read_bytes()
+                gz = None
+                ent = [stamp, raw, None]
+                _SCORE_RAW_CACHE[sid] = ent
+                while len(_SCORE_RAW_CACHE) > _SCORE_RAW_KEEP:
+                    _SCORE_RAW_CACHE.pop(next(iter(_SCORE_RAW_CACHE)))
+        if want_gz:
+            if gz is None:
+                import gzip as _gz
+                gz = _gz.compress(raw, 6)
+                with _SCORE_RAW_LOCK:
+                    cur = _SCORE_RAW_CACHE.get(sid)
+                    if cur and cur[0] == stamp:
+                        cur[2] = gz
+            hdr["Content-Encoding"] = "gzip"
+            return Response(content=gz, media_type="application/json; charset=utf-8", headers=hdr)
+        return Response(content=raw, media_type="application/json; charset=utf-8", headers=hdr)
     except Exception:
         traceback.print_exc()
         raise HTTPException(status_code=500, detail="这条谱读不出来，文件可能损坏")
@@ -3047,10 +3089,14 @@ def _score_rename(sid: str, raw_title: str):
             abc = res.get("abc")
             if isinstance(abc, str) and re.search(r"^T:.*$", abc, flags=re.M):
                 res["abc"] = re.sub(r"^T:.*$", lambda m: "T:" + title, abc, count=1, flags=re.M)
+            # 简谱 SVG / MusicXML 共用一次分谱（v0.48.0：以前两处各跑一次 split_hands）
+            _ren_notes = res.get("notes") or []
+            _ren_hs = (HM.split_hands(_ren_notes, hand_span=_hand_span(res.get("handSpan")))
+                       if _ren_notes else None)
             # 简谱 SVG 的标题字重新渲染（失败不影响改名本身，保留旧 SVG）
             try:
                 import jianpu as JI
-                _notes = res.get("notes") or []
+                _notes = _ren_notes
                 if _notes:
                     _ts = res.get("timeSig") or {}
                     _g = int(res.get("gridSubdiv") or 4)
@@ -3068,14 +3114,14 @@ def _score_rename(sid: str, raw_title: str):
                         hand_span=_hand_span(res.get("handSpan")),
                         finger=bool(res.get("finger")),
                         lyrics=str(res.get("lyrics") or ""),
-                        marks=dict(res.get("marks") or {}))
+                        marks=dict(res.get("marks") or {}), hands=_ren_hs)
             except Exception:
                 traceback.print_exc()
             # MusicXML 里的曲名（专业谱面视图 / 导出用）；老条目没存 musicxml 的不重出
             if res.get("musicxml"):
                 _xstem = None
                 try:
-                    _notes = res.get("notes") or []
+                    _notes = _ren_notes
                     _ts = res.get("timeSig") or {}
                     _beats, _unit = int(_ts.get("beats", 4)), int(_ts.get("unit", 4))
                     _g = int(res.get("gridSubdiv") or 4)
@@ -3094,7 +3140,7 @@ def _score_rename(sid: str, raw_title: str):
                             title=title, flat=_fifths < 0, chords=res.get("chords") or [],
                             sub=_sub, tempo_marks=dict(res.get("tempoMarks") or {}),
                             hand=_hand_mode(res.get("hand"), True),
-                            hand_span=_hand_span(res.get("handSpan")))
+                            hand_span=_hand_span(res.get("handSpan")), hands=_ren_hs)
                 except Exception:
                     traceback.print_exc()
                 finally:
@@ -3337,6 +3383,11 @@ async def api_rebuild(body: RebuildIn):
         hm = _hand_mode(body.hand, body.leftHand)      # both / right / left
         _bpl = max(0, min(32, int(body.barsPerLine or 0)))   # v0.42.0 每行固定小节数
         hspan = _hand_span(body.handSpan)                    # v0.42.0 手型跨度
+        # v0.48.0 性能：三套谱面共用一次 split_hands（见 transcribe 同处注释）；
+        # 放线程池里算，避免长曲 200 ms 的计算卡住事件循环（健康检查 / 进度轮询）。
+        _hs_all = await run_in_threadpool(lambda: HM.split_hands(notes, hand_span=hspan))
+        _hs_order = sorted(range(len(notes)), key=lambda i: (notes[i]["start"], notes[i]["midi"]))
+        _hs_abc = [_hs_all[i] for i in _hs_order]
 
         abc, abc_map = await run_in_threadpool(
             lambda: build_abc(notes, title=title, key_name=body.keyName or "C",
@@ -3344,7 +3395,7 @@ async def api_rebuild(body: RebuildIn):
                               flat=fifths < 0, trace=True,
                               pedals=body.pedals or [], chords=body.chords or [],
                               sub=sub, tempo_marks=dict(body.tempoMarks or {}),
-                              hand=hm, hand_span=hspan))
+                              hand=hm, hand_span=hspan, hands=_hs_abc))
         svg = None
         try:
             import jianpu as JI
@@ -3358,7 +3409,7 @@ async def api_rebuild(body: RebuildIn):
                                          bars_per_line=_bpl, hand_span=hspan,
                                          finger=bool(body.finger),
                                          lyrics=str(body.lyrics or "")[:4000],
-                                         marks=dict(body.marks or {})))
+                                         marks=dict(body.marks or {}), hands=_hs_all))
         except Exception:
             traceback.print_exc()
         # 改完谱一定要重出 MusicXML：专业谱面视图（Verovio）和导出都读它，
@@ -3377,7 +3428,7 @@ async def api_rebuild(body: RebuildIn):
                                        title=title, flat=fifths < 0,
                                        chords=body.chords or [], sub=sub,
                                        tempo_marks=dict(body.tempoMarks or {}), hand=hm,
-                                       hand_span=hspan))
+                                       hand_span=hspan, hands=_hs_all))
         except Exception:
             traceback.print_exc()
         finally:

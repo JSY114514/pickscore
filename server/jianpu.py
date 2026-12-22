@@ -1111,7 +1111,7 @@ def _repeat_sign(buf, x, kind, ink, sys_top, sys_bot, centers):
 def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
                   title="", two_staff=True, split=58, theme=None, page_height=0, sub=4,
                   chords=None, tempo_marks=None, hand="both", bars_per_line=0,
-                  hand_span=0, finger=False, lyrics="", marks=None):
+                  hand_span=0, finger=False, lyrics="", marks=None, hands=None):
     """notes: [{'start':16分单位,'dur':16分单位,'midi':int,'vel':int}] → SVG 字符串。
     page_height > 0 时按该高度分页，返回 SVG 字符串列表（每页一张，A4 打印用）。
 
@@ -1186,12 +1186,14 @@ def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
         else:
             fixed.append(n)
     notes = fixed
+    # v0.48.0 性能：调用方（/api/rebuild、转谱、改名）可以在外面只跑一次 split_hands，
+    # 把结果按原下标传进来，逐位一致；不传时照旧自己算，保持单独调用兼容。
+    _hs = hands if (hands is not None and len(hands) == len(notes)) else HM.split_hands(notes, hand_span=hand_span)
     # v0.35.0：自动指法标注。按当前左右手归属 + 手型跨度算 1..5 指；
     # 拷一份带 _finger 的副本再分左右手，绝不改调用方的 notes。关着（默认）时布局与旧版逐像素一致。
     if finger:
-        _fins = HM.assign_fingers(notes, hand_span=hand_span)
+        _fins = HM.assign_fingers(notes, hand_span=hand_span, hands=_hs)
         notes = [dict(n, _finger=int(_fins[i] or 0)) for i, n in enumerate(notes)]
-    _hs = HM.split_hands(notes, hand_span=hand_span)
     right = [n for n, h in zip(notes, _hs) if h == 1]
     left = [n for n, h in zip(notes, _hs) if h == 2]
     right.sort(key=lambda z: (z["start"], z["midi"]))

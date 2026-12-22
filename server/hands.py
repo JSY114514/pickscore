@@ -48,6 +48,9 @@
     拆手也不制造超限手型。
 """
 
+import threading
+from collections import OrderedDict
+
 HAND_SPLIT = 58
 HAND_SPAN_MAX = 12      # 物理极限一个八度（12 半音）；舒适区靠 HAND_COMFORT_CAP 软约束控制
 HAND_SPAN_MIN = 8
@@ -95,6 +98,23 @@ def hand_of(midi, prev=None):
     return prev or (1 if midi >= HAND_SPLIT else 2)
 
 
+# v0.48.0 性能：同一份音符只算一次（按影响分谱的 5 个字段做精确签名，LRU 16 条）。
+# 改指法 / 歌词 / 每行小节数 / 切分谱模式时 notes 没变，以前每次都重跑 beam search（长曲 200 ms）；
+# 前端已同口径缓存，后端也缓存后接口/打印/改名都直接命中。
+_HANDS_CACHE = OrderedDict()
+_HANDS_CACHE_LOCK = threading.Lock()
+_HANDS_CACHE_KEEP = 16
+
+
+def _hands_sig(notes, span_max):
+    parts = [str(span_max), str(len(notes))]
+    for nn in notes:
+        parts.append("%s|%s|%s|%s|%s" % (
+            nn.get("start"), nn.get("midi"), nn.get("dur"),
+            int(nn.get("fixHand") or 0), nn.get("trip") or 0))
+    return ";".join(parts)
+
+
 def split_hands(notes, hand_span=HAND_SPAN_MAX):
     """整首 notes → 与 notes 等长的列表（1 = 右，2 = 左，按原下标）。
 
@@ -116,6 +136,12 @@ def split_hands(notes, hand_span=HAND_SPAN_MAX):
     hs = [0] * n
     if n == 0:
         return hs
+    _sig = _hands_sig(notes, span_max)
+    with _HANDS_CACHE_LOCK:
+        _hit = _HANDS_CACHE.get(_sig)
+        if _hit is not None:
+            _HANDS_CACHE.move_to_end(_sig)
+            return list(_hit)
     order = sorted(range(n), key=lambda i: (notes[i]["start"], notes[i]["midi"], i))
 
     # 1) 基准归属（边界音跟随上一个；同刻各自判；手动锁定直接采用）
@@ -205,48 +231,81 @@ def split_hands(notes, hand_span=HAND_SPAN_MAX):
             seen.add(ct)
             cands.append((ct, all(fixes[k] == 0 for k in range(m)) and 0 < sum(1 for q in ct if q == 2) < m))
 
-        def _span_of(arr):
-            return (arr[-1] - arr[0]) if len(arr) > 1 else 0
-
-        def _union_span(arr, act):
-            if not arr:
-                if len(act) < 2:
-                    return 0
-                lo = min(mm for _, mm in act)
-                hi = max(mm for _, mm in act)
-                return hi - lo
-            lo, hi = arr[0], arr[-1]
-            for _, mm in act:
-                if mm < lo:
-                    lo = mm
-                if mm > hi:
-                    hi = mm
-            return hi - lo
+        # v0.48.0 性能：把只和候选有关、与 beam 状态无关的代价先算好。
+        # 以前每个 (状态 × 候选) 都重新切 new1/new2、算跨度、循环 m 算音区/原归属，
+        # 长曲（2500 音）单次 split_hands 要 350 ms；下面算法逐项等价，只减少重复。
+        cand_objs = []
+        for cand, gap_bonus in cands:
+            new1 = tuple(midis[k] for k in range(m) if cand[k] == 1)
+            new2 = tuple(midis[k] for k in range(m) if cand[k] == 2)
+            s1 = (new1[-1] - new1[0]) if len(new1) > 1 else 0
+            s2 = (new2[-1] - new2[0]) if len(new2) > 1 else 0
+            o1 = max(0, s1 - comfort)
+            o2 = max(0, s2 - comfort)
+            hard = max(0, s1 - span_max) + max(0, s2 - span_max)
+            c_new = hard * 1000000 + (o1 * o1 + o2 * o2) * HAND_COMFORT_W
+            c_reg = 0
+            for k in range(m):
+                mid = midis[k]
+                if cand[k] == 1:
+                    c_reg += max(0, HAND_SPLIT - mid) * HAND_REG_W
+                else:
+                    c_reg += max(0, mid - HAND_SPLIT) * HAND_REG_W
+                if base[idx[k]] != cand[k]:
+                    c_reg += 10
+            if gap_bonus:
+                gap = 0
+                for k in range(m - 1):
+                    if cand[k] == 2 and cand[k + 1] == 1:
+                        gap = max(gap, midis[k + 1] - midis[k])
+                c_reg -= gap
+            c1 = (new1[0] + new1[-1]) // 2 if new1 else None
+            c2 = (new2[0] + new2[-1]) // 2 if new2 else None
+            items = tuple((idx[k], cand[k]) for k in range(m))
+            cand_objs.append((cand, new1, new2, len(new1), len(new2), c_new, c_reg, c1, c2, items))
 
         expanded = []
         for cost0, _ser, pos1, pos2, act1, act2, nid in states:
             # 过期按住音先清掉（end <= st 不再按着）
             a1p = tuple(x for x in act1 if x[0] > st)
             a2p = tuple(x for x in act2 if x[0] > st)
-            for cand, gap_bonus in cands:
-                new1, new2 = [], []
-                for k in range(m):
-                    (new1 if cand[k] == 1 else new2).append(midis[k])
-                s1, s2 = _span_of(new1), _span_of(new2)
-                a1 = _union_span(new1, a1p)
-                a2 = _union_span(new2, a2p)
-                k1 = len(new1) + len(a1p)
-                k2 = len(new2) + len(a2p)
-                hard = max(0, s1 - span_max) + max(0, s2 - span_max)
+            k1a, k2a = len(a1p), len(a2p)
+            # 两种「当前组按不住」的提前量：并集跨度 / 键数
+            for cand, new1, new2, l1, l2, c_new, c_reg, c1, c2, items in cand_objs:
+                if new1:
+                    lo, hi = new1[0], new1[-1]
+                    for _, mm in a1p:
+                        if mm < lo:
+                            lo = mm
+                        elif mm > hi:
+                            hi = mm
+                    a1 = hi - lo
+                else:
+                    if k1a < 2:
+                        a1 = 0
+                    else:
+                        a1 = max(mm for _, mm in a1p) - min(mm for _, mm in a1p)
+                if new2:
+                    lo, hi = new2[0], new2[-1]
+                    for _, mm in a2p:
+                        if mm < lo:
+                            lo = mm
+                        elif mm > hi:
+                            hi = mm
+                    a2 = hi - lo
+                else:
+                    if k2a < 2:
+                        a2 = 0
+                    else:
+                        a2 = max(mm for _, mm in a2p) - min(mm for _, mm in a2p)
+                k1, k2 = l1 + k1a, l2 + k2a
                 ahard = max(0, a1 - span_max) + max(0, a2 - span_max)
                 keys = max(0, k1 - HAND_MAX_KEYS) + max(0, k2 - HAND_MAX_KEYS)
                 keyhard = max(0, k1 - HAND_KEYS_HARD) + max(0, k2 - HAND_KEYS_HARD)
-                o1 = max(0, s1 - comfort)
-                o2 = max(0, s2 - comfort)
                 uo1 = max(0, a1 - comfort)
                 uo2 = max(0, a2 - comfort)
-                cost = (cost0 + hard * 1000000 + ahard * 1000000 + keyhard * 100000 + keys * HAND_KEYS_W
-                        + (o1 * o1 + o2 * o2) * HAND_COMFORT_W
+                cost = (cost0 + c_new + c_reg
+                        + ahard * 1000000 + keyhard * 100000 + keys * HAND_KEYS_W
                         + (uo1 * uo1 + uo2 * uo2) * (HAND_COMFORT_W // 2))
                 # 双手不交叉（含两只手还按住的音）
                 rlo = new1[0] if new1 else None
@@ -270,41 +329,41 @@ def split_hands(notes, hand_span=HAND_SPAN_MAX):
                     if not side:
                         continue
                     for fsj, grp in side:
-                        ms = [mm for (e, mm) in acth if e > fsj]
+                        lo, hi, cnt = None, None, 0
+                        for (e, mm) in acth:
+                            if e > fsj:
+                                if lo is None or mm < lo:
+                                    lo = mm
+                                if hi is None or mm > hi:
+                                    hi = mm
+                                cnt += 1
                         for k in range(m):
                             if cand[k] == want and ends[k] > fsj:
-                                ms.append(midis[k])
-                        m2 = ms + grp
-                        if (max(m2) - min(m2) > span_max) or (len(m2) > HAND_KEYS_HARD):
+                                mm = midis[k]
+                                if lo is None or mm < lo:
+                                    lo = mm
+                                if hi is None or mm > hi:
+                                    hi = mm
+                                cnt += 1
+                        for mm in grp:
+                            if lo is None or mm < lo:
+                                lo = mm
+                            if hi is None or mm > hi:
+                                hi = mm
+                            cnt += 1
+                        if (hi - lo > span_max) or (cnt > HAND_KEYS_HARD):
                             cost += 60000
-                # 手位移动 + 音区归属 + 原归属
-                if new1:
-                    c1 = (new1[0] + new1[-1]) // 2
+                # 手位移动
+                if c1 is not None:
                     cost += _move_cost(pos1, c1)
                     npos1 = c1
                 else:
                     npos1 = pos1
-                if new2:
-                    c2 = (new2[0] + new2[-1]) // 2
+                if c2 is not None:
                     cost += _move_cost(pos2, c2)
                     npos2 = c2
                 else:
                     npos2 = pos2
-                for k in range(m):
-                    mid = midis[k]
-                    if cand[k] == 1:
-                        cost += max(0, HAND_SPLIT - mid) * HAND_REG_W
-                    else:
-                        cost += max(0, mid - HAND_SPLIT) * HAND_REG_W
-                    if base[idx[k]] != cand[k]:
-                        cost += 10
-                if gap_bonus:
-                    # 在音高缝隙大的地方下刀更顺手（同分时优先，幅度很小）
-                    gap = 0
-                    for k in range(m - 1):
-                        if cand[k] == 2 and cand[k + 1] == 1:
-                            gap = max(gap, midis[k + 1] - midis[k])
-                    cost -= gap
                 # 新状态
                 na1 = list(a1p)
                 na2 = list(a2p)
@@ -316,10 +375,8 @@ def split_hands(notes, hand_span=HAND_SPAN_MAX):
                 na1.sort()
                 na2.sort()
                 serial += 1
-                node_id = len(node_parent)
-                node_parent.append(nid)
-                node_items.append(tuple((idx[k], cand[k]) for k in range(m)))
-                expanded.append((cost, serial, npos1, npos2, tuple(na1), tuple(na2), node_id))
+                # v0.48.0：节点表只给最终留下的 ≤BEAM 个状态建，丢弃的分支不再建节点。
+                expanded.append((cost, serial, npos1, npos2, tuple(na1), tuple(na2), nid, items))
 
         # 去重（相同手位 + 相同按住音集合只留最便宜的那个），再取前 HAND_BEAM
         expanded.sort(key=lambda z: (z[0], z[1]))
@@ -329,7 +386,10 @@ def split_hands(notes, hand_span=HAND_SPAN_MAX):
             if sig in seen_sig:
                 continue
             seen_sig.add(sig)
-            kept.append(stt)
+            node_id = len(node_parent)
+            node_parent.append(stt[6])
+            node_items.append(stt[7])
+            kept.append((stt[0], stt[1], stt[2], stt[3], stt[4], stt[5], node_id))
             if len(kept) >= HAND_BEAM:
                 break
         states = kept
@@ -346,40 +406,62 @@ def split_hands(notes, hand_span=HAND_SPAN_MAX):
     #    v0.42.0：整组归并前校验「同刻和弦跨度」——如果并到同一只手会让该手在这一刻
     #    超过手型上限（比如三连音里某个音本来和另一只手的宽和弦不沾边，硬并过去变成
     #    11 度手），就不做这次归并，宁可三连音分在两只手也不制造够不着的手型。
+    #    v0.48.0 性能：旧版每处理一组三连音都全表扫 notes（O(组数×音数)），
+    #    长曲里几百组三连音能吃掉上百毫秒；这里按起音时刻建索引，只查受影响的那几个时刻。
     _sp = norm_span(hand_span)
-
-    def _bad_at(onset):
-        for h in (1, 2):
-            ms = [int(notes[j].get("midi", 0)) for j, hh in enumerate(hs)
-                  if hh == h and int(notes[j].get("start", 0)) == onset]
-            if len(ms) > 1 and max(ms) - min(ms) > _sp:
-                return True
-        return False
-
     tg = {}
     for i, nn in enumerate(notes):
         if nn.get("trip"):
             tg.setdefault(nn["trip"], []).append(i)
-    for grp in tg.values():
-        vals = [hs[i] for i in grp]
-        # v0.41.0：组里有手动锁定的音 → 未锁定的音跟随锁定音的手（锁右就整组右，锁左就整组左），
-        # 避免三连音被拆成两只手后标不出「3」；锁定音本身绝不被改写。
-        locked = [hs[i] for i in grp if fix_of(notes[i])]
-        if locked:
-            win = 1 if locked.count(1) * 2 >= len(locked) else 2
-            old = list(hs)
-            for i in grp:
-                if not fix_of(notes[i]):
+    if tg:
+        by_onset = {}
+        for i, nn in enumerate(notes):
+            onset = int(nn.get("start", 0))
+            by_onset.setdefault(onset, []).append(i)
+
+        def _bad_at(onset):
+            ids = by_onset.get(onset) or ()
+            for h in (1, 2):
+                lo, hi, cnt = None, None, 0
+                for j in ids:
+                    if hs[j] == h:
+                        mm = int(notes[j].get("midi", 0))
+                        if lo is None or mm < lo:
+                            lo = mm
+                        if hi is None or mm > hi:
+                            hi = mm
+                        cnt += 1
+                if cnt > 1 and hi - lo > _sp:
+                    return True
+            return False
+
+        for grp in tg.values():
+            vals = [hs[i] for i in grp]
+            # v0.41.0：组里有手动锁定的音 → 未锁定的音跟随锁定音的手（锁右就整组右，锁左就整组左），
+            # 避免三连音被拆成两只手后标不出「3」；锁定音本身绝不被改写。
+            locked = [hs[i] for i in grp if fix_of(notes[i])]
+            if locked:
+                win = 1 if locked.count(1) * 2 >= len(locked) else 2
+                old = [(i, hs[i]) for i in grp]
+                for i in grp:
+                    if not fix_of(notes[i]):
+                        hs[i] = win
+                if any(_bad_at(int(notes[i].get("start", 0))) for i in grp):
+                    for i, v in old:
+                        hs[i] = v
+            elif len(set(vals)) > 1:
+                win = 1 if vals.count(1) * 2 >= len(vals) else 2
+                old = [(i, hs[i]) for i in grp]
+                for i in grp:
                     hs[i] = win
-            if any(_bad_at(int(notes[i].get("start", 0))) for i in grp):
-                hs[:] = old
-        elif len(set(vals)) > 1:
-            win = 1 if vals.count(1) * 2 >= len(vals) else 2
-            old = list(hs)
-            for i in grp:
-                hs[i] = win
-            if any(_bad_at(int(notes[i].get("start", 0))) for i in grp):
-                hs[:] = old
+                if any(_bad_at(int(notes[i].get("start", 0))) for i in grp):
+                    for i, v in old:
+                        hs[i] = v
+    with _HANDS_CACHE_LOCK:
+        _HANDS_CACHE[_sig] = tuple(hs)
+        _HANDS_CACHE.move_to_end(_sig)
+        while len(_HANDS_CACHE) > _HANDS_CACHE_KEEP:
+            _HANDS_CACHE.popitem(last=False)
     return hs
 
 
@@ -457,7 +539,7 @@ def _chord_positions(midis):
     return out
 
 
-def assign_fingers(notes, hand_span=HAND_SPAN_MAX):
+def assign_fingers(notes, hand_span=HAND_SPAN_MAX, hands=None):
     """整首 notes → 等长列表，每个音的手指编号 1..5（与 notes 原下标一一对应）。
 
     设计口径（贴合用户的 1·3·5 指法与一个八度手型）：
@@ -474,7 +556,7 @@ def assign_fingers(notes, hand_span=HAND_SPAN_MAX):
     fingers = [0] * n
     if n == 0:
         return fingers
-    hs = split_hands(notes, hand_span=hand_span)
+    hs = hands if (hands is not None and len(hands) == n) else split_hands(notes, hand_span=hand_span)
     order = sorted(range(n), key=lambda i: (notes[i]["start"], notes[i]["midi"]))
 
     for h in (1, 2):
