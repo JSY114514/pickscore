@@ -691,6 +691,28 @@ input[type=text]::placeholder{color:var(--faint)}
 .vkb .wk.press{ background:linear-gradient(#FFF6D8 0%,#F5D98E 100%); border-color:#D8AF4E }
 .vkb .bk.press{ background:linear-gradient(#7A6A3A 0%,#4A3F22 100%); border-color:#D8AF4E }
 .vkb-empty{ padding:30px 10px; text-align:center; font-size:12.5px; color:#5D6A84 }
+/* v0.44.0：跟弹练习 HUD —— 统计条常驻在键盘上方，只显示计数不抖动 */
+.prbar{
+  display:flex; align-items:center; gap:8px 14px; flex-wrap:wrap;
+  margin:0 0 9px; padding:7px 11px; border-radius:10px;
+  border:1px solid rgba(111,227,196,.22); background:rgba(111,227,196,.06);
+  font-size:11.5px; color:var(--muted); font-variant-numeric:tabular-nums;
+}
+.prbar[hidden]{ display:none }
+.pr-item{ display:inline-flex; align-items:baseline; gap:4px; white-space:nowrap }
+.pr-item b{ color:var(--ink); font-weight:600; font-size:12.5px }
+#prAcc{ color:var(--mint) }
+#prCombo{ color:var(--amber) }
+.pr-oct{ padding:1px 7px; border-radius:999px; border:1px solid var(--line); color:var(--muted) }
+.pr-tip{ font-style:normal; color:var(--faint); margin-left:auto }
+.pr-reset{ padding:3px 9px; font-size:11px; min-height:0 }
+.prbar.pr-good{ border-color:rgba(111,227,196,.5) }
+.prbar.pr-bad{ border-color:rgba(255,154,168,.45) }
+@media(max-width:640px){
+  .prbar{ gap:5px 10px; padding:6px 9px; font-size:11px }
+  .pr-tip{ display:none }
+  .pr-reset{ margin-left:auto }
+}
 @media(max-width:640px){
   .vkb{ height:84px }
   .vkb-tip{ display:none }
