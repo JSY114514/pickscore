@@ -19,13 +19,13 @@
 
 <img src="docs/assets/home.jpg" width="820" alt="拾谱首页">
 
-## 下载安装（v0.51.0）
+## 下载安装（v0.52.0）
 
-- **Windows 一键安装包（推荐）**：[`拾谱PICKSCORE-v0.51.0-Windows安装包.exe`](https://github.com/JSY114514/pickscore/releases/download/v0.51.0/PICKSCORE-v0.51.0-Windows-Setup.exe)（约 416 MB，解压后约 1.3 GB）。双击按向导安装，默认装到 `D:\拾谱PICKSCORE`（可在安装页改路径，目标盘建议预留 2 GB），自动创建桌面 / 开始菜单快捷方式与卸载项，完成页勾选「立即启动拾谱」即可；已内置 Python 3.11 运行环境、模型与 ffmpeg，无需另装 Python。
-- **Windows 便携一键启动版**：[`拾谱PICKSCORE-v0.51.0-Windows便携版.exe`](https://github.com/JSY114514/pickscore/releases/download/v0.51.0/PICKSCORE-v0.51.0-Windows-Portable.exe)（约 416 MB）。双击选一个目录解压（默认 `D:\拾谱PICKSCORE便携版`），完成页勾选「立即启动拾谱」；不写注册表、不带卸载器，整个文件夹可拷到 U 盘 / 别的电脑，之后双击文件夹里的 `启动拾谱.bat` 即可。
+- **Windows 一键安装包（推荐）**：[`拾谱PICKSCORE-v0.52.0-Windows安装包.exe`](https://github.com/JSY114514/pickscore/releases/download/v0.52.0/PICKSCORE-v0.52.0-Windows-Setup.exe)（约 416 MB，解压后约 1.3 GB）。双击按向导安装，默认装到 `D:\拾谱PICKSCORE`（可在安装页改路径，目标盘建议预留 2 GB），自动创建桌面 / 开始菜单快捷方式与卸载项，完成页勾选「立即启动拾谱」即可；已内置 Python 3.11 运行环境、模型与 ffmpeg，无需另装 Python。
+- **Windows 便携一键启动版**：[`拾谱PICKSCORE-v0.52.0-Windows便携版.exe`](https://github.com/JSY114514/pickscore/releases/download/v0.52.0/PICKSCORE-v0.52.0-Windows-Portable.exe)（约 416 MB）。双击选一个目录解压（默认 `D:\拾谱PICKSCORE便携版`），完成页勾选「立即启动拾谱」；不写注册表、不带卸载器，整个文件夹可拷到 U 盘 / 别的电脑，之后双击文件夹里的 `启动拾谱.bat` 即可。
 - **手机（安卓 / iPhone）**：打开 <https://jsy114514.github.io/pickscore/app/>。安卓 Chrome 点「安装 App」；iPhone 用 Safari 点底部分享 →「添加到主屏幕」。与 App 一样独立窗口运行、离线可看谱/试听/跟弹和保存本机曲谱库。
 - **系统要求**：Windows 10 / 11 x64；macOS / Linux 目前请按 [INSTALL.md](INSTALL.md) 从源码运行。首次启动会加载模型，约 20–40 秒后可用。
-- 所有版本下载：[GitHub Releases · v0.51.0](https://github.com/JSY114514/pickscore/releases/tag/v0.51.0)
+- 所有版本下载：[GitHub Releases · v0.52.0](https://github.com/JSY114514/pickscore/releases/tag/v0.52.0)
 ## 能做什么
 
 - **三种输入**：拖入音频文件（mp3 / wav / m4a…）、拖入 MIDI、粘贴抖音分享链接；Windows 下整页可拖拽。
@@ -45,6 +45,7 @@
 - **识谱跟播试听**：5 种音色（钢琴 / 电钢琴 / 弦乐 / 古筝 / 八音盒），**本地音色优先**（后端 SoundFont 渲染，断网也能用）；暂停 / 继续、变速、节拍器、循环、可拖进度条、左右手分轨音量（分谱时只放那一只手），谱面逐音高亮，点谱面可跳转小节；快捷键：空格播放/暂停、Esc 停止、←→ 翻小节。
 - **跟弹练习（v0.44.0）**：试听键盘旁勾上「跟弹练习」，跟着试听用电脑键盘（Z–M 低八度 / Q–U 高八度，`[ ]` 换八度）或直接点 88 键弹奏，实时判定完美 / 不错 / 漏 / 错，统计连击与准确率；暂停冻结评分，「重来」一键从头再练。
 - **跟弹练习 2.0（v0.45.0）**：每首曲自动记录最佳准确率 / 最大连击 / 完成遍数（localStorage，刷新/换曲不丢）；一轮结束后给出结算提示，有漏音时可点「错音重练」从第一个漏音处接着练；A–B 循环每一遍单独计分、最佳保留。
+- **跟弹练习 3.0（v0.52.0）**：起播前 0.8 秒预备，倒计时期间按键只试音不判错；88 键键盘提前约 1 秒用暖金高亮标出下一个要弹的音（同刻和弦全部标出，临近判定窗口变实线呼吸），手机窄屏自动把键盘滚到目标键附近；HUD 新增「下一个」（音名 / 和弦 + 倒计时）与进度条（已判定 / 总数）；判定提示带「偏快 / 偏慢 + 毫秒数」，按错音时提示「应弹 X」；漏音与错音都计入「错音重练」（取最早一处，练习中途即可点）；一轮完成显示 S/A/B/C/D 评级。
 - **手机 PWA 离线版（v0.46.0）**：安卓 + iPhone 通用，用浏览器打开 <https://jsy114514.github.io/pickscore/app/> 后「安装 App / 添加到主屏幕」即成为桌面独立窗口应用；离线可用本地 MIDI 转谱、简谱 / 五线谱查看、试听、跟弹练习和本机曲谱库（IndexedDB，支持搜索 / 日期筛选 / 改名 / 删除）；完整复音音频转谱与专业改谱仍需电脑后端。
 - **整体项目优化（v0.43.0）**：曲谱库列表加元信息缓存（185 ms → 热 7 ms），单谱接口直出原文件字节并启用 GZip（1.45 MB → 108 KB，音色样本 wav 不压缩）；版本脚本改为精确替换不再污染历史注释；首页能力边界文案同步当前排谱口径。
 - **宽和弦自动琶音（v0.42.0）**：同刻多音簇拆给两只手后仍有单手必超一个八度（11 度手）时，不再硬塞也不删音——简谱画竖向琶音波浪线、五线谱标琶音记号，按滚奏依次弹出；三连音归并也不会再制造超限手型。
