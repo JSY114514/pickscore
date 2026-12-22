@@ -14,27 +14,34 @@
 <meta name="mobile-web-app-capable" content="yes">
 <link rel="preconnect" href="https://miaoda.feishu.cn" crossorigin>
 <link rel="stylesheet" href="https://miaoda.feishu.cn/fonts/css2?family=Noto+Serif+SC:wght@500;700;900&family=Noto+Sans+SC:wght@300;400;500;700&display=swap">
-<link rel="stylesheet" href="./style.css?v=0.55.0">
+<link rel="stylesheet" href="./style.css?v=0.56.0">
 </head>
 
 <body>
 <header class="nav">
   <div class="wrap nav-in">
     <div class="brand"><span class="dot"></span>拾谱 <em>PICKSCORE</em></div>
-    <div class="nav-links"><span>把声音变成谱子</span><span id="verTag">v0.55.0</span><button id="btnInstall" class="btn-install" type="button" hidden>安装 App</button></div>
+    <div class="nav-links"><span>把声音变成谱子</span><span id="verTag">v0.56.0</span><button id="btnInstall" class="btn-install" type="button" hidden>安装 App</button></div>
   </div>
 </header>
 
 <main>
   <!-- ============ Hero ============ -->
   <section class="hero wrap">
-    <div class="tag"><b>●</b> 音频 / MIDI / 链接 &nbsp;→&nbsp; 五线谱</div>
+    <div class="tag"><b>●</b> 听写 · 制谱 · 试听 · 跟弹</div>
     <h1>弹过的东西<br>不该只留在空气里</h1>
-    <p class="sub">上传一段录音或 MIDI，它会被拆成音符、量化成节拍、排成五线谱。可以改、可以存、可以发给别人。</p>
+    <p class="sub">把音频、MIDI 或抖音链接，变成可改、可听、可打印的五线谱、简谱与专业谱面；再跟着它一句一句练。</p>
+    <div class="hero-cta">
+      <button class="btn primary" id="heroPick" type="button">选择音频 / MIDI</button>
+      <button class="btn ghost" id="heroDemo" type="button">先看一份示例谱</button>
+    </div>
+    <div class="hero-feats" aria-label="核心能力">
+      <span>复音钢琴听写</span><span>五线谱 · 简谱 · 专业谱面</span><span>88 键试听 · 瀑布流</span><span>MIDI 键盘 · 跟弹练习</span>
+    </div>
   </section>
 
   <!-- ============ 工作台 ============ -->
-  <section class="work wrap">
+  <section class="work wrap" id="work">
     <div class="tabs">
       <div class="tab on" data-tab="file">上传文件</div>
       <div class="tab" data-tab="douyin">抖音 / 链接</div>
@@ -59,12 +66,12 @@
       <div class="panel on" id="panel-file">
         <div class="drop" id="drop">
           <div class="ico">♪</div>
-          <div class="t1">把文件拖进来，或者点这里选</div>
-          <div class="t2">整首也行，不限时长；越长的歌分离越慢</div>
+          <div class="t1">拖入音频 / MIDI，或点这里选择</div>
+          <div class="t2">自动听写、量化、排版；完成后可改谱、试听、跟弹和分享</div>
           <div class="formats">
             <span class="fmt ok">.mid / .midi — 精确转谱</span>
-            <span class="fmt ok">.wav .mp3 .m4a .ogg — 单声部识别</span>
-            <span class="fmt no">复音钢琴音频</span>
+            <span class="fmt ok">.wav .mp3 .m4a .ogg .flac — 复音钢琴 / 单声部</span>
+            <span class="fmt ok">抖音分享链接 — 自动解析</span>
           </div>
         </div>
         <input type="file" id="fileInput" accept=".mid,.midi,.wav,.mp3,.m4a,.ogg,.flac" multiple hidden>
@@ -341,6 +348,22 @@
             <label class="pr-opt" title="练习范围：双手都判 / 只判右手 / 只判左手（没选的那只手仍作为伴奏播放，不用一只手硬扛整首）">范围 <select id="prHandSel"><option value="both">双手</option><option value="right">右手</option><option value="left">左手</option></select></label>
             <label class="pr-opt pr-waitopt" title="等音模式：到下一个音时自动停住，弹对才继续；和弦要全部按完；按错只提示应弹什么，不记漏音"><input type="checkbox" id="prWaitChk"><span>等你弹</span></label>
           </span>
+          <div class="pr-extra" id="prExtra">
+            <label class="pr-opt pr-lat" title="输入延迟补偿：如果总被判「偏慢」，把延迟调成正数（毫秒）；点「校准」跟着 8 声节拍点 8 下会自动测量">
+              <span>延迟</span><input type="number" id="prLatency" min="-300" max="300" step="5" value="0" inputmode="numeric" aria-label="输入延迟补偿毫秒"><span>ms</span>
+            </label>
+            <button class="pr-mini" id="prLatBtn" type="button" title="跟着 8 声节拍点「跟拍」8 下，自动测量并写入输入延迟补偿">校准</button>
+            <label class="pr-opt pr-ladderopt" title="自动提速：一轮准确率达到 90% 后，下一遍速度自动加 5%（最高 1.20×）">
+              <input type="checkbox" id="prLadderChk"><span>自动提速</span>
+            </label>
+            <button class="pr-mini pr-trendbtn" id="prTrendBtn" type="button" title="查看最近练习记录与准确率趋势" aria-expanded="false">趋势 <b id="prTrendSummary">--</b></button>
+          </div>
+          <div class="pr-cal" id="prCalBox" hidden>
+            <span class="pr-cal-txt" id="prCalTxt">跟着 8 声节拍，每响一下点一次「跟拍」</span>
+            <button class="pr-mini on" id="prCalTap" type="button">跟拍</button>
+            <button class="pr-mini" id="prCalCancel" type="button">取消</button>
+          </div>
+          <div class="pr-trend" id="prTrend" hidden></div>
           <span class="pr-prog" aria-hidden="true"><i id="prProgFill"></i></span>
           <div class="pr-heat" id="prHeat" role="group" aria-label="分段练习热力条：按小节着色，橙色=有失误，红色=2 处以上；点一段循环重练这一段" hidden></div>
         </div>
@@ -430,15 +453,15 @@
     <div class="grid3">
       <div class="mini">
         <h3><i></i>复音钢琴</h3>
-        <p>接后端时走钢琴专用模型，和弦、复调都能出来；不开后端、纯浏览器识别时只抓最突出那条线。想要 100% 准的，还是给 MIDI。</p>
+        <p>接后端时走钢琴专用模型，和弦、复调、多声部都能出来；不开后端、纯浏览器识别时只抓最突出那条线。想要逐音 100% 准确，MIDI 仍是最稳的输入。</p>
       </div>
       <div class="mini">
         <h3><i class="rose"></i>谱面排版</h3>
-        <p>大谱表（高音 + 低音谱号）、拍号、符杠、延音线、横向间距已按制谱规矩排，每小节格数严格对齐。左右手按音高阈值加手型跨度判断分，<b>复杂织体仍会分错</b>——点音符在改谱面板里可手动锁左/右/自动，也能选手型跨度。</p>
+        <p>双手按整段连贯性分配：默认一个八度手型、避免双手交叉，低音到高音的大跳会提前换手；同刻和弦两只手都够不着时自动标琶音滚奏。<b>极端复杂织体仍可能分错</b>——点音符在改谱面板里可手动锁左 / 右 / 自动，也能切 6 度 / 7 度 / 八度手型。</p>
       </div>
       <div class="mini">
         <h3><i class="amber"></i>速度与节奏</h3>
-        <p>试听的时间轴直接用后端拍点的真实秒数，<b>1.00× 和原曲同一根尺子</b>（逐小节伸缩都在），播放时当前小节高亮、翻页自动跟、点谱面任意音符从那里接着放。但谱面仍按网格记，不会替你标 rit. / accel.。</p>
+        <p>试听时间轴直接使用后端拍点的真实秒数，<b>1.00× 和原曲同一根尺子</b>（逐小节伸缩都在），播放时当前小节高亮、翻页自动跟、点谱面任意音符从那里接着放；支持乐句级速度曲线并在谱面标 rit. / accel.。但谱面仍按网格记，自由速度不会逐个音标在谱上。</p>
       </div>
       <div class="mini">
         <h3><i class="rose"></i>踏板与力度</h3>
@@ -450,7 +473,7 @@
       </div>
       <div class="mini">
         <h3><i></i>抖音链接</h3>
-        <p>服务端用 yt-dlp 下载再转谱，四步已经通了。但抖音风控改一次就可能失效，那时只能手动存音频上传。</p>
+        <p>解析、下载、抽音轨、转谱四步已经打通；但抖音风控改一次就可能失效，那时手动存下音频回「上传文件」走同一条流程即可。</p>
       </div>
       <div class="mini">
         <h3><i class="rose"></i>版权的边界</h3>
@@ -460,7 +483,7 @@
   </section>
 
   <div class="wrap foot">
-    <span>拾谱 PICKSCORE · v0.55.0</span>
+    <span>拾谱 PICKSCORE · v0.56.0</span>
     <span>Transkun 转录（音符 F1 0.988）· 自研简谱渲染 · 双手大谱表与踏板</span>
   </div>
 </main>
@@ -524,7 +547,7 @@
   </div>
 </div>
 
-<script src="./hw.js?v=0.55.0"></script>
-<script src="./app.js?v=0.55.0"></script>
+<script src="./hw.js?v=0.56.0"></script>
+<script src="./app.js?v=0.56.0"></script>
 </body>
 </html>

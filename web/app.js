@@ -5482,11 +5482,15 @@ var practice = {
   best: null, done: 0, skipped: 0, finished: false, missedT: [], badT: [],
   rel: null, tgt: {}, tgtPainted: {}, nextText: '', lastJudge: null, scrollSig: '',
   hand: 'both', waitOn: false, waiting: false, waitT: 0, errTimes: [],
-  heatSig: '', heatCur: -2
+  heatSig: '', heatCur: -2,
+  latency: 0, ladder: false, log: [], trendOpen: false, cal: null
 };
 var PR_BEST_KEY = 'ps_practice_best';     /* v0.45.0：按曲目保存最佳成绩（id 优先，未建档用 标题+音符指纹） */
 var PR_HAND_KEY = 'ps_practiceHand';      /* v0.53.0：练习范围 双手 / 右手 / 左手 */
 var PR_WAIT_KEY = 'ps_practiceWait';      /* v0.53.0：等音模式（到音自动停住，弹对再继续） */
+var PR_LAT_KEY = 'ps_practiceLatency';    /* v0.56.0：输入延迟补偿（毫秒，正数 = 你比听到的拍子晚） */
+var PR_LADDER_KEY = 'ps_practiceLadder';  /* v0.56.0：自动提速开关 */
+var PR_LOG_KEY = 'ps_practiceLog';        /* v0.56.0：每首曲目最近 20 次练习记录（用于趋势） */
 
 function practiceBase(){ return 12 * (practice.oct + 1) }   // oct=3 → C3 = 48
 
@@ -5873,17 +5877,260 @@ function practiceSaveBest(acc){
   practice.best = { acc: rec.acc, combo: rec.combo, runs: rec.runs, at: rec.at, lastAcc: rec.lastAcc };
   return improved;
 }
+
+/* ---------- v0.56.0 跟弹 5.0：输入延迟校准 / 自动提速 / 练习记录趋势 ---------- */
+function practiceLoadLog(){
+  practice.log = [];
+  try {
+    var all = JSON.parse(localStorage.getItem(PR_LOG_KEY) || '{}') || {};
+    var arr = all[practiceStoreKey()];
+    if (arr && arr.length) practice.log = arr.slice(-20);
+  } catch(e){}
+}
+function practiceSaveRun(acc){
+  var key = practiceStoreKey(), all = {};
+  try { all = JSON.parse(localStorage.getItem(PR_LOG_KEY) || '{}') || {} } catch(e){}
+  var arr = (all[key] && all[key].length) ? all[key].slice(-20) : [];
+  var rec = {
+    at: Date.now(), acc: acc, combo: practice.maxCombo || 0, grade: practiceGrade(acc),
+    speed: Math.round((synth.speed || 1) * 100), hand: practice.hand || 'both',
+    n: (practice.evs || []).length, skipped: practice.skipped || 0
+  };
+  arr.push(rec);
+  if (arr.length > 20) arr = arr.slice(-20);
+  all[key] = arr;
+  try { localStorage.setItem(PR_LOG_KEY, JSON.stringify(all)) } catch(e){}
+  practice.log = arr;
+  return rec;
+}
+function practiceTrendStats(arr){
+  var a = arr || practice.log || [];
+  if (!a.length) return { n: 0, avg5: null, best: null, last: null, delta: null };
+  var recent = a.slice(-5), sum = 0, i, best5 = 0, allBest = 0;
+  for (i = 0; i < recent.length; i++){
+    sum += recent[i].acc;
+    if (recent[i].acc > best5) best5 = recent[i].acc;
+  }
+  for (i = 0; i < a.length; i++) if (a[i].acc > allBest) allBest = a[i].acc;
+  var last = a[a.length - 1].acc;
+  var prev = a.length >= 2 ? a[a.length - 2].acc : null;
+  return {
+    n: a.length, avg5: Math.round(sum / recent.length), best: allBest, last: last,
+    delta: prev == null ? null : (last - prev)
+  };
+}
+function practiceRenderTrend(){
+  var box = document.getElementById('prTrend');
+  var btn = document.getElementById('prTrendBtn');
+  var sumEl = document.getElementById('prTrendSummary');
+  var st = practiceTrendStats();
+  if (sumEl) sumEl.textContent = st.n ? (st.avg5 + '%') : '--';
+  if (btn){
+    btn.title = st.n
+      ? ('近 5 次平均 ' + st.avg5 + '% · 最佳 ' + st.best + '% · 共 ' + st.n + ' 次 · 点击查看趋势')
+      : '还没有练习记录；完整弹完一轮后会显示准确率趋势';
+    btn.setAttribute('aria-expanded', practice.trendOpen ? 'true' : 'false');
+  }
+  if (!box) return;
+  if (!practice.trendOpen){ box.hidden = true; return; }
+  box.hidden = false;
+  var arr = practice.log || [];
+  if (!arr.length){
+    box.innerHTML = '<div class="pr-trend-empty">还没有记录 · 完整弹完一轮后，这里会按时间画出准确率趋势（最多保留 20 次）</div>';
+    return;
+  }
+  var head = '<div class="pr-trend-head"><span class="pr-trend-title">最近 ' + arr.length + ' 次练习</span>' +
+    '<span class="pr-trend-stats">近 5 次 <b>' + st.avg5 + '%</b> · 最佳 ' + st.best + '%</span></div>';
+  var bars = '<div class="pr-trend-chart">', i;
+  for (i = 0; i < arr.length; i++){
+    var r = arr[i], acc = Math.max(0, Math.min(100, Math.round(r.acc)));
+    var h = Math.max(3, Math.round(acc / 100 * 44));
+    var grade = r.grade || practiceGrade(acc);
+    var d = new Date(r.at || Date.now());
+    var hh = d.getHours() < 10 ? '0' + d.getHours() : String(d.getHours());
+    var mm = d.getMinutes() < 10 ? '0' + d.getMinutes() : String(d.getMinutes());
+    var tip = '第 ' + (i + 1) + ' 次 · ' + acc + '% · ' + grade + ' · ' + (r.speed || 100) + '% 速度 · 连击 ' + (r.combo || 0) + ' · ' + (d.getMonth() + 1) + '/' + d.getDate() + ' ' + hh + ':' + mm;
+    bars += '<span class="pr-trend-col" title="' + tip.replace(/"/g, '&quot;') + '">' +
+      '<i class="pr-trend-bar g' + grade + '" style="height:' + h + 'px"></i></span>';
+  }
+  bars += '</div>';
+  box.innerHTML = head + bars;
+}
+function practiceToggleTrend(force){
+  practice.trendOpen = (force == null) ? !practice.trendOpen : !!force;
+  practiceRenderTrend();
+}
+function practiceSpeedPct(){
+  var spd = document.getElementById('speedRange');
+  return spd ? Math.round(+spd.value) : Math.round((synth.speed || 1) * 100);
+}
+function practiceSetSpeedPct(pct){
+  var v = Math.round((+pct || 100) / 5) * 5;
+  v = Math.max(40, Math.min(120, v));
+  var spd = document.getElementById('speedRange');
+  if (spd) spd.value = String(v);
+  synth.speed = v / 100;
+  var lab = document.getElementById('speedVal');
+  if (lab) lab.textContent = synth.speed.toFixed(2) + '×';
+  return v;
+}
+function practiceAdjustRel(rel){
+  return (rel == null ? 0 : rel) - ((practice.latency || 0) / 1000);
+}
+function practiceSetLatency(ms, persist){
+  var v = Math.round(+ms || 0);
+  if (!isFinite(v)) v = 0;
+  v = Math.max(-300, Math.min(300, v));
+  practice.latency = v;
+  var inp = document.getElementById('prLatency');
+  if (inp) inp.value = String(v);
+  var b = document.getElementById('prLatBtn');
+  if (b) b.title = '当前输入延迟补偿 ' + (v > 0 ? '+' : '') + v + 'ms · 点此跟着 8 声节拍重新校准';
+  if (persist){ try { localStorage.setItem(PR_LAT_KEY, String(v)) } catch(e){} }
+  return v;
+}
+/* 纯函数：给一组「按键时刻 / 节拍时刻」（同一时钟，秒），算去掉最值后的平均偏差（毫秒），夹在 ±300 */
+function practiceCalOffset(taps, beats){
+  if (!taps || !beats || !taps.length || !beats.length) return 0;
+  var ds = [], i, j;
+  for (i = 0; i < taps.length; i++){
+    var best = null, bd = 1e9;
+    for (j = 0; j < beats.length; j++){
+      var d = Math.abs(taps[i] - beats[j]);
+      if (d < bd){ bd = d; best = beats[j] }
+    }
+    if (best != null && bd <= 0.48) ds.push((taps[i] - best) * 1000);
+  }
+  if (!ds.length) return 0;
+  ds.sort(function(a, b){ return a - b });
+  if (ds.length >= 5) ds = ds.slice(1, ds.length - 1);
+  var sum = 0;
+  for (i = 0; i < ds.length; i++) sum += ds[i];
+  var v = Math.round(sum / ds.length);
+  return Math.max(-300, Math.min(300, v));
+}
+function practiceCalClick(ctx, t){
+  if (!ctx) return;
+  try {
+    var o = ctx.createOscillator(), g = ctx.createGain();
+    o.type = 'triangle';
+    o.frequency.setValueAtTime(1050, t);
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(0.22, t + 0.005);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.065);
+    o.connect(g); g.connect(ctx.destination);
+    o.start(t); o.stop(t + 0.08);
+  } catch(e){}
+}
+function practiceCalCancel(quiet){
+  var cal = practice.cal;
+  if (cal){
+    cal.active = false;
+    if (cal.timers) for (var i = 0; i < cal.timers.length; i++) clearTimeout(cal.timers[i]);
+    if (cal.endTimer) clearTimeout(cal.endTimer);
+  }
+  practice.cal = null;
+  var box = document.getElementById('prCalBox');
+  if (box) box.hidden = true;
+  if (!quiet) practiceSetTip('已取消校准', 1100);
+}
+function practiceCalFinish(){
+  var cal = practice.cal;
+  if (!cal || !cal.active) return;
+  cal.active = false;
+  if (cal.timers) for (var i = 0; i < cal.timers.length; i++) clearTimeout(cal.timers[i]);
+  if (cal.endTimer) clearTimeout(cal.endTimer);
+  var box = document.getElementById('prCalBox');
+  if (box) box.hidden = true;
+  practice.cal = null;
+  if (cal.taps.length < 4){
+    practiceSetTip('校准样本不足（已点 ' + cal.taps.length + ' 下）· 至少跟拍 4 下', 2000);
+    return;
+  }
+  var ms = practiceCalOffset(cal.taps, cal.beats);
+  practiceSetLatency(ms, true);
+  practiceSetTip('延迟已校准 ' + (ms > 0 ? '+' : '') + ms + 'ms（之后按拍判定会自动补偿）', 2600);
+  practiceRender();
+}
+function practiceCalStart(){
+  practiceCalCancel(true);
+  var ctx = (typeof ensureCtx === 'function') ? ensureCtx() : (typeof audioCtx !== 'undefined' ? audioCtx : null);
+  if (!ctx){ practiceSetTip('当前浏览器没有音频时钟，无法校准；可以直接在「延迟」框填毫秒', 2200); return false }
+  try { if (ctx.state === 'suspended') ctx.resume() } catch(e){}
+  if (synth.playing || synth.pending) stopAudio();
+  var n = 8, gap = 0.75, t0 = (ctx.currentTime || 0) + 0.7;
+  var beats = [], i;
+  for (i = 0; i < n; i++) beats.push(t0 + i * gap);
+  var cal = { active: true, beats: beats, taps: [], n: n, t0: t0, timers: [], endTimer: null };
+  practice.cal = cal;
+  for (i = 0; i < n; i++) practiceCalClick(ctx, beats[i]);
+  var box = document.getElementById('prCalBox');
+  if (box) box.hidden = false;
+  var txt = document.getElementById('prCalTxt');
+  if (txt) txt.textContent = '准备… 跟着 8 声节拍，每响一下点一次「跟拍」（0 / ' + n + '）';
+  for (i = 0; i < n; i++){
+    (function(idx){
+      var at = Math.max(0, (beats[idx] - ctx.currentTime) * 1000);
+      cal.timers.push(setTimeout(function(){
+        if (!practice.cal || practice.cal !== cal || !cal.active) return;
+        var t2 = document.getElementById('prCalTxt');
+        if (t2) t2.textContent = '第 ' + (idx + 1) + ' / ' + n + ' 拍 · 跟着声音点「跟拍」（已点 ' + cal.taps.length + ' / ' + n + '）';
+      }, at));
+    })(i);
+  }
+  cal.endTimer = setTimeout(function(){
+    if (!practice.cal || practice.cal !== cal || !cal.active) return;
+    if (cal.taps.length >= 4) practiceCalFinish();
+    else {
+      var got = cal.taps.length;
+      practiceCalCancel(true);
+      practiceSetTip('校准超时（已点 ' + got + ' / ' + n + ' 下）· 再点一次「校准」，或直接在延迟框填毫秒', 2600);
+    }
+  }, Math.max(1200, (beats[n - 1] - ctx.currentTime + 1.5) * 1000));
+  return true;
+}
+function practiceCalTapAt(now){
+  var cal = practice.cal;
+  if (!cal || !cal.active || cal.taps.length >= cal.n) return false;
+  var best = null, bd = 1e9, i;
+  for (i = 0; i < cal.beats.length; i++){
+    var d = Math.abs(now - cal.beats[i]);
+    if (d < bd){ bd = d; best = cal.beats[i] }
+  }
+  if (best == null || bd > 0.48) return false;   /* 离最近的拍太远：当成误触，不计入 */
+  cal.taps.push(now);
+  if (cal.taps.length >= cal.n){ practiceCalFinish(); return true }
+  var txt = document.getElementById('prCalTxt');
+  if (txt) txt.textContent = '已跟拍 ' + cal.taps.length + ' / ' + cal.n + ' · 继续跟着节拍点「跟拍」';
+  return true;
+}
+function practiceCalTap(){
+  var ctx = (typeof audioCtx !== 'undefined' && audioCtx) ? audioCtx : ((typeof ensureCtx === 'function') ? ensureCtx() : null);
+  if (!ctx) return false;
+  return practiceCalTapAt(ctx.currentTime);
+}
+
 function practiceFinish(){
   if (practice.finished) return;
   var acc = practiceAccuracy();
   if (acc == null) return;
   practiceWaitAbort();
   practice.finished = true;
+  practiceSaveRun(acc);
   var improved = practiceSaveBest(acc);
   var msg = '本轮完成 · 准确率 ' + acc + '% · 最大连击 ' + practice.maxCombo + ' · 评级 ' + practiceGrade(acc);
   if (practice.miss) msg += ' · 漏 ' + practice.miss;
   if (practice.wrong) msg += ' · 错 ' + practice.wrong;
   if (improved) msg += ' · 新纪录';
+  if (practice.ladder && acc >= 90){
+    var cur = practiceSpeedPct();
+    if (cur < 120){
+      var nxt = practiceSetSpeedPct(cur + 5);
+      msg += ' · 自动提速 → ' + (nxt / 100).toFixed(2) + '×（按「重来」接着练）';
+    } else {
+      msg += ' · 已到最高速 1.20×';
+    }
+  }
   practiceSetTip(msg, 0);
   practiceFlash(!practice.miss && !practice.wrong);
   practiceRender();
@@ -5966,6 +6213,11 @@ function practiceRender(){
   if (hs && hs.value !== practice.hand) hs.value = practice.hand;
   var wc = document.getElementById('prWaitChk');
   if (wc && wc.checked !== practice.waitOn) wc.checked = practice.waitOn;
+  var latI = document.getElementById('prLatency');
+  if (latI && document.activeElement !== latI && latI.value !== String(practice.latency)) latI.value = String(practice.latency);
+  var lc = document.getElementById('prLadderChk');
+  if (lc && lc.checked !== !!practice.ladder) lc.checked = !!practice.ladder;
+  practiceRenderTrend();
   practiceHeatRender();
   practicePaintTargets(practice.rel, false);
 }
@@ -5974,6 +6226,7 @@ function practiceRender(){
    v0.52.0：还没起播（synth.keyEvs 为空）时按当前谱面临时推导一份预览排程，
    让 HUD 的进度 / 下一个音在按播放前就能看到；真正起播时 vkbArm 会用 synth.keyEvs 重新 Arm。 */
 function practiceArm(){
+  if (practice.cal) practiceCalCancel(true);
   var ke = (synth.keyEvs || []).slice();
   if (!ke.length && state.notes && state.notes.length && typeof playbackTimeline === 'function' && typeof buildEvents === 'function' && typeof prepareEvents === 'function'){
     try {
@@ -6020,6 +6273,7 @@ function practiceArm(){
   if (b0) b0.classList.remove('pr-wait');
   practiceClearTargets();
   practiceLoadBest();
+  practiceLoadLog();
   practiceSetTip(hadEv && !ke.length && practice.on ? '当前练习范围没有可弹的音 · 换「练习」范围或谱面分谱' : '');
   practiceRender();
 }
@@ -6059,7 +6313,8 @@ function practicePress(midi){
   if (!practice.on || !synth.playing || synth.paused || !practice.evs.length) return false;
   var ctx = audioCtx;
   if (!ctx) return false;
-  var rel = ctx.currentTime - synth.t0;
+  var rawRel = ctx.currentTime - synth.t0;
+  var rel = practice.waiting ? rawRel : practiceAdjustRel(rawRel);
   var ke = practice.evs;
   if (rel < ke[0].t - practice.win) return false;   /* 起播预备 / 长休止前按键只试音，不判错 */
   var best = -1, bdt = 1e9, w = practice.win;
@@ -6110,7 +6365,7 @@ function practicePress(midi){
     practiceSetTip('没对上拍 · ' + midiName(midi) + (expTxt ? ' · 应弹 ' + expTxt : ''), 1100);
     practiceFlash(false);
   }
-  practice.rel = rel;
+  practice.rel = rawRel;
   practiceRender();
   if (practice.done + practice.skipped >= ke.length) practiceFinish();
   return true;
@@ -6132,7 +6387,8 @@ function practiceTick(rel){
     }
   }
   var changed = false, w = practice.win;
-  while (practice.idx < ke.length && ke[practice.idx].t < rel - w){
+  var jrel = practiceAdjustRel(rel);   /* v0.56.0：漏音判定同样按输入延迟补偿后的时间轴 */
+  while (practice.idx < ke.length && ke[practice.idx].t < jrel - w){
     if (!practice.judged[practice.idx]){
       practice.judged[practice.idx] = 2;
       practice.done++;
@@ -6161,6 +6417,7 @@ function practiceKeyDown(midiNote, vel){
 
 function practiceSetOn(on, persist){
   if (!on && practice.waiting) practiceWaitAbortAndResume();
+  if (!on && practice.cal) practiceCalCancel(true);
   practice.on = !!on;
   var chk = document.getElementById('practiceChk'), bar = document.getElementById('prBar');
   if (chk && chk.checked !== practice.on) chk.checked = practice.on;
@@ -6208,7 +6465,11 @@ function practiceInit(){
     var h0 = localStorage.getItem(PR_HAND_KEY);
     if (h0 === 'right' || h0 === 'left') practice.hand = h0;
     practice.waitOn = localStorage.getItem(PR_WAIT_KEY) === '1';
+    var lat0 = +(localStorage.getItem(PR_LAT_KEY) || 0);
+    if (isFinite(lat0)) practiceSetLatency(lat0, false);
+    practice.ladder = localStorage.getItem(PR_LADDER_KEY) === '1';
   } catch(e){}
+  practiceLoadLog();
   var chk = document.getElementById('practiceChk');
   if (chk) chk.addEventListener('change', function(){ practiceSetOn(chk.checked, true) });
   var rst = document.getElementById('prReset');
@@ -6225,6 +6486,47 @@ function practiceInit(){
     wc.checked = practice.waitOn;
     wc.addEventListener('change', function(){ practiceSetWait(wc.checked, true) });
   }
+  /* v0.56.0：延迟补偿 / 节拍校准 / 自动提速 / 练习趋势 */
+  var latI = document.getElementById('prLatency');
+  if (latI){
+    latI.value = String(practice.latency || 0);
+    latI.addEventListener('change', function(){
+      var v = practiceSetLatency(latI.value, true);
+      practiceSetTip('输入延迟补偿 → ' + (v > 0 ? '+' : '') + v + 'ms' + (v ? '（判定按这个值提前）' : '（不补偿）'), 1700);
+    });
+    latI.addEventListener('keydown', function(ev){
+      if (ev.key === 'Enter'){ ev.preventDefault(); latI.blur(); }
+    });
+  }
+  var latB = document.getElementById('prLatBtn');
+  if (latB) latB.addEventListener('click', function(){
+    try { latB.blur() } catch(e0){}
+    if (practice.cal && practice.cal.active) practiceCalCancel(false);
+    else practiceCalStart();
+  });
+  var calT = document.getElementById('prCalTap');
+  if (calT) calT.addEventListener('click', function(){
+    try { calT.blur() } catch(e0){}
+    practiceCalTap();
+  });
+  var calC = document.getElementById('prCalCancel');
+  if (calC) calC.addEventListener('click', function(){
+    try { calC.blur() } catch(e0){}
+    practiceCalCancel(false);
+  });
+  var ladC = document.getElementById('prLadderChk');
+  if (ladC){
+    ladC.checked = !!practice.ladder;
+    ladC.addEventListener('change', function(){
+      practice.ladder = !!ladC.checked;
+      try { localStorage.setItem(PR_LADDER_KEY, practice.ladder ? '1' : '0') } catch(e0){}
+      practiceSetTip(practice.ladder
+        ? '自动提速已开启：一轮准确率 ≥ 90% 后，下一遍速度自动 +5%（最高 1.20×）'
+        : '自动提速已关闭', 2000);
+    });
+  }
+  var trB = document.getElementById('prTrendBtn');
+  if (trB) trB.addEventListener('click', function(){ practiceToggleTrend(); });
   var heat = document.getElementById('prHeat');
   if (heat) heat.addEventListener('click', function(ev){
     var el = ev.target;
@@ -6242,6 +6544,13 @@ function practiceInit(){
     if (ne && ne.style.display === 'block') return;
     var sm = document.getElementById('shareMask'), jm = document.getElementById('jpPubMask');
     if ((sm && !sm.hidden) || (jm && !jm.hidden)) return;
+    if (practice.cal && practice.cal.active){
+      if (ev.code === 'Space' || ev.code === 'Enter'){
+        ev.preventDefault();
+        if (!ev.repeat) practiceCalTap();
+      }
+      return;
+    }
     if (ev.code === 'BracketLeft' || ev.code === 'BracketRight'){
       ev.preventDefault();
       if (ev.repeat) return;
@@ -6689,6 +6998,10 @@ function midiNoteOn(note, vel){
   midi.lastVel = vel;
   midiPaintHeld();
   midiRenderActivity();
+  if (typeof practice !== 'undefined' && practice && practice.on && practice.cal && practice.cal.active){
+    practiceCalTap();
+    return;
+  }
   var d = document.getElementById('noteEdit');
   var editing = !!(d && d.style.display === 'block' && typeof editSel !== 'undefined' && editSel && selIdxs().length);
   if (editing){
@@ -9190,6 +9503,16 @@ function initUI(){
       if (target) target.classList.add('on');
       if (t.dataset.tab === 'hist') loadHist();
     });
+  });
+  // v0.56.0：首屏主 CTA —— 直接选文件 / 先看示例谱
+  var heroDemo = document.getElementById('heroDemo');
+  if (heroDemo) heroDemo.addEventListener('click', function(){ try { loadDemo() } catch(e){} });
+  var heroPick = document.getElementById('heroPick');
+  if (heroPick) heroPick.addEventListener('click', function(){
+    var ft = document.querySelector('.tab[data-tab="file"]');
+    if (ft && !ft.classList.contains('on')) ft.click();
+    var fi = document.getElementById('fileInput');
+    if (fi) fi.click();
   });
   var hrb = document.getElementById('histRefresh');
   if (hrb) hrb.addEventListener('click', loadHist);
