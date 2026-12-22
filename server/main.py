@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-拾谱后端 v0.60.0
+拾谱后端 v0.61.0
 两条引擎，自动选路：
   piano  —— Transkun v2（半 CRF 事件级钢琴转录，MAESTRO v3 onset+offset F1 0.983）
   basic  —— basic-pitch（通用单声部 / 轻复音，兜底）
@@ -10,6 +10,7 @@
 """
 import sys, os, pathlib, subprocess, tempfile, shutil, time, threading, traceback, importlib.util
 import contextlib, ipaddress, socket, re, hashlib, json, secrets
+from collections import OrderedDict
 from urllib.parse import urlparse, quote
 import urllib.request
 
@@ -30,7 +31,7 @@ TMP = BASE_DIR / "tmp"
 TMP.mkdir(exist_ok=True)
 CACHE_DIR = BASE_DIR / "cache"          # 同一份音频 + 同一套参数，第二次直接秒出
 CACHE_DIR.mkdir(exist_ok=True)
-CACHE_VERSION = "0.60.0"           # 0.11.0：MusicXML 改为按格自建，旧缓存里的谱面时间轴是错的，必须重算
+CACHE_VERSION = "0.61.0"           # 0.11.0：MusicXML 改为按格自建，旧缓存里的谱面时间轴是错的，必须重算
 
 
 def _code_stamp() -> str:
@@ -207,7 +208,7 @@ SEG_HOP = CFG["seg_hop"]                # 每段前进步长，8→12 可省 1/3
 SEP_MODEL = CFG["sep_model"]            # 人声/伴奏分离，2-stem，CPU 可跑
 DEMUCS_MODEL = CFG["demucs_model"]      # 6-stem，能单独把钢琴轨拿出来的就是它
 
-app = FastAPI(title="拾谱 API", version="0.60.0")
+app = FastAPI(title="拾谱 API", version="0.61.0")
 
 # 网页版（豆包托管 / 本地 html）要能跨域调本机后端；后端只监听 127.0.0.1，不对外
 app.add_middleware(
@@ -230,6 +231,23 @@ class _SmartGZipMiddleware(GZipMiddleware):
 
 app.add_middleware(_SmartGZipMiddleware, minimum_size=1024, compresslevel=6)
 
+# v0.61.0：静态资源缓存策略。
+# vendor 下 abcjs / verovio 合计近 8 MB 且随版本换文件名不会原地变，首次加载后一年内直接拿缓存；
+# 入口页与 app.js / style.css / sw.js 必须每次回源校验（ETag / 304），保证升级后刷新即生效。
+@app.middleware("http")
+async def _static_cache_headers(request: Request, call_next):
+    resp = await call_next(request)
+    try:
+        p = request.url.path or ""
+        if p.startswith("/vendor/"):
+            resp.headers.setdefault("Cache-Control", "public, max-age=31536000, immutable")
+        elif p in ("/", "/index.html", "/app.js", "/style.css", "/hw.js", "/sw.js",
+                   "/manifest.webmanifest", "/detect-worker.js"):
+            resp.headers.setdefault("Cache-Control", "no-cache")
+    except Exception:
+        pass
+    return resp
+
 # v0.47.0：并行重任务槽位按硬件自动规划（8GB→1，16GB→2，32GB+→3；上限 4）
 JOB_SLOTS = max(1, int(CFG.get("processes") or 1))
 _JOB_SEM = threading.Semaphore(JOB_SLOTS)
@@ -238,6 +256,10 @@ _JOB_START = [0.0]                         # 最老任务开始时间，用来�
 _JOB_OWNER = [None]                        # 兼容旧字段：记录最近占槽的 owner
 _JOB_LOCK = threading.Lock()
 _JOB_STALE = 900                           # 超过 15 分钟仍不释放，判定为僵尸并接管
+# v0.61.0：/api/rebuild 渲染结果 LRU。同一份谱面参数（切回双手 / 重开打印 / 自动保存重发）
+# 命中时直接跳过 split_hands + ABC + 简谱 + MusicXML 四段重算（长曲约 0.5–0.8 s）。
+_REBUILD_CACHE = OrderedDict()
+_REBUILD_CACHE_MAX = 8
 # 以前是 2400 秒（40 分钟）。实测卡死一次要等 40 分钟才自愈，期间所有请求全是 409，
 # 用户看到的就是「一直报错」。最长一首歌转谱约 5~6 分钟，15 分钟足够兜住。
 _LOG = CFGMOD.setup_logging().getChild("api")
@@ -512,7 +534,7 @@ def _cleanup_old_tmp(days=None):
 
 @app.on_event("startup")
 def _on_start():
-    _LOG.info("拾谱后端 0.60.0 启动，tmp=%s", TMP)
+    _LOG.info("拾谱后端 0.61.0 启动，tmp=%s", TMP)
     try:
         import hardware as HWMOD
         hw, rt = CFG.get("hardware") or {}, CFG.get("runtime") or {}
@@ -2751,7 +2773,7 @@ def health():
         active = len(_JOB_ACTIVE)
         busy_sec = round(time.time() - _JOB_START[0], 1) if _JOB_START[0] else 0
     return {
-        "ok": True, "name": "pickscore", "version": "0.60.0",
+        "ok": True, "name": "pickscore", "version": "0.61.0",
         "engines": ["auto", "piano", "basic"],
         "modes": ["fast", "refine"],
         "separators": {
@@ -3548,57 +3570,79 @@ async def api_rebuild(body: RebuildIn):
         hm = _hand_mode(body.hand, body.leftHand)      # both / right / left
         _bpl = max(0, min(32, int(body.barsPerLine or 0)))   # v0.42.0 每行固定小节数
         hspan = _hand_span(body.handSpan)                    # v0.42.0 手型跨度
-        # v0.48.0 性能：三套谱面共用一次 split_hands（见 transcribe 同处注释）；
-        # 放线程池里算，避免长曲 200 ms 的计算卡住事件循环（健康检查 / 进度轮询）。
-        _hs_all = await run_in_threadpool(lambda: HM.split_hands(notes, hand_span=hspan))
-        _hs_order = sorted(range(len(notes)), key=lambda i: (notes[i]["start"], notes[i]["midi"]))
-        _hs_abc = [_hs_all[i] for i in _hs_order]
+        # v0.61.0：重排结果缓存。key 覆盖所有影响输出（含缓存/标题/歌词/曲式记号/固定小节数 /
+# 指法 / 手型跨度 / 字体宽度配置）的字段；autoSave / 分享刷新等副作用在缓存命中后照常执行。
+        _rkey_payload = {
+            "notes": notes, "bpm": round(bpm, 6), "keyName": body.keyName or "C",
+            "fifths": fifths, "ts": ts, "title": title,
+            "pedals": body.pedals or [], "chords": body.chords or [],
+            "gridTimes": body.gridTimes or [], "tempoMarks": dict(body.tempoMarks or {}),
+            "sub": sub, "hand": hm, "bpl": _bpl, "hspan": hspan,
+            "finger": bool(body.finger), "lyrics": str(body.lyrics or "")[:4000],
+            "marks": dict(body.marks or {}), "width": CFG["jianpu_width"],
+        }
+        _rkey = hashlib.sha1(json.dumps(
+            _rkey_payload, sort_keys=True, ensure_ascii=False, default=str,
+            separators=(",", ":")).encode("utf-8")).hexdigest()
+        _rhit = _REBUILD_CACHE.get(_rkey)
+        if _rhit is not None:
+            _REBUILD_CACHE.move_to_end(_rkey)
+            abc, abc_map, svg, xml = _rhit
+        else:
+            # v0.48.0 性能：三套谱面共用一次 split_hands（见 transcribe 同处注释）；
+            # 放线程池里算，避免长曲 200 ms 的计算卡住事件循环（健康检查 / 进度轮询）。
+            _hs_all = await run_in_threadpool(lambda: HM.split_hands(notes, hand_span=hspan))
+            _hs_order = sorted(range(len(notes)), key=lambda i: (notes[i]["start"], notes[i]["midi"]))
+            _hs_abc = [_hs_all[i] for i in _hs_order]
 
-        abc, abc_map = await run_in_threadpool(
-            lambda: build_abc(notes, title=title, key_name=body.keyName or "C",
-                              key_sig=key_sig, bpm=bpm, time_sig=ts,
-                              flat=fifths < 0, trace=True,
-                              pedals=body.pedals or [], chords=body.chords or [],
-                              sub=sub, tempo_marks=dict(body.tempoMarks or {}),
-                              hand=hm, hand_span=hspan, hands=_hs_abc))
-        svg = None
-        try:
-            import jianpu as JI
-            svg = await run_in_threadpool(
-                lambda: JI.render_jianpu(notes, bpm=bpm, key_name=body.keyName or "C",
-                                         time_sig=ts, width=CFG["jianpu_width"],
-                                         title=title, sub=sub, hand=hm,
-                                         chords=[{"start": c.get("start"), "label": c.get("label")}
-                                                 for c in (body.chords or [])],
-                                         tempo_marks=dict(body.tempoMarks or {}),
-                                         bars_per_line=_bpl, hand_span=hspan,
-                                         finger=bool(body.finger),
-                                         lyrics=str(body.lyrics or "")[:4000],
-                                         marks=dict(body.marks or {}), hands=_hs_all))
-        except Exception:
-            traceback.print_exc()
-        # 改完谱一定要重出 MusicXML：专业谱面视图（Verovio）和导出都读它，
-        # 不重出的话改完的音只有五线谱/简谱是新的，印刷稿还是老样子。
-        xml = None
-        _xml_stem = None
-        try:
-            # mkdtemp 会建一个 tmpXXXX 目录，以前只把里面的 edit 当 path_stem 用，
-            # 这个父目录从头到尾没人删 —— 前端每改一次谱就留一个空目录，实测攒了
-            # 224 个（40 MB）。用完连同父目录一起删。
-            _xml_stem = pathlib.Path(tempfile.mkdtemp(dir=TMP)) / "edit"
-            xml = await run_in_threadpool(
-                lambda: build_musicxml(notes, bpm, _xml_stem, pedals=body.pedals or [],
-                                       fifths=fifths, time_sig=ts,
-                                       grid_times=body.gridTimes or None,
-                                       title=title, flat=fifths < 0,
-                                       chords=body.chords or [], sub=sub,
-                                       tempo_marks=dict(body.tempoMarks or {}), hand=hm,
-                                       hand_span=hspan, hands=_hs_all))
-        except Exception:
-            traceback.print_exc()
-        finally:
-            if _xml_stem is not None:
-                shutil.rmtree(_xml_stem.parent, ignore_errors=True)
+            abc, abc_map = await run_in_threadpool(
+                lambda: build_abc(notes, title=title, key_name=body.keyName or "C",
+                                  key_sig=key_sig, bpm=bpm, time_sig=ts,
+                                  flat=fifths < 0, trace=True,
+                                  pedals=body.pedals or [], chords=body.chords or [],
+                                  sub=sub, tempo_marks=dict(body.tempoMarks or {}),
+                                  hand=hm, hand_span=hspan, hands=_hs_abc))
+            svg = None
+            try:
+                import jianpu as JI
+                svg = await run_in_threadpool(
+                    lambda: JI.render_jianpu(notes, bpm=bpm, key_name=body.keyName or "C",
+                                             time_sig=ts, width=CFG["jianpu_width"],
+                                             title=title, sub=sub, hand=hm,
+                                             chords=[{"start": c.get("start"), "label": c.get("label")}
+                                                     for c in (body.chords or [])],
+                                             tempo_marks=dict(body.tempoMarks or {}),
+                                             bars_per_line=_bpl, hand_span=hspan,
+                                             finger=bool(body.finger),
+                                             lyrics=str(body.lyrics or "")[:4000],
+                                             marks=dict(body.marks or {}), hands=_hs_all))
+            except Exception:
+                traceback.print_exc()
+            # 改完谱一定要重出 MusicXML：专业谱面视图（Verovio）和导出都读它，
+            # 不重出的话改完的音只有五线谱/简谱是新的，印刷稿还是老样子。
+            xml = None
+            _xml_stem = None
+            try:
+                # mkdtemp 会建一个 tmpXXXX 目录，以前只把里面的 edit 当 path_stem 用，
+                # 这个父目录从头到尾没人删 —— 前端每改一次谱就留一个空目录，实测攒了
+                # 224 个（40 MB）。用完连同父目录一起删。
+                _xml_stem = pathlib.Path(tempfile.mkdtemp(dir=TMP)) / "edit"
+                xml = await run_in_threadpool(
+                    lambda: build_musicxml(notes, bpm, _xml_stem, pedals=body.pedals or [],
+                                           fifths=fifths, time_sig=ts,
+                                           grid_times=body.gridTimes or None,
+                                           title=title, flat=fifths < 0,
+                                           chords=body.chords or [], sub=sub,
+                                           tempo_marks=dict(body.tempoMarks or {}), hand=hm,
+                                           hand_span=hspan, hands=_hs_all))
+            except Exception:
+                traceback.print_exc()
+            finally:
+                if _xml_stem is not None:
+                    shutil.rmtree(_xml_stem.parent, ignore_errors=True)
+            _REBUILD_CACHE[_rkey] = (abc, abc_map, svg, xml)
+            while len(_REBUILD_CACHE) > _REBUILD_CACHE_MAX:
+                _REBUILD_CACHE.popitem(last=False)
         # 曲谱库同步：从库里打开的就刷新那条；MIDI 直传 / 本地识别没有 id 的，
         # 第一次 rebuild 顺手建一条，之后前端记着这个 id，改一个音只更新不新增。
         _sid = body.scoreId if re.fullmatch(r"[0-9A-Za-z_-]{1,64}", body.scoreId or "") else ""
