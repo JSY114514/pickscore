@@ -1,0 +1,3 @@
+音色样本由 GeneralUser GS SoundFont 离线渲染（32 kHz 单声道，96 kbps MP3）。
+GeneralUser GS by S. Christian Collins - https://schristiancollins.com/generaluser.php
+仅用于拾谱离线试听；在线连接后端时仍优先本机样本。
