@@ -704,6 +704,9 @@ body.standalone .work{padding-top:18px}
 .vkb-legend i.r{ background:#3ED3AE; margin-left:4px; box-shadow:0 0 7px rgba(62,211,174,.55) }
 .vkb-legend i.l{ background:#6AA6FF; box-shadow:0 0 7px rgba(106,166,255,.55) }
 .vkb-tip{ font-style:normal; font-size:11.5px; color:var(--faint); margin-left:auto }
+/* v0.62.0：音名提示条（手机端常驻显示当前亮键 / 刚点的键）与八度标尺（手机端看 C1–C8，桌面端仍看键内 .pk-lab） */
+.vkb-now{ display:none }
+.vkb-oct{ display:none }
 .vkb-chk{
   display:inline-flex; align-items:center; gap:6px; font-size:12px; color:var(--muted);
   cursor:pointer; user-select:none; padding:3px 9px; border-radius:999px;
@@ -1059,11 +1062,20 @@ body.standalone .work{padding-top:18px}
   .vkbwrap{margin:12px 0 0;padding:10px 10px 12px;border-radius:14px}
   .vkbhead{gap:6px 8px;margin-bottom:8px}
   .vkbhead .tlab{font-size:12px}
-  .vkb-range{font-size:10.5px}
+  .vkb-range{display:none}
   .vkb-legend{font-size:10.5px;gap:4px}
+  .vkb-now{display:inline-flex;align-items:center;padding:2px 8px;border-radius:999px;border:1px solid rgba(111,227,196,.24);background:rgba(111,227,196,.08);color:#A9E6D5;font-size:10.5px;line-height:1.4;white-space:nowrap;max-width:100%;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
+  .vkb-now.act{color:#CFFAF0;border-color:rgba(111,227,196,.46);background:rgba(111,227,196,.14)}
   .vkb-chk{padding:4px 9px;margin-left:auto;min-height:32px}
-  .vkb{height:92px}
-  .vkb-in{min-width:760px}
+  /* v0.62.0：手机端 88 键一次铺满一屏，不再横向滚动；上下两截式：琴键 + 底部 C1–C8 八度标尺 */
+  .vkb{height:112px;overflow:hidden}
+  .vkb-in{min-width:0;width:100%;height:calc(100% - 17px)}
+  .vkb .pk .pk-lab{display:none}
+  .vkb .wk{border:0;border-radius:0 0 2px 2px;box-shadow:inset -1px 0 0 rgba(70,88,108,.55)}
+  .vkb .bk{border:0;border-radius:0 0 2px 2px;box-shadow:0 2px 3px rgba(0,0,0,.45)}
+  .vkb-oct{display:block;position:absolute;left:0;right:0;bottom:0;height:17px;background:#0B1422;border-top:1px solid rgba(255,255,255,.08);font-size:10px;line-height:16px;color:#9FB0C4;font-variant-numeric:tabular-nums;pointer-events:none;overflow:hidden}
+  .vkb-oct span{position:absolute;top:0;transform:translateX(-50%);white-space:nowrap;letter-spacing:.02em}
+  .vkb-oct span.last{left:auto !important;right:0;transform:none;padding-right:1px}
   .wfcv{height:250px}
 
   /* 工具栏：组名独占一行；左右手两列网格；导出两列按钮 */

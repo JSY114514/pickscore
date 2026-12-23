@@ -19,18 +19,19 @@
 
 <img src="docs/assets/home.jpg" width="820" alt="拾谱首页">
 
-## 下载安装（v0.61.1）
+## 下载安装（v0.62.0）
 
-- **Windows 一键安装包（推荐）**：[`拾谱PICKSCORE-v0.61.1-Windows安装包.exe`](https://github.com/JSY114514/pickscore/releases/download/v0.61.1/PICKSCORE-v0.61.1-Windows-Setup.exe)（约 416 MB，解压后约 1.3 GB）。双击按向导安装，默认装到 `D:\拾谱PICKSCORE`（可在安装页改路径，目标盘建议预留 2 GB），自动创建桌面 / 开始菜单快捷方式与卸载项，完成页勾选「立即启动拾谱」即可；已内置 Python 3.11 运行环境、模型与 ffmpeg，无需另装 Python。
-- **Windows 便携一键启动版**：[`拾谱PICKSCORE-v0.61.1-Windows便携版.exe`](https://github.com/JSY114514/pickscore/releases/download/v0.61.1/PICKSCORE-v0.61.1-Windows-Portable.exe)（约 416 MB）。双击选一个目录解压（默认 `D:\拾谱PICKSCORE便携版`），完成页勾选「立即启动拾谱」；不写注册表、不带卸载器，整个文件夹可拷到 U 盘 / 别的电脑，之后双击文件夹里的 `启动拾谱.bat` 即可。
+- **Windows 一键安装包（推荐）**：[`拾谱PICKSCORE-v0.62.0-Windows安装包.exe`](https://github.com/JSY114514/pickscore/releases/download/v0.62.0/PICKSCORE-v0.62.0-Windows-Setup.exe)（约 416 MB，解压后约 1.3 GB）。双击按向导安装，默认装到 `D:\拾谱PICKSCORE`（可在安装页改路径，目标盘建议预留 2 GB），自动创建桌面 / 开始菜单快捷方式与卸载项，完成页勾选「立即启动拾谱」即可；已内置 Python 3.11 运行环境、模型与 ffmpeg，无需另装 Python。
+- **Windows 便携一键启动版**：[`拾谱PICKSCORE-v0.62.0-Windows便携版.exe`](https://github.com/JSY114514/pickscore/releases/download/v0.62.0/PICKSCORE-v0.62.0-Windows-Portable.exe)（约 416 MB）。双击选一个目录解压（默认 `D:\拾谱PICKSCORE便携版`），完成页勾选「立即启动拾谱」；不写注册表、不带卸载器，整个文件夹可拷到 U 盘 / 别的电脑，之后双击文件夹里的 `启动拾谱.bat` 即可。
 - **手机（安卓 / iPhone）**：打开 <https://jsy114514.github.io/pickscore/app/>。安卓 Chrome 点「安装 App」；iPhone 用 Safari 点底部分享 →「添加到主屏幕」。与 App 一样独立窗口运行、离线可看谱/试听/跟弹和保存本机曲谱库。
 - **系统要求**：Windows 10 / 11 x64；macOS / Linux 目前请按 [INSTALL.md](INSTALL.md) 从源码运行。首次启动会加载模型，约 20–40 秒后可用。
-- 所有版本下载：[GitHub Releases · v0.61.1](https://github.com/JSY114514/pickscore/releases/tag/v0.61.1)
+- 所有版本下载：[GitHub Releases · v0.62.0](https://github.com/JSY114514/pickscore/releases/tag/v0.62.0)
 ## 能做什么
 
 - **三种输入**：拖入音频文件（mp3 / wav / m4a…）、拖入 MIDI、粘贴抖音分享链接；Windows 下整页可拖拽。
 - **两套谱面同步生成**：五线谱（钢琴大谱表）+ 纯 Python 手绘的数字简谱 SVG；另有 Verovio 出版级排版视图「专业谱面」。
 - **左右手真分谱**：双手合谱 / 右手分谱 / 左手分谱一键切换，五线谱、简谱、专业谱面、打印和试听一起切；标题自动加「· 右手分谱 / 左手分谱」。
+- **手机端试听键盘一次铺满 + 音名提示（v0.62.0）**：手机断点取消 `.vkb-in` 的 760px 最小宽度与横向滚动，88 键（52 白 + 36 黑）按屏宽一次完整显示；键盘底部新增与各 C 键对齐的 C1–C8 八度标尺，标题栏新增音名提示条（点键立即显示如「当前 C4」，播放中随亮键实时显示如「当前 C4 · E4 · C5」，停止后自动恢复），窄屏也能看清每个键是什么音；桌面端保持原布局与键内 C 标。
 - **全链路大检查修复（v0.61.1）**：vendor 静态资源加载补版本 query（`abcjs / verovio` 跟随 app.js 版本，配合一年 immutable 缓存换版即失效），404 / 异常响应不再写长缓存；`/api/rebuild` 只缓存完整结果（简谱或 MusicXML 临时失败不会污染缓存）；简谱 PNG 导出 / 渲染失败分支补齐缓存索引复位，避免 `_svgSrc` / `_jpEls` 过期；瀑布流隐藏或横向离屏也判不可见、滚回视口立即恢复；新增页面就绪标记，修掉自动化测试在 abcjs 未载完时选文件的竞态。
 - **性能优化，减少卡顿（v0.61.0）**：前端交互与渲染减负——简谱选中高亮改为一次建立 `data-n` 元素索引、切换只改旧/新元素（3000 元素首次 4.7ms、切换 0ms）；同一份简谱 SVG 已挂载时不再重写 DOM；瀑布流 Canvas 离屏时跳过重绘（事件索引照常推进，滚回即恢复）；跟弹目标不变时跳过重复 class 写入。后端加 HTTP 缓存头（`/vendor/*` 一年 immutable，入口 / app.js / style.css / sw.js no-cache + ETag）与 `/api/rebuild` 结果 LRU 缓存（同参数直接复用 ABC / 简谱 / MusicXML，754 音重排 94.8ms → 30.7ms 约 3.1×；改一个音立即失效重排）。
 - **识谱与排版精修（v0.60.0）**：简谱落字重写——连音列（三连音 / 五连音 / 七连音）改为在碰撞求解前等距化，并取消事后挪位，彻底消除「0 与数字重叠 / 三连音中音被拉回压字」；小节内改用「前推 + 右端回压」保留最小占位，26 首压测谱 19,213 个数字几何碰撞全部为 0；32 分微休止不再印成满屏碎「0」（十六分及以上的休止照印）；和弦符号吸附实际音符列中心，不再和按拍分组后的数字错位；系统上方文字层（和弦 / rit. / A-B 段标）按行按需加高，不再整首每行白留空；分行优先在段落起点断开、多行时避免末行孤零零 1 小节；MusicXML 速度记号补 <sound tempo>，导入 MuseScore / Verovio / DAW 可读到真实速度。

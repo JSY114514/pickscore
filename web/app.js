@@ -5311,15 +5311,38 @@ function vkbSetKey(midi, hand){
   }
 }
 
+/* v0.62.0：手机端琴键全宽显示后的音名提示（窄屏 52 白键每键约 6px，看不到 C 标记也不怕找不到音）。
+   桌面端 .vkb-now 隐藏，不影响原有观感；手机端标题栏常驻，显示当前亮起的音 / 刚点的音名。 */
+function vkbNowShow(names){
+  var el = document.getElementById('vkbNow');
+  if (!el) return;
+  var txt = (names && names.length) ? ('当前 ' + names.join(' · ')) : '点键看音名';
+  if (el.textContent !== txt) el.textContent = txt;
+  el.classList.toggle('act', !!(names && names.length));
+}
+function vkbNowNamesFromPainted(){
+  var p = vkb.painted || {}, out = [];
+  for (var k in p){ if (p.hasOwnProperty(k) && p[k] > 0) out.push(+k) }
+  out.sort(function(a, b){ return a - b });
+  return out.map(function(m){ return midiName(m) }).join(' · ');
+}
+function vkbNowRefresh(){
+  if (vkb._tapT) return;   /* 刚点过琴键的提示还在展示中 */
+  var s = vkbNowNamesFromPainted();
+  vkbNowShow(s ? s.split(' · ') : null);
+}
 function vkbClear(){
   var p = vkb.painted || {};
   for (var k in p){ if (p.hasOwnProperty(k)) vkbSetKey(+k, 0) }
   vkb.painted = {};
+  vkb.nowSig = '';
+  if (!vkb._tapT && typeof vkbNowShow === 'function') vkbNowShow(null);
 }
 
 /* 新一次试听排程开始时调用：亮键指针归零。 */
 function vkbArm(){
   vkb.idx = 0; vkb.cur = [];
+  if (vkb._tapT){ clearTimeout(vkb._tapT); vkb._tapT = 0 }
   vkbClear();
   if (typeof practiceArm === 'function') practiceArm();   /* v0.44.0：跟弹练习每轮重新统计 */
 }
@@ -5331,10 +5354,11 @@ function vkbRender(){
   var rl = document.getElementById('vkbRange');
   var notes = state.notes || [];
   if (!notes.length){
-    vkb.lo = 0; vkb.hi = 0; vkb.el = {}; vkb.painted = {}; vkb.idx = 0; vkb.cur = [];
+    vkb.lo = 0; vkb.hi = 0; vkb.el = {}; vkb.painted = {}; vkb.idx = 0; vkb.cur = []; vkb.nowSig = '';
     box.innerHTML = '<div class="vkb-empty">有了谱面，这里会显示琴键</div>';
     if (typeof midi !== 'undefined' && midi) midi._paint = null;
     if (rl) rl.textContent = '';
+    vkbNowShow(null);
     return;
   }
   var rg = vkbRangeOf(notes);
@@ -5347,9 +5371,11 @@ function vkbRender(){
   }
   var nW = whites.length, ww = 100 / nW;
   var html = '<div class="vkb-in">';
+  var cOct = [];
   for (i = 0; i < nW; i++){
     m = whites[i];
     var lab = (m % 12 === 0) ? ('C' + (Math.floor(m / 12) - 1)) : '';
+    if (lab) cOct.push({ lab: lab, p: (i + 0.5) * ww });
     html += '<div class="pk wk" data-m="' + m + '" style="left:' + (i * ww).toFixed(4) +
             '%;width:' + ww.toFixed(4) + '%">' +
             (lab ? '<span class="pk-lab">' + lab + '</span>' : '') + '</div>';
@@ -5364,9 +5390,18 @@ function vkbRender(){
             '%;width:' + bw.toFixed(4) + '%"></div>';
   }
   html += '</div>';
+  /* v0.62.0：手机端八度标尺（与上方 C1–C8 白键中心对齐；桌面端隐藏，仍看键内 .pk-lab） */
+  html += '<div class="vkb-oct" aria-hidden="true">';
+  for (i = 0; i < cOct.length; i++){
+    html += '<span' + (i === cOct.length - 1 ? ' class="last"' : '') +
+            ' style="left:' + cOct[i].p.toFixed(4) + '%">' + cOct[i].lab + '</span>';
+  }
+  html += '</div>';
   box.innerHTML = html;
   if (typeof midi !== 'undefined' && midi) midi._paint = null;   /* v0.58.0：88 键 DOM 重建，高亮缓存失效 */
-  vkb.lo = lo; vkb.hi = hi; vkb.el = {}; vkb.painted = {};
+  vkb.lo = lo; vkb.hi = hi; vkb.el = {}; vkb.painted = {}; vkb.nowSig = '';
+  if (vkb._tapT){ clearTimeout(vkb._tapT); vkb._tapT = 0 }
+  vkbNowShow(null);
   Array.prototype.forEach.call(box.querySelectorAll('.pk'), function(el){
     var mm = +el.getAttribute('data-m');
     (vkb.el[mm] = vkb.el[mm] || []).push(el);
@@ -5449,6 +5484,15 @@ function pianoTick(rel){
     if (next.hasOwnProperty(k) && old[k] !== next[k]) vkbSetKey(+k, next[k]);
   }
   vkb.painted = next;
+  var litKeys = [];
+  for (k in next){ if (next.hasOwnProperty(k) && next[k] > 0) litKeys.push(+k) }
+  litKeys.sort(function(a, b){ return a - b });
+  var nowSig = litKeys.join(',');
+  if (nowSig !== vkb.nowSig){
+    vkb.nowSig = nowSig;
+    if (!vkb._tapT && typeof vkbNowShow === 'function' && typeof midiName === 'function')
+      vkbNowShow(litKeys.map(function(mm){ return midiName(mm) }));
+  }
   if (started){
     for (k in started){
       if (started.hasOwnProperty(k) && next[k] != null) vkbPulse(+k);
@@ -5519,6 +5563,10 @@ function vkbInit(){
     if (!(m > 0)) return;
     vkbTapFlash(el);
     pianoTap(m);
+    /* v0.62.0：点哪个键就在标题栏报出音名，1.3s 后回到当前亮键 / 默认提示 */
+    vkbNowShow([midiName(m)]);
+    if (vkb._tapT) clearTimeout(vkb._tapT);
+    vkb._tapT = setTimeout(function(){ vkb._tapT = 0; vkbNowRefresh(); }, 1300);
     if (typeof practicePress === 'function') practicePress(m);   /* v0.44.0：点键盘也能跟弹打分 */
   });
   if (typeof practiceInit === 'function') practiceInit();
