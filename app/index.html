@@ -12,14 +12,14 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="拾谱">
 <meta name="mobile-web-app-capable" content="yes">
-<link rel="stylesheet" href="./style.css?v=0.67.1">
+<link rel="stylesheet" href="./style.css?v=0.68.0">
 </head>
 
 <body>
 <header class="nav">
   <div class="wrap nav-in">
     <div class="brand"><span class="dot"></span>拾谱 <em>PICKSCORE</em></div>
-    <div class="nav-links"><span>把声音变成谱子</span><span id="verTag">v0.67.1</span><button id="btnServer" class="btn-install btn-srv" type="button" title="手机连接电脑后端，解锁全部电脑端功能">手机连接</button><button id="btnInstall" class="btn-install" type="button" hidden>安装 App</button></div>
+    <div class="nav-links"><span>把声音变成谱子</span><span id="verTag">v0.68.0</span><button id="btnServer" class="btn-install btn-srv" type="button" title="手机连接电脑后端，解锁全部电脑端功能">手机连接</button><button id="btnInstall" class="btn-install" type="button" hidden>安装 App</button></div>
   </div>
 </header>
 
@@ -139,7 +139,7 @@
         </div>
 
         <div class="note">
-          <b>关于精度，先说清楚：</b>MIDI 文件里本来就有每个音的号码和时长，转谱几乎是 1:1。<b>音频</b>靠模型从波形里推音高：接上后端时走钢琴专用模型（复调、和弦可用），不开后端时是浏览器本地的单声部识别，只对一条旋律可靠。所以同一首歌，MIDI 出来的谱是能用的，录音出来的谱是能改的草稿。
+          <b>关于精度，先说清楚：</b>MIDI 文件里本来就有每个音的号码和时长，转谱几乎是 1:1。<b>音频</b>靠模型从波形里推音高：接上后端时走钢琴专用模型（Transkun 复调）；不开后端 / 手机离线时用内置的 <b>Basic Pitch 复音模型</b>在本机推理，和弦与左右手同时发声也能上谱（首次加载模型会慢几秒，复杂曲目精度仍不如后端，给出的是可编辑草稿）。
         </div>
       </div>
 
@@ -233,7 +233,7 @@
             <div class="n">A</div>
             <div class="b">
               <div class="h">这一版实际在跑的东西</div>
-              <div class="d">接上本地后端（127.0.0.1:8000）时走完整链路：ffmpeg 解码 → Transkun 复音钢琴转录（或 basic-pitch 兜底）→ 起音对齐 → beat_this 双源拍点与强拍 → 十六分网格量化 → Krumhansl 定调 → 拍号投票 → 五线谱与简谱排版。不开后端时退化成浏览器里的单声部识别，只对付一条旋律。</div>
+              <div class="d">接上本地后端（127.0.0.1:8000）时走完整链路：ffmpeg 解码 → Transkun 复音钢琴转录（或 basic-pitch 兜底）→ 起音对齐 → beat_this 双源拍点与强拍 → 十六分网格量化 → Krumhansl 定调 → 拍号投票 → 五线谱与简谱排版。不开后端 / 手机离线时走浏览器内置的 Basic Pitch 复音 ONNX 模型（onnxruntime-web WASM 本地推理，音频不上传）→ 本地速度估计 → 十六分网格量化 → 定调 → 本地排版；太老的浏览器不支持 WASM 时自动回退单声部自相关识别。</div>
             </div>
           </div>
           <div class="step">
@@ -513,7 +513,7 @@
   </section>
 
   <div class="wrap foot">
-    <span>拾谱 PICKSCORE · v0.67.1</span>
+    <span>拾谱 PICKSCORE · v0.68.0</span>
     <span>Transkun 转录（音符 F1 0.988）· 自研简谱渲染 · 双手大谱表与踏板</span>
   </div>
 </main>
@@ -621,7 +621,7 @@
       <button class="share-x" id="srvClose" type="button" title="关闭" aria-label="关闭">×</button>
     </div>
     <div class="share-body">
-      <div class="srv-state" id="srvState">未连接：当前是手机离线版（仅本机曲库 / 本地 MIDI / 单声部识别 / 试听跟弹）</div>
+      <div class="srv-state" id="srvState">未连接：当前是手机离线版（本机曲库 / 本地 MIDI / 本地复音识别 / 离线真实音色试听跟弹）</div>
       <div class="share-lab">电脑后端地址</div>
       <div class="share-linkrow">
         <input class="share-url" id="srvUrl" type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="http://192.168.1.5:8000 或 https://隧道地址" aria-label="电脑后端地址">
@@ -667,9 +667,9 @@
   </div>
 </div>
 
-<script src="./vendor/abcjs-basic-min.js?v=0.67.1"></script>
-<script src="./vendor/qrcode.min.js?v=0.67.1"></script>
-<script src="./hw.js?v=0.67.1"></script>
-<script src="./app.js?v=0.67.1"></script>
+<script src="./vendor/abcjs-basic-min.js?v=0.68.0"></script>
+<script src="./vendor/qrcode.min.js?v=0.68.0"></script>
+<script src="./hw.js?v=0.68.0"></script>
+<script src="./app.js?v=0.68.0"></script>
 </body>
 </html>
