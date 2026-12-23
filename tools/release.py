@@ -53,6 +53,7 @@ PWA_MAP = [
     ("web/hw.js", "app/hw.js"),
     ("web/detect-worker.js", "app/detect-worker.js"),
     ("web/vendor/abcjs-basic-min.js", "app/vendor/abcjs-basic-min.js"),
+    ("web/vendor/qrcode.min.js", "app/vendor/qrcode.min.js"),
     ("web/vendor/verovio-toolkit-wasm.js", "app/vendor/verovio-toolkit-wasm.js"),
     ("web/icons/icon-192.png", "app/icons/icon-192.png"),
     ("web/icons/icon-512.png", "app/icons/icon-512.png"),
@@ -396,6 +397,26 @@ def publish_pwa(gh: GitHub, ver: str) -> None:
         changed += 1
         log(f"  PWA + {dest}")
     log("手机 PWA 已最新" if changed == 0 else f"手机 PWA 已同步 {changed} 个文件")
+    # v0.67.0：把安卓安装包同步到 gh-pages 稳定地址，手机点「下载 APK」直接下载真正的安装包
+    apk = DIST / f"拾谱PICKSCORE-v{ver}-Android.apk"
+    if apk.exists():
+        dest = "app/download/pickscore-android.apk"
+        local_sha = git_blob_sha(apk)
+        cur = gh.req("GET", f"{API}/contents/{dest}", params={"ref": "gh-pages"})
+        sha_val = cur.json().get("sha") if cur.status_code == 200 else None
+        if sha_val == local_sha:
+            log("gh-pages 安卓安装包已最新")
+        else:
+            body = {"message": f"v{ver} 自动同步安卓安装包 APK",
+                    "content": base64.b64encode(apk.read_bytes()).decode(), "branch": "gh-pages"}
+            if sha_val:
+                body["sha"] = sha_val
+            put = gh.req("PUT", f"{API}/contents/{dest}", json=body, timeout=300)
+            if put.status_code not in (200, 201):
+                raise RuntimeError(f"APK 推送 {dest} 失败 {put.status_code}: {put.text[:200]}")
+            log(f"  APK + {dest} ({apk.stat().st_size:,} B)")
+    else:
+        log(f"未找到安卓安装包 {apk.name}，跳过 gh-pages APK 同步")
 
 
 # ---------------- 构建 Windows 安装包 / 便携版 ----------------

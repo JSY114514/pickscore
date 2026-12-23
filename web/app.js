@@ -76,6 +76,20 @@ function _savedBackendUrl(){
 /* v0.65.0：beforeinstallprompt 可能在 app.js 加载完、abcjs 还没就绪时就触发；
    必须在脚本解析阶段立刻接住，否则变成「只能手动添加到主屏幕的快捷方式」。 */
 var _pwaDeferredPrompt = null;
+/* v0.67.0：安卓手机不再走 PWA / 添加到主屏幕，改为直接下载真正的安卓安装包（APK）。
+   稳定地址由 tools/release.py 在每次发布时同步到 gh-pages /app/download/pickscore-android.apk。 */
+var PS_APK_URL = 'https://jsy114514.github.io/pickscore/app/download/pickscore-android.apk';
+function _isAndroidPhone(){
+  var ua = navigator.userAgent || '';
+  return /Android/i.test(ua) && !/iPad|iPhone|iPod/i.test(ua);
+}
+function _isIOSDevice(){
+  var ua = navigator.userAgent || '';
+  return /iPhone|iPad|iPod/i.test(ua) || (/Macintosh/i.test(ua) && (navigator.maxTouchPoints || 0) > 1);
+}
+function _isInAppBrowser(){
+  return /MicroMessenger|QQ\/|Weibo|UCBrowser|Quark|baiduboxapp/i.test(navigator.userAgent || '');
+}
 /* v0.66.0：原生 App（Capacitor Android / iOS）里不显示「安装 App」，
    也不再注册 Service Worker（本地资源由原生壳直接提供，属于真正的独立 App）。 */
 function _isNativeApp(){
@@ -98,7 +112,15 @@ window.addEventListener('beforeinstallprompt', function(e){
   try { e.preventDefault(); } catch (err) {}
   _pwaDeferredPrompt = e;
   var b = document.getElementById('btnInstall');
-  if (b && !_pwaIsStandalone()){ b.hidden = false; b.classList.add('ready'); b.title = '安装拾谱 App 到手机桌面'; }
+  if (b && !_pwaIsStandalone()){
+    b.hidden = false;
+    if (_isAndroidPhone()){
+      /* 安卓手机：按钮永远是「下载 APK」，系统 PWA 安装提示不接管 */
+      b.textContent = '下载 APK'; b.title = '下载安卓安装包（APK，约 6.5 MB）';
+    } else {
+      b.classList.add('ready'); b.title = '安装拾谱 App 到手机桌面';
+    }
+  }
 });
 window.addEventListener('appinstalled', function(){
   _pwaDeferredPrompt = null;
@@ -9346,8 +9368,8 @@ function _applyBackendUI(ok, health){
     v = mv ? mv[0].slice(1) : '';
   }
   if (t){
-    if (ok) t.textContent = 'v' + (v || '0.66.0') + (API_BASE ? ' · 已连接电脑' : ' · 本地后端');
-    else t.textContent = 'v' + (v || '0.66.0') + ' · 手机离线版';
+    if (ok) t.textContent = 'v' + (v || '0.67.0') + (API_BASE ? ' · 已连接电脑' : ' · 本地后端');
+    else t.textContent = 'v' + (v || '0.67.0') + ' · 手机离线版';
     t.title = ok ? ('后端：' + (API_BASE || location.origin)) : '未连接电脑后端，仅本地功能';
   }
   var row = document.querySelector('.enginerow');
@@ -11577,6 +11599,7 @@ function initNativeShell(){
       closeIf('shareMask', function(){ if (typeof closeShareModal === 'function') closeShareModal(); });
       closeIf('jpPubMask', function(){ if (typeof closeJpPub === 'function') closeJpPub(); });
       closeIf('srvMask', function(){ if (typeof closeServerModal === 'function') closeServerModal(); });
+      closeIf('apkMask', function(el){ el.hidden = true; });
       closeIf('midiPanel', function(el){ el.hidden = true; });
       if (closed) return;
       try { if (AppPlugin.exitApp) AppPlugin.exitApp(); } catch (e) {}
@@ -11584,11 +11607,39 @@ function initNativeShell(){
   } catch (e) {}
 }
 
-/* v0.46.0 手机 PWA：
-   · 安卓 Chrome / Edge：捕获 beforeinstallprompt，点「安装 App」直接弹出安装；
-   · iPhone / iPad：Safari 底部「分享 → 添加到主屏幕」（浏览器不允许网页主动弹安装框，给步骤提示）；
-   · Service Worker 负责静态资源离线缓存，首次打开后断网也能看谱 / 试听 / 跟弹。 */
+/* v0.67.0 手机安装：
+   · 安卓手机：直接下载真正的安卓安装包（APK，稳定地址 gh-pages /app/download/pickscore-android.apk），
+     不再走 PWA / 添加到主屏幕；
+   · 微信 / QQ 等内置浏览器：提示先用外部浏览器打开再下载；
+   · iPhone / iPad：Safari 分享 → 添加到主屏幕（暂无 ipa）；
+   · 桌面 Chrome / Edge：保留 beforeinstallprompt 直接弹 PWA 安装；
+   · Service Worker 负责网页版静态资源离线缓存。 */
 var _pwaPromptSeen = false;
+function _downloadAndroidApk(){
+  var url = PS_APK_URL;
+  try {
+    var a = document.createElement('a');
+    a.href = url;
+    a.download = 'pickscore-android.apk';
+    a.rel = 'noopener';
+    a.style.display = 'none';
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(function(){ try { if (a.parentNode) a.parentNode.removeChild(a); } catch (e) {} }, 2000);
+  } catch (e) {
+    try { location.href = url; } catch (e2) {}
+  }
+}
+function _showApkGuide(){
+  var m = document.getElementById('apkMask');
+  if (m) m.hidden = false;
+  function hide(){ if (m) m.hidden = true; }
+  var close = document.getElementById('apkClose');
+  var done = document.getElementById('apkDone');
+  if (close && !close._psBound){ close._psBound = true; close.addEventListener('click', hide); }
+  if (done && !done._psBound){ done._psBound = true; done.addEventListener('click', hide); }
+  if (m && !m._psBound){ m._psBound = true; m.addEventListener('click', function(ev){ if (ev.target === m) hide(); }); }
+}
 function initPwa(){
   var standalone = _pwaIsStandalone();
   var nativeApp = _isNativeApp();
@@ -11597,11 +11648,31 @@ function initPwa(){
   var bi = document.getElementById('btnInstall');
   if (bi){
     if (standalone) bi.hidden = true;
-    else bi.hidden = false;
-    if (_pwaDeferredPrompt) bi.classList.add('ready');
+    else {
+      bi.hidden = false;
+      if (_isAndroidPhone()){
+        bi.textContent = '下载 APK';
+        bi.title = '下载安卓安装包（APK，约 6.5 MB）';
+        bi.classList.remove('ready');
+      } else if (_pwaDeferredPrompt) bi.classList.add('ready');
+    }
     if (!bi._psInstallBound){
       bi._psInstallBound = true;
       bi.addEventListener('click', function(){
+        if (_isNativeApp()) return;
+        if (_isInAppBrowser()){
+          alert('当前是微信 / QQ 等内置浏览器，不能直接下载安装包。\n请点右上角「…」选「在浏览器打开」，再点「下载 APK」安装。');
+          return;
+        }
+        if (_isIOSDevice()){
+          alert('iPhone / iPad 装到桌面：\n1. 点 Safari 底部中间的「分享」按钮\n2. 往下滑选「添加到主屏幕」\n3. 点右上角「添加」\n\n添加后从桌面图标打开就是独立窗口，断网也能看谱 / 试听 / 跟弹。\n（iPhone 暂未提供 ipa 安装包，原生 iOS 版需在 macOS 上签名构建。）');
+          return;
+        }
+        if (_isAndroidPhone()){
+          _downloadAndroidApk();
+          _showApkGuide();
+          return;
+        }
         if (_pwaDeferredPrompt){
           var ev = _pwaDeferredPrompt;
           _pwaDeferredPrompt = null;
@@ -11610,14 +11681,9 @@ function initPwa(){
           else bi.hidden = true;
           return;
         }
-        var ua = navigator.userAgent || '';
-        if (/iPhone|iPad|iPod/i.test(ua) || (/Macintosh/i.test(ua) && navigator.maxTouchPoints > 1)){
-          alert('iPhone / iPad 装到桌面：\n1. 点 Safari 底部中间的「分享」按钮\n2. 往下滑选「添加到主屏幕」\n3. 点右上角「添加」\n\n添加后从桌面图标打开就是独立窗口，断网也能看谱 / 试听 / 跟弹。');
-        } else if (/MicroMessenger|QQ\/|Weibo|UCBrowser|Quark|baiduboxapp/i.test(ua)){
-          alert('当前是微信 / QQ 等内置浏览器，不能安装 App。\n请点右上角「…」选「在浏览器打开」，再用 Chrome / Edge 的菜单「安装应用」。');
-        } else {
-          alert('安卓装成独立 App：\n1. 用 Chrome / Edge 打开本页\n2. 点右上角菜单（⋮）\n3. 选「安装应用」（不要只点「添加到主屏幕」，那只是快捷方式）\n\n如果地址栏右侧出现「安装」图标，直接点它也可以。');
-        }
+        /* 桌面环境没有系统安装提示时，也提供安卓安装包下载 */
+        _downloadAndroidApk();
+        _showApkGuide();
       });
     }
   }

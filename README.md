@@ -19,14 +19,14 @@
 
 <img src="docs/assets/home.jpg" width="820" alt="拾谱首页">
 
-## 下载安装（v0.66.0）
+## 下载安装（v0.67.0）
 
-- **Windows 一键安装包（推荐）**：[`拾谱PICKSCORE-v0.66.0-Windows安装包.exe`](https://github.com/JSY114514/pickscore/releases/download/v0.66.0/PICKSCORE-v0.66.0-Windows-Setup.exe)（约 416 MB，解压后约 1.3 GB）。双击按向导安装，默认装到 `D:\拾谱PICKSCORE`（可在安装页改路径，目标盘建议预留 2 GB），自动创建桌面 / 开始菜单快捷方式与卸载项，完成页勾选「立即启动拾谱」即可；已内置 Python 3.11 运行环境、模型与 ffmpeg，无需另装 Python。
-- **Windows 便携一键启动版**：[`拾谱PICKSCORE-v0.66.0-Windows便携版.exe`](https://github.com/JSY114514/pickscore/releases/download/v0.66.0/PICKSCORE-v0.66.0-Windows-Portable.exe)（约 416 MB）。双击选一个目录解压（默认 `D:\拾谱PICKSCORE便携版`），完成页勾选「立即启动拾谱」；不写注册表、不带卸载器，整个文件夹可拷到 U 盘 / 别的电脑，之后双击文件夹里的 `启动拾谱.bat` 即可。
-- **安卓原生 App（APK）**：[`拾谱PICKSCORE-v0.66.0-Android.apk`](https://github.com/JSY114514/pickscore/releases/download/v0.66.0/PICKSCORE-v0.66.0-Android.apk)（6.5 MB）。下载后直接安装（首次需允许「安装未知来源应用」）；装好是独立 App，内置完整离线版，点右上角「连接电脑」填电脑端「手机连接」显示的局域网地址，即可解锁电脑算力转谱 / 改谱 / 指法 / 分谱 / 专业谱面；安卓返回键先关弹窗再退出。当前 APK 为原生壳首版，USB / 蓝牙 MIDI 键盘直连需下一步原生桥接；iOS 工程已随源码提供，需 macOS + Xcode 签名构建 ipa。
-- **手机（安卓 / iPhone）PWA**：打开 <https://jsy114514.github.io/pickscore/app/>。安卓 Chrome 点「安装 App」（或菜单里的「安装应用」，不要只点「添加到主屏幕」，那只是快捷方式）；iPhone 用 Safari 分享 →「添加到主屏幕」。与 App 一样独立窗口运行、离线可看谱 / 试听 / 跟弹和保存本机曲谱库，电脑关机、手机断网也能秒开离线版。
+- **Windows 一键安装包（推荐）**：[`拾谱PICKSCORE-v0.67.0-Windows安装包.exe`](https://github.com/JSY114514/pickscore/releases/download/v0.67.0/PICKSCORE-v0.67.0-Windows-Setup.exe)（约 416 MB，解压后约 1.3 GB）。双击按向导安装，默认装到 `D:\拾谱PICKSCORE`（可在安装页改路径，目标盘建议预留 2 GB），自动创建桌面 / 开始菜单快捷方式与卸载项，完成页勾选「立即启动拾谱」即可；已内置 Python 3.11 运行环境、模型与 ffmpeg，无需另装 Python。
+- **Windows 便携一键启动版**：[`拾谱PICKSCORE-v0.67.0-Windows便携版.exe`](https://github.com/JSY114514/pickscore/releases/download/v0.67.0/PICKSCORE-v0.67.0-Windows-Portable.exe)（约 416 MB）。双击选一个目录解压（默认 `D:\拾谱PICKSCORE便携版`），完成页勾选「立即启动拾谱」；不写注册表、不带卸载器，整个文件夹可拷到 U 盘 / 别的电脑，之后双击文件夹里的 `启动拾谱.bat` 即可。
+- **安卓原生 App（APK，真正的安装包）**：[`拾谱PICKSCORE-v0.67.0-Android.apk`](https://github.com/JSY114514/pickscore/releases/download/v0.67.0/PICKSCORE-v0.67.0-Android.apk)（6.5 MB）。下载后直接安装（首次需允许「安装未知来源应用」）；装好是独立 App，内置完整离线版，点右上角「连接电脑」填电脑端「手机连接」显示的局域网地址，即可解锁电脑算力转谱 / 改谱 / 指法 / 分谱 / 专业谱面；安卓返回键先关弹窗再退出。**安卓手机打开网页时右上角按钮已改为「下载 APK」**，一点直接下载安装包（稳定直链 <https://jsy114514.github.io/pickscore/app/download/pickscore-android.apk>），并弹出安装引导，不再走「添加到主屏幕」的浏览器快捷方式；微信 / QQ 内置浏览器会提示先用外部浏览器打开。当前 APK 为原生壳首版，USB / 蓝牙 MIDI 键盘直连需下一步原生桥接；iOS 工程已随源码提供，需 macOS + Xcode 签名构建 ipa。
+- **手机网页版 / PWA（备用）**：打开 <https://jsy114514.github.io/pickscore/app/>。安卓仍可通过 Chrome 菜单「安装应用」当 PWA 用，但推荐直接装上面的 APK；iPhone 用 Safari 分享 →「添加到主屏幕」。独立窗口运行、离线可看谱 / 试听 / 跟弹和保存本机曲谱库，电脑关机、手机断网也能秒开离线版。
 - **系统要求**：Windows 10 / 11 x64；安卓原生 App 需 Android 7.0+（API 24）；iPhone 可用 PWA，或在 macOS + Xcode 上用 `mobile/ios` 工程自建 ipa；macOS / Linux 桌面版请按 [INSTALL.md](INSTALL.md) 从源码运行。首次启动会加载模型，约 20–40 秒后可用。
-- 所有版本下载：[GitHub Releases · v0.66.0](https://github.com/JSY114514/pickscore/releases/tag/v0.66.0)
+- 所有版本下载：[GitHub Releases · v0.67.0](https://github.com/JSY114514/pickscore/releases/tag/v0.67.0)
 
 ## 能做什么
 
@@ -35,6 +35,7 @@
 - **左右手真分谱**：双手合谱 / 右手分谱 / 左手分谱一键切换，五线谱、简谱、专业谱面、打印和试听一起切；标题自动加「· 右手分谱 / 左手分谱」。
 - **手机 PWA 安装 / 启动 / 点击反馈大修（v0.65.0）**：`beforeinstallprompt` 改到脚本加载阶段立即接住，安卓 Chrome 点「安装 App」直接弹系统安装（不再因为初始化太晚错过事件而只能让用户手动添加普通快捷方式）；安装后从桌面图标启动，Service Worker 导航最多等网络 900ms，超时立即用缓存秒开并在后台更新 index.html；首屏移除阻塞渲染的外部字体样式表，abcjs 改为本地 `<script>` 直接加载，初始化先绑定按钮再渲染示例谱；修复「保存过电脑地址但电脑关机 / 换网络后手机点了没反应」：探测超时从 4.5s+2.5s 缩短为 1.8s+0.9s，失败后接口立即回退本地、所有轻量接口统一加超时（进度轮询 2.2s 且不叠加请求），切回前台 / 网络恢复自动重探；按钮统一 `touch-action: manipulation` 去掉点击延迟；安装引导按安卓 / iPhone / 微信内置浏览器分别给出正确步骤；verovio 7.4MB 改为按需缓存，首次安装 Service Worker 不再卡大文件。
 - **原生 App 开发启动：Android APK 上线 + iOS 工程就绪（v0.66.0）**：新增 `mobile/` Capacitor 8 原生壳（`com.pickscore.app`，minSdk 24 / targetSdk 36，Gradle 8.14.3 + AGP 8.13），已构建并签名 6.5 MB Android Release APK，随 Release 提供下载；原生识别 `_isNativeApp()`：隐藏「安装 App」、不注册 Service Worker、不拦截局域网 HTTP，App 内「连接电脑」填 `http://电脑IP:8000` 直接连电脑后端并用电脑算力；安卓返回键先关录音 / 分享 / 歌词反复 / 连接电脑 / MIDI 面板再退出（`@capacitor/app`）；深色状态栏 / 导航栏、深色启动图、由网站图标生成的自适应图标；清单补齐麦克风 / 蓝牙 / 网络权限与 `usesCleartextTraffic`；iOS 工程、Info.plist（麦克风 / 本地网络 / 蓝牙 / ATS）、AppIcon 与启动图已生成（需 macOS + Xcode 构建 ipa）；`tools/release.py` 同步支持跳过 `mobile/node_modules` / 构建产物 / 本机密钥并上传 APK 资源；新增 `_v66_mobile_app_test.js` 31/31。
+- **手机端分发改为真正的安装包（v0.67.0）**：安卓手机打开网页时 `#btnInstall` 恒显「下载 APK」，点击直接下载 `https://jsy114514.github.io/pickscore/app/download/pickscore-android.apk` 并弹出安装引导（`#apkMask`：等下载完成 → 允许安装未知来源 → 从桌面打开 App 连电脑），不再调用系统 PWA 安装 / 添加主屏幕；`beforeinstallprompt` 仍被接住但安卓不接管按钮；微信 / QQ 内置浏览器提示「在浏览器打开」；iPhone 维持 Safari 添加到主屏幕说明；桌面 Chrome 保留系统 PWA 安装弹窗。`release.py` 在 `publish_pwa()` 中把最新 `dist\拾谱PICKSCORE-v<版本>-Android.apk` 同步到 gh-pages `app/download/pickscore-android.apk`，并补齐 `vendor/qrcode.min.js` 的 PWA 同步；修复 `build_android.ps1` 把 `067` 当八进制（versionCode 变 55）的 bug，Android versionCode 67 / iOS build 67。
 - **手机连接电脑，解锁全部电脑端功能（v0.64.0）**：电脑端后端改为监听 `0.0.0.0:8000`，`/api/health` 返回本机局域网地址 `lanUrls`；顶部新增「手机连接 / 连接电脑」弹窗，电脑端直接显示局域网地址、复制按钮与二维码。手机和电脑在同一 Wi-Fi 下，用手机浏览器打开 `http://电脑IP:8000/` 就是完整电脑版（质量转谱、在线改谱、指法、左右手分谱、手型跨度、简谱每行小节数、专业谱面 / MusicXML、打印、曲谱库、分享、抖音解析全部可用）；已安装的手机 PWA 在弹窗里填局域网地址或 HTTPS 隧道地址「测试并连接」，所有接口统一走 `apiUrl()` 跨域访问并记住地址，刷新自动重连；HTTPS 页面填 HTTP 局域网地址会提示「在浏览器打开局域网版」，断开后自动回到手机离线版。
 - **手机端增强包 + 去蓝点按高亮（v0.63.0）**：全站去掉点按默认蓝色高亮，按压反馈统一为薄荷 / 蓝金主题；手机谱面新增悬浮快捷坞（试听 / 暂停、跟弹、专注、分享，键盘吸底时自动避让）与「专注练琴」纯净模式；上传区新增「手机录音转谱」（直接录钢琴 / 哼唱，电平与计时、最长 3 分钟、停止自动进转谱队列、取消立即释放麦克风）；手机离线版支持本地移调（1=X、音高、和弦、ABC / 五线谱 / 简谱同步重排并写回本机曲库）以及简谱长图导出 / 系统原生分享（不支持 Web Share 时自动下载 PNG）。
 - **手机端试听键盘一次铺满 + 音名提示（v0.62.0）**：手机断点取消 `.vkb-in` 的 760px 最小宽度与横向滚动，88 键（52 白 + 36 黑）按屏宽一次完整显示；键盘底部新增与各 C 键对齐的 C1–C8 八度标尺，标题栏新增音名提示条（点键立即显示如「当前 C4」，播放中随亮键实时显示如「当前 C4 · E4 · C5」，停止后自动恢复），窄屏也能看清每个键是什么音；桌面端保持原布局与键内 C 标。

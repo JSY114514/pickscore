@@ -8,7 +8,8 @@ $Root = Split-Path $Mobile -Parent                                              
 $mainPy = Join-Path $Root 'server\main.py'
 $ver = [regex]::Match((Get-Content $mainPy -Raw), 'CACHE_VERSION\s*=\s*"([\d.]+)"').Groups[1].Value
 if (-not $ver) { throw '没找到 CACHE_VERSION' }
-$code = ($ver -split '\.')[0..1] -join ''
+# 注意：必须转成十进制整数，否则 "067" 会被 Gradle/Groovy 当成八进制（=55）导致 versionCode 倒退无法覆盖安装
+$code = [int](($ver -split '\.')[0..1] -join '')
 "构建版本 v$ver（versionCode $code）"
 
 # --- 环境 ---
