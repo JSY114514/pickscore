@@ -1,20 +1,20 @@
-/* 拾谱 PICKSCORE · v0.65.0 手机 PWA Service Worker
+/* 拾谱 PICKSCORE · v0.66.0 手机 PWA Service Worker
    静态资源：先用缓存秒开，同时后台拉新；断网也能看谱 / 试听 / 跟弹。
    后端接口与分享页一律不拦截（有后端时仍走实时接口）。 */
-const CACHE_NAME = 'pickscore-pwa-v0.65.0';
+const CACHE_NAME = 'pickscore-pwa-v0.66.0';
 const SCOPE = new URL('./', self.location.href).href;
 const ASSETS = [
   SCOPE,
   SCOPE + 'index.html',
-  SCOPE + 'style.css?v=0.65.0',
-  SCOPE + 'hw.js?v=0.65.0',
+  SCOPE + 'style.css?v=0.66.0',
+  SCOPE + 'hw.js?v=0.66.0',
   SCOPE + 'detect-worker.js',
-  SCOPE + 'app.js?v=0.65.0',
+  SCOPE + 'app.js?v=0.66.0',
   SCOPE + 'manifest.webmanifest',
-  SCOPE + 'vendor/abcjs-basic-min.js?v=0.65.0',
+  SCOPE + 'vendor/abcjs-basic-min.js?v=0.66.0',
   /* v0.65.0：verovio（7.4 MB）改为首次切「专业谱面」时按需缓存，
      避免首次安装 Service Worker 卡在大文件下载上，装完立刻断网也能秒开主界面。 */
-  SCOPE + 'vendor/qrcode.min.js?v=0.65.0',
+  SCOPE + 'vendor/qrcode.min.js?v=0.66.0',
   SCOPE + 'icons/icon-192.png',
   SCOPE + 'icons/icon-512.png',
   SCOPE + 'icons/apple-touch-icon.png'

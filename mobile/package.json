@@ -1,0 +1,21 @@
+{
+  "name": "pickscore-mobile",
+  "version": "0.66.0",
+  "private": true,
+  "description": "拾谱 PICKSCORE 原生 App 壳（Capacitor，Android / iOS 共用 web/ 资源）",
+  "scripts": {
+    "sync": "cap sync",
+    "copy": "cap copy",
+    "android:debug": "cd android && gradlew.bat assembleDebug",
+    "android:release": "cd android && gradlew.bat assembleRelease"
+  },
+  "dependencies": {
+    "@capacitor/android": "8.7.2",
+    "@capacitor/app": "^8.1.3",
+    "@capacitor/core": "8.7.2",
+    "@capacitor/ios": "8.7.2"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "8.7.2"
+  }
+}

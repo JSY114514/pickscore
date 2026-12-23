@@ -1,0 +1,17 @@
+{
+  "appId": "com.pickscore.app",
+  "appName": "拾谱 PICKSCORE",
+  "webDir": "../web",
+  "server": {
+    "androidScheme": "https",
+    "cleartext": true
+  },
+  "android": {
+    "allowMixedContent": true,
+    "backgroundColor": "#070A12"
+  },
+  "ios": {
+    "contentInset": "automatic",
+    "backgroundColor": "#070A12"
+  }
+}

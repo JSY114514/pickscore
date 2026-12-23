@@ -147,7 +147,10 @@ def artifact_stats(ver: str) -> dict | None:
             extract_gb = round(total / (1024 ** 3), 1)
     except Exception:
         pass
-    return {"setup": setup, "portable": portable, "mb": mb, "gb": extract_gb}
+    apk = DIST / f"拾谱PICKSCORE-v{ver}-Android.apk"
+    apk_mb = round(apk.stat().st_size / (1024 * 1024), 1) if apk.exists() else 0
+    return {"setup": setup, "portable": portable, "mb": mb, "gb": extract_gb,
+            "apk": apk if apk.exists() else None, "apk_mb": apk_mb}
 
 
 def check_versions(ver: str) -> list[str]:
@@ -255,13 +258,14 @@ def collect_local_files() -> dict[str, pathlib.Path]:
     out: dict[str, pathlib.Path] = {}
     skip_root_dirs = {
         ".git", ".venv", "dist", "曲谱", "maestro", "node_modules", "__pycache__",
-        "tmp", "logs", "models", "bin", "_debug", "_ref", "cache",
+        "tmp", "logs", "models", "bin", "_debug", "_ref", "cache", "mobile_npm_cache",
     }
     skip_names = {
         ".gh_token", "tmp_jianpu.html", "full_jianpu_preview.html", "Thumbs.db",
-        "desktop.ini", "settings.json", "_move.log",
+        "desktop.ini", "settings.json", "_move.log", "local.properties", "keystore.properties",
     }
-    skip_ext = {".pyc", ".onnx", ".pth", ".pt", ".log", ".err", ".out", ".exe", ".7z"}
+    skip_ext = {".pyc", ".onnx", ".pth", ".pt", ".log", ".err", ".out", ".exe", ".7z",
+                ".apk", ".aab", ".jks", ".keystore"}
 
     def allowed(rel_parts: list[str], name: str) -> bool:
         if name in skip_names or name.startswith(".gh_token"):
@@ -270,6 +274,28 @@ def collect_local_files() -> dict[str, pathlib.Path]:
             return False
         if rel_parts and rel_parts[0] in skip_root_dirs:
             return False
+        # mobile 只推 Capacitor 工程源码与配置，不推 node_modules / Gradle 缓存 / 构建产物 /
+        # cap sync 复制进去的网页副本 / 本机签名密钥
+        if rel_parts and rel_parts[0] == "mobile":
+            bad_parts = {"node_modules", ".gradle", "build", "Pods", ".cxx", "captures",
+                         "xcuserdata", "keystore"}
+            if any(x in bad_parts for x in rel_parts):
+                return False
+            if len(rel_parts) >= 2 and rel_parts[1] in {"android", "ios"} and name in {
+                "capacitor.config.json", "capacitor.plugins.json", "config.xml",
+            }:
+                return False
+            rel_s = "/".join(rel_parts)
+            for pref in ("mobile/android/app/src/main/assets/public",
+                         "mobile/android/app/src/main/assets/capacitor.config.json",
+                         "mobile/android/app/src/main/assets/capacitor.plugins.json",
+                         "mobile/android/app/src/main/res/xml/config.xml",
+                         "mobile/android/capacitor-cordova-android-plugins",
+                         "mobile/ios/App/App/public", "mobile/ios/App/App/capacitor",
+                         "mobile/ios/App/App/config.xml",
+                         "mobile/ios/capacitor-cordova-ios-plugins", "mobile/ios/App/CapApp-SPM/.build"):
+                if rel_s == pref or rel_s.startswith(pref + "/"):
+                    return False
         # server 目录只推源码与文档，不推 .venv/tmp/模型/缓存/本地数据
         if rel_parts and rel_parts[0] == "server":
             if len(rel_parts) >= 2 and rel_parts[1] in {
@@ -508,6 +534,8 @@ def build_windows(ver: str) -> dict:
 def release_body(ver: str, stats: dict) -> str:
     mb = int(round(stats["mb"]))
     gb = f"{stats['gb']:.1f}"
+    apk_mb = stats.get("apk_mb") or 0
+    apk_line = f"约 {apk_mb:.1f} MB" if apk_mb else "待构建"
     return f"""## 拾谱 PICKSCORE v{ver}
 
 > 自动发布 · {time.strftime('%Y-%m-%d %H:%M')}（UTC+8）
@@ -515,10 +543,12 @@ def release_body(ver: str, stats: dict) -> str:
 ### 下载
 - **Windows 一键安装包（推荐）**：`PICKSCORE-v{ver}-Windows-Setup.exe`（约 {mb} MB，解压后约 {gb} GB）。
 - **Windows 便携一键启动版**：`PICKSCORE-v{ver}-Windows-Portable.exe`（约 {mb} MB，不写注册表、不带卸载器）。
-- **手机（安卓 / iPhone）PWA**：<{PAGES}/app/>（Chrome「安装 App」/ Safari「添加到主屏幕」）。
+- **安卓原生 App（APK）**：`PICKSCORE-v{ver}-Android.apk`（{apk_line}，直接安装到安卓手机，不是网页快捷方式）。
+- **iPhone / iPad 与网页版**：<{PAGES}/app/>（iPhone 用 Safari「添加到主屏幕」；iOS 原生工程已随源码提供，需在 macOS + Xcode 上构建签名）。
 
 ### 说明
-- 安装包已内置 Python 3.11、模型与 ffmpeg，无需另装环境；目标盘建议预留 2 GB。
+- Android APK 内置完整离线版，断网也能看谱 / 试听 / 跟弹 / 用本机曲谱库；同一 Wi-Fi 下在 App 内点「连接电脑」填电脑端显示的局域网地址，即可解锁电脑算力转谱、改谱、指法、分谱和专业谱面。
+- Windows 安装包已内置 Python 3.11、模型与 ffmpeg，无需另装环境；目标盘建议预留 2 GB。
 - 源码与完整文档：<https://github.com/{OWNER}/{REPO}>
 """
 
@@ -593,6 +623,8 @@ def publish_release(gh: GitHub, ver: str, stats: dict, *, force_upload=False, no
         (stats["setup"], f"PICKSCORE-v{ver}-Windows-Setup.exe"),
         (stats["portable"], f"PICKSCORE-v{ver}-Windows-Portable.exe"),
     ]
+    if stats.get("apk"):
+        desired.append((stats["apk"], f"PICKSCORE-v{ver}-Android.apk"))
     existing = {a["name"]: a for a in rel.get("assets", [])}
     to_upload = []
     for local, asset_name in desired:
@@ -654,6 +686,7 @@ def run_check(gh: GitHub | None, ver: str) -> int:
                 for local_name, asset_name in (
                     (stats["setup"] if stats else None, f"PICKSCORE-v{ver}-Windows-Setup.exe"),
                     (stats["portable"] if stats else None, f"PICKSCORE-v{ver}-Windows-Portable.exe"),
+                    (stats.get("apk") if stats else None, f"PICKSCORE-v{ver}-Android.apk"),
                 ):
                     a = names.get(asset_name)
                     if not a:
