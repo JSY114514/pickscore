@@ -1,0 +1,2 @@
+onnxruntime-web 1.17.3 (MIT License) - https://github.com/microsoft/onnxruntime
+WebAssembly 推理运行时，仅在本地识别复音时加载。
