@@ -31,10 +31,68 @@ function _normBackendUrl(raw){
 
 function apiUrl(p){
   p = String(p == null ? '' : p);
-  if (!API_BASE) return p;
+  /* v0.65.0：只有后端确实可用时才把相对接口拼到电脑地址上。
+     以前保存过电脑地址、后来电脑关机 / 换了网络，BACKEND_OK=false 时仍会往死地址发请求，
+     手机点标签页要等浏览器几分钟超时才回本地，表现为「点了没反应 / 很慢」。 */
+  if (!API_BASE || BACKEND_OK !== true) return p;
   if (/^https?:\/\//i.test(p)) return p;
   return API_BASE.replace(/\/+$/, '') + '/' + p.replace(/^\/+/, '');
 }
+
+/* v0.65.0：所有轻量接口统一加超时（默认 9 秒）。远端电脑不在线时快速失败，
+   不再让手机主线程上堆着一串等浏览器超时的请求。 */
+function apiFetch(path, opts, timeoutMs){
+  opts = opts || {};
+  var opt = {};
+  for (var k in opts) opt[k] = opts[k];
+  var ctl = null, timer = 0;
+  try { if (typeof AbortController !== 'undefined') ctl = new AbortController(); } catch (e) {}
+  if (ctl){
+    if (opts.signal){
+      if (opts.signal.aborted){ try { ctl.abort(); } catch (e) {} }
+      else { try { opts.signal.addEventListener('abort', function(){ try { ctl.abort(); } catch (e) {} }); } catch (e) {} }
+    }
+    opt.signal = ctl.signal;
+  }
+  var url = apiUrl(path);
+  var p = fetch(url, opt);
+  return new Promise(function(resolve, reject){
+    var done = false;
+    function fin(fn, v){ if (done) return; done = true; if (timer) clearTimeout(timer); fn(v); }
+    timer = setTimeout(function(){
+      try { if (ctl) ctl.abort(); } catch (e) {}
+      var err = new Error('后端响应超时');
+      err.timeout = true;
+      fin(reject, err);
+    }, timeoutMs || 9000);
+    p.then(function(r){ fin(resolve, r); }, function(e){ fin(reject, e); });
+  });
+}
+
+function _savedBackendUrl(){
+  try { return _normBackendUrl(localStorage.getItem(PS_BACKEND_LS) || ''); } catch (e) { return ''; }
+}
+
+/* v0.65.0：beforeinstallprompt 可能在 app.js 加载完、abcjs 还没就绪时就触发；
+   必须在脚本解析阶段立刻接住，否则变成「只能手动添加到主屏幕的快捷方式」。 */
+var _pwaDeferredPrompt = null;
+function _pwaIsStandalone(){
+  try {
+    return !!((window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) ||
+              navigator.standalone === true);
+  } catch (e) { return false; }
+}
+window.addEventListener('beforeinstallprompt', function(e){
+  try { e.preventDefault(); } catch (err) {}
+  _pwaDeferredPrompt = e;
+  var b = document.getElementById('btnInstall');
+  if (b && !_pwaIsStandalone()){ b.hidden = false; b.classList.add('ready'); b.title = '安装拾谱 App 到手机桌面'; }
+});
+window.addEventListener('appinstalled', function(){
+  _pwaDeferredPrompt = null;
+  var b = document.getElementById('btnInstall');
+  if (b) b.hidden = true;
+});
 
 (function(){
   var saved = '';
@@ -315,10 +373,10 @@ function _perfUpdateNote(){
 }
 
 function _perfPostToServer(t, p, okNote){
-  return fetch(apiUrl('api/runtime'), {
+  return apiFetch('api/runtime', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ threads: t, processes: p })
-  }).then(function(r){
+  }, 8000).then(function(r){
     return r.json().catch(function(){ return null }).then(function(j){ return { ok: r.ok, status: r.status, body: j } })
   }).then(function(res){
     if (!res.ok || !res.body || !res.body.ok){
@@ -375,7 +433,7 @@ function _perfApplySelection(t, p){
 }
 
 function _perfSyncFromServer(){
-  return fetch(apiUrl('api/runtime'), { cache: 'no-store' })
+  return apiFetch('api/runtime', { cache: 'no-store' }, 8000)
     .then(function(r){ return r.ok ? r.json() : null })
     .then(function(j){
       if (!j || !j.ok) return;
@@ -3923,7 +3981,7 @@ function rebuildScore(msg, silent, autoSave, done){
   var g0 = scoreGen;
   var btnBar = document.querySelectorAll('.score-page');
   if (msg) toastEdit(msg);
-  fetch(API_BASE + '/api/rebuild', {
+  apiFetch('/api/rebuild', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -3947,7 +4005,7 @@ function rebuildScore(msg, silent, autoSave, done){
       lyrics: state.lyrics || '',
       marks: state.marks || {}
     })
-  }).then(function(r){
+  }, 15000).then(function(r){
     if (!r.ok) throw new Error('HTTP ' + r.status);
     return r.json();
   }).then(function(j){
@@ -4067,7 +4125,7 @@ function printJianpu(){
   var btn = document.getElementById('btnPrint');
   var old = btn.textContent;
   btn.disabled = true; btn.textContent = '排版中…';
-  fetch(API_BASE + '/api/jianpu-print', {
+  apiFetch('/api/jianpu-print', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -4086,7 +4144,7 @@ function printJianpu(){
       lyrics: state.lyrics || '',
       marks: state.marks || {}
     })
-  }).then(function(r){
+  }, 15000).then(function(r){
     if (!r.ok) throw new Error('HTTP ' + r.status);
     return r.text();
   }).then(function(html){
@@ -8937,6 +8995,7 @@ var PIPE = [
   {k:'layout',     t:'排版', w:0.95}
 ];
 var pipeTimer = null;
+var pipeBusy = false;      /* v0.65.0：上一次 /api/progress 还没回来就不再叠请求，避免死地址时越堆越卡 */
 var pipeGen = 0;   /* v0.24.2：每次 startPipe/stopPipe +1；在途的 /api/progress 响应回来发现代数不对就丢弃（否则取消后还会把旧文案写回去） */
 var pipeSeen = {}, pipeT0 = 0, pipeAudio = 0, pipeIdx = -1, pipeHold = false;
 
@@ -9001,6 +9060,7 @@ function drawPipe(stage, label, extra, elapsed){
 
 function stopPipe(){
   pipeGen++;
+  pipeBusy = false;
   if (pipeTimer){ clearInterval(pipeTimer); pipeTimer = null }
 }
 
@@ -9012,9 +9072,12 @@ function startPipe(job){
   var wrap = document.getElementById('prog');
   if (wrap && wrap.scrollIntoView) wrap.scrollIntoView({block: 'center', behavior: _scrollBehavior()});
   pipeTimer = setInterval(function(){
-    fetch(apiUrl('api/progress?job=' + encodeURIComponent(job)))
+    if (pipeBusy) return;
+    pipeBusy = true;
+    apiFetch('api/progress?job=' + encodeURIComponent(job), null, 2200)
       .then(function(r){ return r.json() })
       .then(function(d){
+        pipeBusy = false;
         if (myGen !== pipeGen) return;      /* 已 stopPipe / 已开新任务：在途响应作废 */
         if (!d || !d.stage || pipeHold || d.cancelled) return;
         if (d.extra && d.extra.audioSec) pipeAudio = d.extra.audioSec;
@@ -9025,7 +9088,7 @@ function startPipe(job){
           if (spent > 0) pipeRateSave(spent / pipeAudio);
         }
         drawPipe(d.stage, d.label, d.extra, d.elapsed);
-      }).catch(function(){});
+      }).catch(function(){ pipeBusy = false; });
   }, 450);
 }
 
@@ -9076,7 +9139,7 @@ function showCancelBtn(on){
 function postCancel(job, tries){
   tries = tries || 0;
   try {
-    fetch(apiUrl('api/cancel?job=' + encodeURIComponent(job)), { method: 'POST', keepalive: true })
+    apiFetch('api/cancel?job=' + encodeURIComponent(job), { method: 'POST', keepalive: true }, 2200)
       .then(function(r){ return r.json() })
       .then(function(d){
         if (d && d.hit) return;
@@ -9268,8 +9331,8 @@ function _applyBackendUI(ok, health){
     v = mv ? mv[0].slice(1) : '';
   }
   if (t){
-    if (ok) t.textContent = 'v' + (v || '0.64.0') + (API_BASE ? ' · 已连接电脑' : ' · 本地后端');
-    else t.textContent = 'v' + (v || '0.64.0') + ' · 手机离线版';
+    if (ok) t.textContent = 'v' + (v || '0.65.0') + (API_BASE ? ' · 已连接电脑' : ' · 本地后端');
+    else t.textContent = 'v' + (v || '0.65.0') + ' · 手机离线版';
     t.title = ok ? ('后端：' + (API_BASE || location.origin)) : '未连接电脑后端，仅本地功能';
   }
   var row = document.querySelector('.enginerow');
@@ -9288,29 +9351,33 @@ function _applyBackendUI(ok, health){
 function probeBackend(force){
   if (!force && BACKEND_OK !== null) return Promise.resolve(BACKEND_OK);
   if (!force && _PROBE_PROMISE) return _PROBE_PROMISE;
+  /* v0.65.0：探测超时从 4.5s + 2.5s 缩短为 1.8s + 0.9s；
+     失败后清掉「生效中」的 API_BASE（localStorage 里保留地址供弹窗回填），
+     这样后续点击不会继续往一个已经关机的电脑地址发请求。 */
   var saved = API_BASE;
+  if (!saved && BACKEND_OK === false){ saved = _savedBackendUrl(); }
   var run;
   if (saved){
-    run = _probeHealthAt(saved, 4500).then(function(j){
+    run = _probeHealthAt(saved, 1800).then(function(j){
       if (j){
         _LAST_HEALTH = j; API_BASE = saved; BACKEND_OK = true;
         _applyBackendUI(true, j);
         return true;
       }
-      return _probeHealthAt('', 2500).then(function(j2){
+      return _probeHealthAt('', 900).then(function(j2){
         if (j2){
           try { localStorage.removeItem(PS_BACKEND_LS); } catch (e) {}
           API_BASE = ''; _LAST_HEALTH = j2; BACKEND_OK = true;
           _applyBackendUI(true, j2);
           return true;
         }
-        _LAST_HEALTH = null; BACKEND_OK = false;
+        API_BASE = ''; _LAST_HEALTH = null; BACKEND_OK = false;
         _applyBackendUI(false, null);
         return false;
       });
     });
   } else {
-    run = _probeHealthAt('', 2500).then(function(j){
+    run = _probeHealthAt('', 900).then(function(j){
       if (j){
         _LAST_HEALTH = j; BACKEND_OK = true;
         _applyBackendUI(true, j);
@@ -9326,6 +9393,7 @@ function probeBackend(force){
     return r;
   }, function(){
     _PROBE_PROMISE = null;
+    API_BASE = '';
     BACKEND_OK = false;
     _applyBackendUI(false, null);
     return false;
@@ -9411,7 +9479,7 @@ function openServerModal(){
   if (!mask) return;
   mask.hidden = false;
   var inp = document.getElementById('srvUrl');
-  if (inp) inp.value = API_BASE || '';
+  if (inp) inp.value = API_BASE || _savedBackendUrl() || '';
   var title = document.getElementById('srvTitle');
   if (title) title.textContent = (_isMobileViewport() || API_BASE) ? '连接电脑后端' : '手机连接电脑后端';
   var tip = document.getElementById('srvTip');
@@ -9537,8 +9605,19 @@ function initServerUI(){
     connect: connectBackend,
     disconnect: disconnectBackend,
     probe: probeBackend,
-    apiUrl: apiUrl
+    apiUrl: apiUrl,
+    fetch: apiFetch
   };
+  /* v0.65.0：从后台切回 / 网络恢复时静默重探一次；电脑已关机就迅速切回本地离线版，
+     不让接下来的点击挂在死地址上。 */
+  function _reprobeOnResume(){
+    if (API_BASE && BACKEND_OK === true) probeBackend(true);
+    else if (!API_BASE && BACKEND_OK === false && _savedBackendUrl()) probeBackend(true);
+  }
+  document.addEventListener('visibilitychange', function(){
+    if (document.visibilityState === 'visible') _reprobeOnResume();
+  });
+  window.addEventListener('online', _reprobeOnResume);
   _applyBackendUI(BACKEND_OK === true, _LAST_HEALTH);
 }
 
@@ -9888,7 +9967,7 @@ async function runAudioItem(item){
             while (waited < 900){
               if (stale()) return { cancelled: true };
               var hh = null;
-              try { hh = await (await fetch(apiUrl('api/health'), { cache: 'no-store' })).json() } catch (_) {}
+              try { hh = await (await apiFetch('api/health', { cache: 'no-store' }, 1500)).json() } catch (_) {}
               if (stale()) return { cancelled: true };
               if (!hh || !hh.busy) break;
               var bs = Math.round(hh.busySec || 0);
@@ -10045,7 +10124,7 @@ async function handleFile(file){
               while (waited < 900){
                 if (stale()) return;
                 var hh = null;
-                try { hh = await (await fetch(apiUrl('api/health'), { cache: 'no-store' })).json() } catch (_) {}
+                try { hh = await (await apiFetch('api/health', { cache: 'no-store' }, 1500)).json() } catch (_) {}
                 if (stale()) return;
                 if (!hh || !hh.busy) break;
                 var bs = Math.round(hh.busySec || 0);
@@ -10308,7 +10387,7 @@ function loadHist(){
   if (BACKEND_OK === false){ _localLoadHist(); return; }
   _histLoading = true;
   box.innerHTML = '<div class="hist-empty">读取中…</div>';
-  fetch(API_BASE + '/api/scores', { cache: 'no-store' })
+  apiFetch('/api/scores', { cache: 'no-store' }, 8000)
     .then(function(r){ if (!r.ok) throw new Error('HTTP ' + r.status); return r.json() })
     .then(function(j){
       _histLoading = false;
@@ -10496,7 +10575,7 @@ function openHistScore(id){
   if (box) box.style.opacity = '.55';
   // v0.48.0：用 no-cache 走 ETag 协商而不是 no-store —— 同一条谱第二次打开只回 304，
   // 浏览器直接复用本地 1–2 MB 的谱面 JSON，不再重新下载和解码。
-  fetch(API_BASE + '/api/scores/' + encodeURIComponent(id), { cache: 'no-cache' })
+  apiFetch('/api/scores/' + encodeURIComponent(id), { cache: 'no-cache' }, 12000)
     .then(function(r){ if (!r.ok) throw new Error('HTTP ' + r.status); return r.json() })
     .then(function(blob){
       if (my !== _histOpenSeq) return;           /* 已经点了别的谱：这条迟到的响应作废 */
@@ -10553,10 +10632,10 @@ function startRenameHist(it, ti){
       .catch(function(e){ alert('改名失败：' + (e && e.message ? e.message : e)); drawHist() });
       return;
     }
-    fetch(API_BASE + '/api/scores/' + encodeURIComponent(it.id), {
+    apiFetch('/api/scores/' + encodeURIComponent(it.id), {
       method: 'PATCH', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ title: v })
-    }).then(function(r){
+    }, 8000).then(function(r){
       if (!r.ok) return r.text().then(function(t){ throw new Error(t || ('HTTP ' + r.status)) });
       return r.json();
     }).then(function(j){
@@ -10588,7 +10667,7 @@ function delHistScore(it){
     }).catch(function(e){ alert('删除失败：' + (e && e.message ? e.message : e)) });
     return;
   }
-  fetch(API_BASE + '/api/scores/' + encodeURIComponent(it.id), { method: 'DELETE' })
+  apiFetch('/api/scores/' + encodeURIComponent(it.id), { method: 'DELETE' }, 8000)
     .then(function(r){ if (!r.ok) throw new Error('HTTP ' + r.status); return r.json() })
     .then(function(){
       if (state.scoreId === it.id) state.scoreId = '';
@@ -10618,7 +10697,7 @@ function _sharePollState(sid, token, title){
   function tick(){
     var mask = document.getElementById('shareMask');
     if (!mask || mask.hidden || _shareSid !== sid) return;
-    fetch(API_BASE + '/api/scores/' + encodeURIComponent(sid) + '/share/status')
+    apiFetch('/api/scores/' + encodeURIComponent(sid) + '/share/status', null, 5000)
       .then(function(r){ return r.ok ? r.json() : null; })
       .then(function(j){
         if (!j || !j.ok){ retry(); return; }
@@ -10733,7 +10812,7 @@ function requestShare(sid, title, quiet){
     toastEdit && toastEdit('手机离线版不生成在线链接；打开曲谱后点「分享」可把简谱长图发给朋友');
     return;
   }
-  fetch(API_BASE + '/api/scores/' + encodeURIComponent(sid) + '/share', { method: 'POST' })
+  apiFetch('/api/scores/' + encodeURIComponent(sid) + '/share', { method: 'POST' }, 10000)
     .then(function(r){
       if (!r.ok) return r.text().then(function(t){ throw new Error('HTTP ' + r.status + (t ? '：' + t.slice(0, 80) : '')); });
       return r.json();
@@ -10833,7 +10912,7 @@ function unshareCurrent(){
   _shareStopPoll();
   var un = document.getElementById('shareUnshare');
   if (un){ un.disabled = true; un.textContent = '取消中…'; }
-  fetch(API_BASE + '/api/scores/' + encodeURIComponent(sid) + '/share', { method: 'DELETE' })
+  apiFetch('/api/scores/' + encodeURIComponent(sid) + '/share', { method: 'DELETE' }, 8000)
     .then(function(r){
       if (!r.ok) throw new Error('HTTP ' + r.status);
       return r.json();
@@ -11462,38 +11541,42 @@ function initUI(){
    · 安卓 Chrome / Edge：捕获 beforeinstallprompt，点「安装 App」直接弹出安装；
    · iPhone / iPad：Safari 底部「分享 → 添加到主屏幕」（浏览器不允许网页主动弹安装框，给步骤提示）；
    · Service Worker 负责静态资源离线缓存，首次打开后断网也能看谱 / 试听 / 跟弹。 */
-var _pwaDeferredPrompt = null;
+var _pwaPromptSeen = false;
 function initPwa(){
-  var standalone = (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) ||
-                   navigator.standalone === true;
+  var standalone = _pwaIsStandalone();
   if (standalone) document.body.classList.add('standalone');
   var bi = document.getElementById('btnInstall');
-  window.addEventListener('beforeinstallprompt', function(e){
-    e.preventDefault();
-    _pwaDeferredPrompt = e;
-  });
   if (bi){
     if (standalone) bi.hidden = true;
     else bi.hidden = false;
-    bi.addEventListener('click', function(){
-      if (_pwaDeferredPrompt){
-        var ev = _pwaDeferredPrompt;
-        _pwaDeferredPrompt = null;
-        try { ev.prompt() } catch (e) {}
-        if (ev.userChoice && ev.userChoice.then) ev.userChoice.then(function(){ bi.hidden = true });
-        return;
-      }
-      var ua = navigator.userAgent || '';
-      if (/iPhone|iPad|iPod/i.test(ua) || (/Macintosh/i.test(ua) && navigator.maxTouchPoints > 1)){
-        alert('iPhone / iPad：点 Safari 底部中间的「分享」按钮，往下滑选「添加到主屏幕」，就会出现在桌面上。');
-      } else {
-        alert('安卓手机：点浏览器右上角菜单（⋮），选「安装应用」或「添加到主屏幕」。');
-      }
-    });
+    if (_pwaDeferredPrompt) bi.classList.add('ready');
+    if (!bi._psInstallBound){
+      bi._psInstallBound = true;
+      bi.addEventListener('click', function(){
+        if (_pwaDeferredPrompt){
+          var ev = _pwaDeferredPrompt;
+          _pwaDeferredPrompt = null;
+          try { ev.prompt() } catch (e) {}
+          if (ev.userChoice && ev.userChoice.then) ev.userChoice.then(function(){ bi.hidden = true });
+          else bi.hidden = true;
+          return;
+        }
+        var ua = navigator.userAgent || '';
+        if (/iPhone|iPad|iPod/i.test(ua) || (/Macintosh/i.test(ua) && navigator.maxTouchPoints > 1)){
+          alert('iPhone / iPad 装到桌面：\n1. 点 Safari 底部中间的「分享」按钮\n2. 往下滑选「添加到主屏幕」\n3. 点右上角「添加」\n\n添加后从桌面图标打开就是独立窗口，断网也能看谱 / 试听 / 跟弹。');
+        } else if (/MicroMessenger|QQ\/|Weibo|UCBrowser|Quark|baiduboxapp/i.test(ua)){
+          alert('当前是微信 / QQ 等内置浏览器，不能安装 App。\n请点右上角「…」选「在浏览器打开」，再用 Chrome / Edge 的菜单「安装应用」。');
+        } else {
+          alert('安卓装成独立 App：\n1. 用 Chrome / Edge 打开本页\n2. 点右上角菜单（⋮）\n3. 选「安装应用」（不要只点「添加到主屏幕」，那只是快捷方式）\n\n如果地址栏右侧出现「安装」图标，直接点它也可以。');
+        }
+      });
+    }
   }
   if ('serviceWorker' in navigator){
     try {
-      navigator.serviceWorker.register('./sw.js').catch(function(){});
+      navigator.serviceWorker.register('./sw.js').then(function(reg){
+        try { reg.update(); } catch (e) {}
+      }).catch(function(){});
     } catch (e) {}
   }
   /* v0.47.0：异步补齐存储配额/机型等硬件信息，更新版本标签提示与 Worker 池配置 */
@@ -11929,9 +12012,10 @@ function mobileEnhanceInit(){
 mobileEnhanceInit();
 
 /* ---------- 启动 ---------- */
-loadAbcjs().then(function(){
-  initUI();
-  // 预渲染示例，让页面一打开就有谱（五线谱 + 简谱都备好）
+/* v0.65.0：先把按钮 / 标签 / 上传 / 试听绑定好，再渲染示例谱。
+   以前 initUI() 要等 abcjs 动态注入并加载完；装到手机桌面后网络慢或内核缓存缺失时，
+   整个页面按钮长时间没绑定，用户看到的就是「点了没反应」。 */
+function _renderDemoBoot(){
   try{
     state.abc = DEMO_ABC;
     state.title = '小星星（示例）';
@@ -11943,9 +12027,22 @@ loadAbcjs().then(function(){
     setView(state.view || 'staff');
   }catch(e){}
   document.getElementById('result').classList.add('on');
-}).catch(function(){
+}
+function _bootApp(){
   initUI();
-  document.getElementById('staffView').innerHTML =
-    '<div style="padding:30px;text-align:center;color:#8B6A2E;font-size:13px">' +
-    '排版库没能加载（可能需要网络）。上传和解析逻辑仍在，但谱面渲染不可用。</div>';
-});
+  if (window.ABCJS){
+    _renderDemoBoot();
+    return;
+  }
+  loadAbcjs().then(function(){
+    if (window.ABCJS) _renderDemoBoot();
+    else document.getElementById('staffView').innerHTML =
+      '<div style="padding:30px;text-align:center;color:#8B6A2E;font-size:13px">' +
+      '排版库没能加载（可能需要网络）。上传和解析逻辑仍在，但谱面渲染不可用。</div>';
+  }).catch(function(){
+    document.getElementById('staffView').innerHTML =
+      '<div style="padding:30px;text-align:center;color:#8B6A2E;font-size:13px">' +
+      '排版库没能加载（可能需要网络）。上传和解析逻辑仍在，但谱面渲染不可用。</div>';
+  });
+}
+_bootApp();

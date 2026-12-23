@@ -1,19 +1,20 @@
-/* 拾谱 PICKSCORE · v0.64.0 手机 PWA Service Worker
+/* 拾谱 PICKSCORE · v0.65.0 手机 PWA Service Worker
    静态资源：先用缓存秒开，同时后台拉新；断网也能看谱 / 试听 / 跟弹。
    后端接口与分享页一律不拦截（有后端时仍走实时接口）。 */
-const CACHE_NAME = 'pickscore-pwa-v0.64.0';
+const CACHE_NAME = 'pickscore-pwa-v0.65.0';
 const SCOPE = new URL('./', self.location.href).href;
 const ASSETS = [
   SCOPE,
   SCOPE + 'index.html',
-  SCOPE + 'style.css?v=0.64.0',
-  SCOPE + 'hw.js?v=0.64.0',
+  SCOPE + 'style.css?v=0.65.0',
+  SCOPE + 'hw.js?v=0.65.0',
   SCOPE + 'detect-worker.js',
-  SCOPE + 'app.js?v=0.64.0',
+  SCOPE + 'app.js?v=0.65.0',
   SCOPE + 'manifest.webmanifest',
-  SCOPE + 'vendor/abcjs-basic-min.js?v=0.64.0',
-  SCOPE + 'vendor/verovio-toolkit-wasm.js?v=0.64.0',
-  SCOPE + 'vendor/qrcode.min.js?v=0.64.0',
+  SCOPE + 'vendor/abcjs-basic-min.js?v=0.65.0',
+  /* v0.65.0：verovio（7.4 MB）改为首次切「专业谱面」时按需缓存，
+     避免首次安装 Service Worker 卡在大文件下载上，装完立刻断网也能秒开主界面。 */
+  SCOPE + 'vendor/qrcode.min.js?v=0.65.0',
   SCOPE + 'icons/icon-192.png',
   SCOPE + 'icons/icon-512.png',
   SCOPE + 'icons/apple-touch-icon.png'
@@ -51,19 +52,28 @@ self.addEventListener('fetch', function (ev) {
       url.pathname.indexOf('/pick/') >= 0) return;
 
   if (req.mode === 'navigate') {
-    ev.respondWith(
-      fetch(req).then(function (res) {
-        if (res && res.ok) {
-          const copy = res.clone();
-          caches.open(CACHE_NAME).then(function (c) { c.put(req, copy); });
-        }
-        return res;
-      }).catch(function () {
-        return caches.match(SCOPE + 'index.html').then(function (hit) {
-          return hit || caches.match(SCOPE);
+    /* v0.65.0：桌面图标启动最多等网络 900ms；GitHub Pages 在手机上慢或断网时
+       直接用缓存秒开，同时后台拉最新 index.html 更新缓存（下次打开即新版）。 */
+    const hitP = caches.match(SCOPE + 'index.html');
+    const netP = fetch(req).then(function (res) {
+      if (res && res.ok) {
+        const copy = res.clone();
+        const copy2 = res.clone();
+        caches.open(CACHE_NAME).then(function (c) {
+          c.put(req, copy);
+          c.put(SCOPE + 'index.html', copy2);
         });
-      })
-    );
+      }
+      return res;
+    }).catch(function () { return null; });
+    const slow = new Promise(function (r) { setTimeout(function () { r('__slow__'); }, 900); });
+    ev.respondWith(Promise.race([netP, slow]).then(function (res) {
+      if (res && res !== '__slow__') return res;
+      return hitP.then(function (hit) {
+        if (hit) return hit;
+        return netP.then(function (r) { return r || caches.match(SCOPE); });
+      });
+    }));
     return;
   }
 
