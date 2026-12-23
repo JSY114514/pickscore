@@ -595,6 +595,17 @@ function keyNameToPc(k){
   return { pc: ((pc % 12) + 12) % 12, minor: minor };
 }
 
+/* v0.63.0：按 circle-of-fifths 还原调号（后端不在时手机离线移调 / 重排 ABC 用） */
+var SHARP_SIG_ORDER = ['F','C','G','D','A','E','B'];
+var FLAT_SIG_ORDER = ['B','E','A','D','G','C','F'];
+function keySigForFifths(f){
+  f = Math.max(-7, Math.min(7, parseInt(f, 10) || 0));
+  var sig = {}, flat = null, i;
+  if (f > 0){ for (i = 0; i < f; i++) sig[SHARP_SIG_ORDER[i]] = 1; }
+  else if (f < 0){ flat = {}; for (i = 0; i < -f; i++) flat[FLAT_SIG_ORDER[i]] = 1; }
+  return { sig: sig, flat: flat };
+}
+
 // 和弦名转调：根音 + 后缀 + 斜杠低音。如 Dm7b5 / Abmaj7 / C7/E
 function _trChordPart(part, semis, flat){
   var m = /^([A-G])([#b♯♭]?)(.*)$/.exec(String(part || '').trim());
@@ -627,10 +638,6 @@ function transposeScore(semis){
     toastEdit && toastEdit('还没有谱，先传一段音频或 MIDI');
     return;
   }
-  if (BACKEND_OK === false){
-    toastEdit('移调要本地后端在跑（server\\启动.bat）');
-    return;
-  }
   if (editBusy){ toastEdit('上一拍还在重排，稍等一下再点'); return }
   var ki = keyNameToPc(state.keyName || 'C');
   var npc = ((ki.pc + semis) % 12 + 12) % 12;
@@ -651,12 +658,44 @@ function transposeScore(semis){
     return o;
   });
   updateTrShow();
+  var ksig = keySigForFifths(ent[1]);
+  state.keySig = ksig.sig;
+  state.keyFlat = ksig.flat;
   var mk = document.getElementById('mKey');
   if (mk) mk.textContent = keyLabelText(ent[0]) + (ki.minor ? ' 小调' : ' 大调');
   // 所有音都换了个位置：改谱面板选中的音与撤销栈作废，免得撤销回退到旧调的音
   editSel = null; editCur = -1; editHist.length = 0; editRedo.length = 0;
   var d0 = document.getElementById('noteEdit'); if (d0) d0.style.display = 'none';
   if (synth.playing || synth.pending) stopAudio();
+  /* v0.63.0：手机离线版 / 后端不在时，本地重排 ABC + 五线谱 + 简谱，并写回本机曲库 */
+  if (BACKEND_OK === false){
+    var ts0 = state.timeSig || { beats: 4, unit: 4 };
+    var gs0 = state.gridSubdiv || 4;
+    var barLen0 = Math.max(4, Math.round((ts0.beats || 4) * 4 / (ts0.unit || 4) * gs0));
+    if (typeof markTriplets === 'function') markTriplets(state.notes, gs0);
+    if (typeof markTuplets === 'function') markTuplets(state.notes, gs0);
+    state.abc = buildAbc(state.notes, {
+      title: state.title || '未命名',
+      keyName: ent[0],
+      keySig: state.keySig,
+      keyFlat: state.keyFlat,
+      bpm: state.bpm || 100,
+      barLen: barLen0,
+      timeSig: ts0,
+      gsub: gs0,
+      tempoMarks: state.tempoMarks || null
+    });
+    state.abcMap = null;
+    state.jianpuSvg = null;
+    state.musicxml = null;
+    renderScore(state.abc);
+    renderJianpuView(true);
+    setView(state.view || 'staff');
+    try { localSaveCurrent(); } catch (e) {}
+    toastEdit && toastEdit('已移调 ' + (semis > 0 ? '♯+' : '♭') + semis + ' → 1=' + keyLabelText(ent[0]) + '（离线本地重排）');
+    if (clamped) setTimeout(function(){ toastEdit('有 ' + clamped + ' 个音超出钢琴音域，已贴到最边上') }, 600);
+    return;
+  }
   rebuildScore('已移调 ' + (semis > 0 ? '♯+' : '♭') + semis + ' → 1=' + keyLabelText(ent[0]) +
                '，重新排版…');
   if (clamped) setTimeout(function(){ toastEdit('有 ' + clamped + ' 个音超出钢琴音域，已贴到最边上') }, 600);
@@ -4018,8 +4057,127 @@ function printJianpu(){
   });
 }
 
-/* v0.27.0：简谱整张长图导出 PNG（2 倍清晰度），发群 / 发朋友圈 / 手机看谱用 */
-function exportJpPng(){
+/* v0.27.0：简谱整张长图导出 PNG（2 倍清晰度），发群 / 发朋友圈 / 手机看谱用
+   v0.63.0：拆出 buildJpPngBlob(cb)，手机离线分享直接复用同一张长图（Web Share 发文件） */
+function _svgEsc(s){
+  return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+/* v0.63.0：手机离线版没有后端的出版级简谱 SVG（页面里是 HTML 简谱），
+   分享 / 导出长图时按同一份音符数据现场画一张干净的简谱 SVG 长图。 */
+function buildSimpleJianpuSvg(){
+  if (!state.notes || !state.notes.length) return null;
+  var W = 900, PAD = 46, GAP = 10, COLW = Math.floor((W - PAD * 2 - GAP) / 2);
+  var title = state.title || '未命名';
+  var keyName = state.keyName || 'C';
+  var base = 60 + (JP_PC[keyName] !== undefined ? JP_PC[keyName] : 0);
+  var ts = state.timeSig || { beats: 4, unit: 4 };
+  var barLen = Math.max(4, Math.round((ts.beats || 4) * 4 / (ts.unit || 4) * gsub()));
+  var map = {}, groups = [], maxEnd = 0;
+  state.notes.forEach(function(n){
+    maxEnd = Math.max(maxEnd, n.start + n.dur);
+    if (map[n.start] === undefined){
+      map[n.start] = groups.length;
+      groups.push({ start: n.start, dur: n.dur, cells: [] });
+    }
+    var g = groups[map[n.start]];
+    g.cells.push(n);
+    g.dur = Math.max(g.dur, n.dur);
+  });
+  groups.sort(function(a, b){ return a.start - b.start });
+  var barCount = Math.max(1, Math.ceil(maxEnd / barLen));
+  var rows = [];
+  for (var b0 = 0; b0 < barCount; b0 += 2){
+    var row = [];
+    for (var k = 0; k < 2 && b0 + k < barCount; k++){
+      var bi = b0 + k, bs = bi * barLen, be = bs + barLen, evs = [], cur = bs;
+      groups.forEach(function(g){
+        if (g.start < bs || g.start >= be) return;
+        if (g.start > cur){ evs.push({ rest: true, start: cur, dur: g.start - cur }); cur = g.start; }
+        var cells = g.cells.map(function(n){ return { midi: n.midi, jp: jpDeg(n.midi, base) }; })
+                           .sort(function(a, b){ return b.midi - a.midi; });
+        evs.push({ rest: false, start: g.start, dur: Math.min(g.dur, be - g.start), cells: cells });
+        cur = Math.max(cur, g.start + g.dur);
+      });
+      if (cur < be - 0.01 && cur < maxEnd) evs.push({ rest: true, start: cur, dur: be - cur });
+      row.push({ index: bi, evs: evs });
+    }
+    rows.push(row);
+  }
+  var headerH = 122, y = headerH, rowGeom = [];
+  rows.forEach(function(row){
+    var maxCells = 1;
+    row.forEach(function(m){
+      m.evs.forEach(function(e){ if (!e.rest) maxCells = Math.max(maxCells, e.cells.length); });
+    });
+    var h = Math.max(92, 52 + (maxCells - 1) * 26 + 26);
+    rowGeom.push({ y: y, h: h, row: row });
+    y += h;
+  });
+  var H = y + 58;
+  var svg = [];
+  var FONT = 'Noto Sans SC, Microsoft YaHei, sans-serif';
+  svg.push('<svg xmlns="http://www.w3.org/2000/svg" width="' + W + '" height="' + H + '" viewBox="0 0 ' + W + ' ' + H + '">');
+  svg.push('<rect width="100%" height="100%" fill="#FFFFFF"/>');
+  svg.push('<rect x="0" y="0" width="' + W + '" height="8" fill="#6FE3C4"/>');
+  svg.push('<text x="' + (W / 2) + '" y="66" text-anchor="middle" font-family="Noto Serif SC, Songti SC, serif" font-size="30" font-weight="700" fill="#1B1E26">' + _svgEsc(title) + '</text>');
+  var meta = '1=' + keyLabelText(keyName) + '  ·  ' + (ts.beats || 4) + '/' + (ts.unit || 4) +
+             '  ·  ♩=' + (state.bpm || 100) + '  ·  拾谱 PICKSCORE';
+  svg.push('<text x="' + (W / 2) + '" y="96" text-anchor="middle" font-family="' + FONT + '" font-size="13" fill="#7A7160">' + _svgEsc(meta) + '</text>');
+  rowGeom.forEach(function(rg){
+    var ry = rg.y, rh = rg.h;
+    svg.push('<line x1="' + PAD + '" y1="' + (ry + 0.5) + '" x2="' + (W - PAD) + '" y2="' + (ry + 0.5) + '" stroke="#E7E1D5" stroke-width="1" stroke-dasharray="4 5"/>');
+    rg.row.forEach(function(bar, ci){
+      var bx = PAD + ci * (COLW + GAP);
+      svg.push('<line x1="' + (bx + COLW) + '" y1="' + (ry + 20) + '" x2="' + (bx + COLW) + '" y2="' + (ry + rh - 18) + '" stroke="#CFC7B7" stroke-width="1.2"/>');
+      svg.push('<text x="' + (bx + 2) + '" y="' + (ry + 18) + '" font-family="' + FONT + '" font-size="10" fill="#A39A88">' + (bar.index + 1) + '</text>');
+      var midY = ry + rh / 2 + 4;
+      bar.evs.forEach(function(ev){
+        var ratio = Math.max(0, Math.min(1, ((ev.start - bar.index * barLen) / barLen)));
+        var ex = bx + 18 + ratio * (COLW - 40);
+        var st = jpDur(ev.dur);
+        if (ev.rest){
+          svg.push('<text x="' + ex.toFixed(1) + '" y="' + (midY + 7).toFixed(1) + '" text-anchor="middle" font-family="' + FONT + '" font-size="22" fill="#9B927F">0</text>');
+          return;
+        }
+        var n = ev.cells.length;
+        var topY = midY - ((n - 1) * 24) / 2 + 7;
+        ev.cells.forEach(function(c, i){
+          var cy = topY + i * 24;
+          var dg = c.jp.n, acc = c.jp.acc, oct = c.jp.oct;
+          if (acc){
+            svg.push('<text x="' + (ex - 12).toFixed(1) + '" y="' + (cy - 3).toFixed(1) + '" text-anchor="middle" font-family="' + FONT + '" font-size="12" font-weight="700" fill="#3A3F4D">' + _svgEsc(acc) + '</text>');
+          }
+          svg.push('<text x="' + ex.toFixed(1) + '" y="' + cy.toFixed(1) + '" text-anchor="middle" font-family="' + FONT + '" font-size="24" font-weight="700" fill="#1B1E26">' + _svgEsc(dg) + '</text>');
+          var upN = Math.min(Math.max(oct, 0), 2), dnN = Math.min(Math.max(-oct, 0), 2);
+          for (var up = 0; up < upN; up++){
+            svg.push('<circle cx="' + ex.toFixed(1) + '" cy="' + (cy - 16 - up * 6).toFixed(1) + '" r="2.1" fill="#1B1E26"/>');
+          }
+          for (var dn = 0; dn < dnN; dn++){
+            svg.push('<circle cx="' + ex.toFixed(1) + '" cy="' + (cy + 15 + dn * 6).toFixed(1) + '" r="2.1" fill="#1B1E26"/>');
+          }
+        });
+        var botY = topY + (n - 1) * 24 + 9;
+        for (var u = 0; u < Math.min(st.u, 2); u++){
+          svg.push('<line x1="' + (ex - 12).toFixed(1) + '" y1="' + (botY + u * 5).toFixed(1) + '" x2="' + (ex + 12).toFixed(1) + '" y2="' + (botY + u * 5).toFixed(1) + '" stroke="#1B1E26" stroke-width="1.5"/>');
+        }
+        if (st.aug){
+          svg.push('<circle cx="' + (ex + 16).toFixed(1) + '" cy="' + (botY - 13).toFixed(1) + '" r="2" fill="#1B1E26"/>');
+        }
+        for (var d = 0; d < st.dash; d++){
+          svg.push('<text x="' + (ex + 22 + d * 18).toFixed(1) + '" y="' + (midY + 4).toFixed(1) + '" text-anchor="middle" font-family="' + FONT + '" font-size="18" fill="#33384A">—</text>');
+        }
+      });
+    });
+  });
+  svg.push('<line x1="' + PAD + '" y1="' + (y + 2) + '" x2="' + (W - PAD) + '" y2="' + (y + 2) + '" stroke="#E7E1D5" stroke-width="1"/>');
+  svg.push('<text x="' + (W - PAD) + '" y="' + (H - 22) + '" text-anchor="end" font-family="' + FONT + '" font-size="11" fill="#A39A88">拾谱 PICKSCORE · 手机离线简谱长图</text>');
+  svg.push('</svg>');
+  return { svg: svg.join(''), w: W, h: H };
+}
+
+function buildJpPngBlob(cb){
   var host = document.getElementById('jpView');
   var svgEl = host ? host.querySelector('svg') : null;
   if (!svgEl && host){
@@ -4032,19 +4190,30 @@ function exportJpPng(){
     else renderJianpuView(true);
     svgEl = host.querySelector('svg');
   }
-  if (!svgEl){
-    alert('还没有简谱可以导出，先等谱面排出来。');
-    return;
-  }
-  var w = parseFloat(svgEl.getAttribute('width')) || 1120;
-  var h = parseFloat(svgEl.getAttribute('height')) || 800;
-  var xml = new XMLSerializer().serializeToString(svgEl);
-  if (xml.indexOf('xmlns=') < 0){
-    xml = xml.replace('<svg ', '<svg xmlns="http://www.w3.org/2000/svg" ');
+  var w, h, xml;
+  if (svgEl){
+    w = parseFloat(svgEl.getAttribute('width')) || 1120;
+    h = parseFloat(svgEl.getAttribute('height')) || 800;
+    xml = new XMLSerializer().serializeToString(svgEl);
+    if (xml.indexOf('xmlns=') < 0){
+      xml = xml.replace('<svg ', '<svg xmlns="http://www.w3.org/2000/svg" ');
+    }
+  } else {
+    // 手机离线版：页面里是 HTML 简谱，没有 SVG —— 现场画一张简谱长图
+    var simple = buildSimpleJianpuSvg();
+    if (!simple) { cb(new Error('还没有简谱可以导出，先等谱面排出来。')); return; }
+    w = simple.w; h = simple.h; xml = simple.svg;
   }
   var url = URL.createObjectURL(new Blob([xml], { type: 'image/svg+xml;charset=utf-8' }));
+  var done = false;
+  function finish(err, blob){
+    if (done) return;
+    done = true;
+    cb(err || null, blob || null);
+  }
   var img = new Image();
   img.onload = function(){
+    URL.revokeObjectURL(url);
     try{
       var sc = 2;
       var cv = document.createElement('canvas');
@@ -4055,19 +4224,29 @@ function exportJpPng(){
       ctx.fillRect(0, 0, cv.width, cv.height);
       ctx.drawImage(img, 0, 0, cv.width, cv.height);
       cv.toBlob(function(b){
-        if (b) download((state.title || '简谱') + '_简谱长图.png', b);
-        else alert('导出 PNG 失败，可以先用「打印 / 存 PDF」。');
+        if (b) finish(null, b);
+        else finish(new Error('导出 PNG 失败，可以先用「打印 / 存 PDF」。'));
       }, 'image/png');
     } catch (e){
-      alert('导出 PNG 失败：' + (e.message || e));
+      finish(e || new Error('导出 PNG 失败'));
     }
-    URL.revokeObjectURL(url);
   };
   img.onerror = function(){
     URL.revokeObjectURL(url);
-    alert('导出 PNG 失败，可以先用「打印 / 存 PDF」。');
+    finish(new Error('导出 PNG 失败，可以先用「打印 / 存 PDF」。'));
   };
   img.src = url;
+}
+
+function exportJpPng(){
+  buildJpPngBlob(function(err, b){
+    if (err){
+      var m = String(err.message || err);
+      alert(/^导出 PNG|^还没有简谱/.test(m) ? m : ('导出 PNG 失败：' + m));
+      return;
+    }
+    download((state.title || '简谱') + '_简谱长图.png', b);
+  });
 }
 
 function exportMidi(){
@@ -4378,6 +4557,7 @@ function syncPlayBtn(){
   if (synth.pending){
     b.innerHTML = '<span class="playing-dot"></span>取音色…';
     b.classList.add('primary');
+    if (typeof syncMobileDock === 'function') syncMobileDock();
     return;
   }
   /* 分谱时试听也只放那一只手，按钮上写明白，免得以为是没声了 */
@@ -4390,6 +4570,7 @@ function syncPlayBtn(){
   b.classList.toggle('primary', synth.playing);
   var st = document.getElementById('btnStop');
   if (st) st.disabled = !synth.playing;
+  if (typeof syncMobileDock === 'function') syncMobileDock();
 }
 
 /* 暂停 / 继续：直接挂起 AudioContext —— 音频时钟、已排的音符、跟播用的 currentTime
@@ -5546,6 +5727,7 @@ function vkbSetOn(on, persist){
   if (chk && chk.checked !== vkb.on) chk.checked = vkb.on;
   if (!vkb.on) vkbClear();
   if (persist){ try { localStorage.setItem('ps_vkbOn', vkb.on ? '1' : '0') } catch(e){} }
+  if (typeof syncMobileDock === 'function') syncMobileDock();
 }
 
 function vkbInit(){
@@ -6558,6 +6740,7 @@ function practiceSetOn(on, persist){
     practiceSetTip('');
   }
   if (persist){ try { localStorage.setItem('ps_practiceOn', practice.on ? '1' : '0') } catch(e){} }
+  if (typeof syncMobileDock === 'function') syncMobileDock();
 }
 
 function practiceReset(){
@@ -10207,7 +10390,7 @@ function copyShareUrl(){
 function requestShare(sid, title, quiet){
   if (!sid){ if (!quiet) toastEdit && toastEdit('这份谱还没存进曲谱库，暂时没法分享'); return; }
   if (BACKEND_OK === false){
-    toastEdit && toastEdit('分享要本地后端在跑（server\\启动.bat）');
+    toastEdit && toastEdit('手机离线版不生成在线链接；打开曲谱后点「分享」可把简谱长图发给朋友');
     return;
   }
   fetch(API_BASE + '/api/scores/' + encodeURIComponent(sid) + '/share', { method: 'POST' })
@@ -10240,6 +10423,41 @@ function shareScoreById(it){
   requestShare(it.id, it.title || '未命名');
 }
 
+// v0.63.0：手机离线版分享 —— 把简谱长图生成 PNG，优先调系统分享面板（微信 / 相册 / 文件），不支持就下载
+function shareOfflineJpPng(){
+  if (!state.notes || !state.notes.length){
+    toastEdit && toastEdit('还没有曲谱可以分享，先传一段音频或 MIDI');
+    return;
+  }
+  toastEdit && toastEdit('正在生成简谱长图…');
+  buildJpPngBlob(function(err, blob){
+    if (err || !blob){
+      var m = err && err.message ? err.message : '生成长图失败';
+      toastEdit && toastEdit(m); return;
+    }
+    var fname = (state.title || '简谱') + '_简谱长图.png';
+    var file = null;
+    try { file = new File([blob], fname, { type: 'image/png' }); } catch (e) {}
+    var canShareFiles = false;
+    try {
+      canShareFiles = !!(file && navigator.share &&
+        (!navigator.canShare || navigator.canShare({ files: [file] })));
+    } catch (e) { canShareFiles = false; }
+    function fallback(){
+      download(fname, blob);
+      toastEdit && toastEdit('已保存简谱长图，可发到微信 / 朋友圈');
+    }
+    if (canShareFiles){
+      navigator.share({ files: [file], title: (state.title || '拾谱简谱') + ' · 简谱长图' })
+        .then(function(){ toastEdit && toastEdit('已调起系统分享'); })
+        .catch(function(e){
+          if (e && e.name === 'AbortError') return;       /* 用户自己取消分享，不打扰 */
+          fallback();
+        });
+    } else fallback();
+  });
+}
+
 // 结果区工具条的「分享」：当前打开的谱；还没建档就静默保存一次再分享
 function shareCurrentScore(){
   if (!state.notes || !state.notes.length){
@@ -10247,7 +10465,7 @@ function shareCurrentScore(){
     return;
   }
   if (BACKEND_OK === false){
-    toastEdit && toastEdit('手机离线版暂不支持生成分享链接；可以先导出简谱长图发给别人');
+    shareOfflineJpPng();
     return;
   }
   if (state.scoreId){ requestShare(state.scoreId, state.title || '未命名'); return; }
@@ -11019,6 +11237,355 @@ function loadDemo(){
   document.getElementById('result').classList.add('on');
   document.getElementById('result').scrollIntoView({behavior:_scrollBehavior(), block:'start'});
 }
+
+/* ===================== v0.63.0 手机端增强包 =====================
+   · 底部快捷操作坞：试听 / 暂停、跟弹、专注练琴、分享；
+   · 专注练琴：隐藏上传 / 工具栏 / MIDI 栏，只留谱面 + 键盘 + 跟弹 HUD；
+   · 手机直接录音：MediaRecorder 录音 → handleFiles 进转谱队列（在线 / 离线都能用）；
+   · 离线分享：简谱长图 PNG 走 Web Share，或下载保存。 */
+var _dockInView = false;
+
+function _isMobileViewport(){
+  try { return !!(window.matchMedia && window.matchMedia('(max-width:640px)').matches); }
+  catch (e) { return false; }
+}
+
+function syncMobileDock(){
+  var dock = document.getElementById('mDock');
+  if (!dock) return;
+  var result = document.getElementById('result');
+  var vw = document.getElementById('vkbWrap');
+  var has = !!(result && result.classList.contains('on') && state.notes && state.notes.length);
+  var inFocus = document.body.classList.contains('m-focus');
+  var sticky = !!(vw && vw.classList.contains('sticky'));
+  var show = has && _dockInView && !inFocus && !sticky && _isMobileViewport();
+  dock.classList.toggle('on', show);
+  document.body.classList.toggle('m-dock-on', show);
+
+  var pb = document.getElementById('mdPlay');
+  var pIc = document.getElementById('mdPlayIc'), pLab = document.getElementById('mdPlayLab');
+  if (pb){
+    var playing = !!synth.playing;
+    pb.classList.toggle('playing', playing);
+    if (pIc) pIc.textContent = synth.pending ? '…' : (playing ? (synth.paused ? '▶' : '⏸') : '▶');
+    if (pLab) pLab.textContent = synth.pending ? '取音色' : (playing ? (synth.paused ? '继续' : '暂停') : '试听');
+  }
+  var pr = document.getElementById('mdPractice');
+  if (pr) pr.classList.toggle('on', !!(typeof practice !== 'undefined' && practice && practice.on));
+}
+
+function enterMobileFocus(){
+  if (!state.notes || !state.notes.length) return;
+  var r = document.getElementById('result');
+  if (!r || !r.classList.contains('on')) return;
+  document.body.classList.add('m-focus');
+  syncMobileDock();
+  setTimeout(function(){
+    var rr = document.getElementById('result');
+    if (rr && rr.scrollIntoView) rr.scrollIntoView({ behavior: (typeof _scrollBehavior === 'function' ? _scrollBehavior() : 'smooth'), block: 'start' });
+  }, 30);
+}
+
+function exitMobileFocus(){
+  if (!document.body.classList.contains('m-focus')) return;
+  document.body.classList.remove('m-focus');
+  syncMobileDock();
+  setTimeout(function(){
+    var rr = document.getElementById('result');
+    if (rr && rr.scrollIntoView) rr.scrollIntoView({ behavior: (typeof _scrollBehavior === 'function' ? _scrollBehavior() : 'smooth'), block: 'start' });
+  }, 30);
+}
+
+function mobileDockInit(){
+  var dock = document.getElementById('mDock');
+  if (!dock) return;
+  var result = document.getElementById('result');
+  var bPlay = document.getElementById('mdPlay');
+  if (bPlay) bPlay.addEventListener('click', function(){
+    if (!state.notes || !state.notes.length) return;
+    if (typeof togglePlay === 'function') togglePlay();
+    setTimeout(syncMobileDock, 40);
+  });
+  var bPr = document.getElementById('mdPractice');
+  if (bPr) bPr.addEventListener('click', function(){
+    if (!state.notes || !state.notes.length) return;
+    var on = !(practice && practice.on);
+    practiceSetOn(on, true);
+    if (on && !synth.playing && !synth.pending){
+      try { playNoteSequence(); } catch (e) {}
+    }
+    syncMobileDock();
+  });
+  var bFocus = document.getElementById('mdFocus');
+  if (bFocus) bFocus.addEventListener('click', enterMobileFocus);
+  var bShare = document.getElementById('mdShare');
+  if (bShare) bShare.addEventListener('click', function(){ shareCurrentScore(); });
+  var fx = document.getElementById('mFocusExit');
+  if (fx) fx.addEventListener('click', exitMobileFocus);
+
+  if (result && 'IntersectionObserver' in window){
+    var obs = new IntersectionObserver(function(es){
+      if (es && es.length) _dockInView = !!es[0].isIntersecting;
+      syncMobileDock();
+    }, { threshold: 0.05 });
+    obs.observe(result);
+  } else {
+    _dockInView = true;
+  }
+  if (result && 'MutationObserver' in window){
+    var mobs = new MutationObserver(function(){
+      if (!result.classList.contains('on') && document.body.classList.contains('m-focus')) exitMobileFocus();
+      syncMobileDock();
+    });
+    mobs.observe(result, { attributes: true, attributeFilter: ['class'] });
+  }
+  document.addEventListener('keydown', function(ev){
+    if (ev.key === 'Escape' && document.body.classList.contains('m-focus')) exitMobileFocus();
+  });
+  window.addEventListener('resize', syncMobileDock);
+  syncMobileDock();
+}
+
+/* ---------- 手机直接录音转谱 ---------- */
+var REC = {
+  starting: false, active: false, stopping: false, cancelled: false,
+  stream: null, mr: null, chunks: [], mime: '', t0: 0,
+  timer: 0, raf: 0, actx: null, anl: null, src: null, data: null, maxSec: 180
+};
+
+function recSupported(){
+  return !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.MediaRecorder);
+}
+function recPickMime(){
+  var list = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus'];
+  try {
+    if (window.MediaRecorder && MediaRecorder.isTypeSupported){
+      for (var i = 0; i < list.length; i++){
+        if (MediaRecorder.isTypeSupported(list[i])) return list[i];
+      }
+      return '';
+    }
+  } catch (e) {}
+  return 'audio/webm';
+}
+function recCleanup(){
+  if (REC.timer){ clearInterval(REC.timer); REC.timer = 0; }
+  if (REC.raf){
+    try { (window.cancelAnimationFrame || clearTimeout)(REC.raf); } catch (e) {}
+    REC.raf = 0;
+  }
+  if (REC.stream){
+    try { REC.stream.getTracks().forEach(function(t){ try { t.stop(); } catch (e) {} }); } catch (e) {}
+    REC.stream = null;
+  }
+  if (REC.actx){
+    try { var c = REC.actx; REC.actx = null; c.close(); } catch (e) {}
+  }
+  REC.src = null; REC.anl = null; REC.data = null;
+  REC.mr = null;
+  REC.active = false; REC.starting = false; REC.stopping = false;
+  var dot = document.getElementById('recDot'); if (dot) dot.classList.remove('live');
+  var sb = document.getElementById('recStop'); if (sb) sb.disabled = true;
+  var lv = document.getElementById('recLevel'); if (lv) lv.style.width = '0%';
+}
+function recFmtTime(sec){
+  sec = Math.max(0, Math.floor(sec));
+  return ('0' + Math.floor(sec / 60)).slice(-2) + ':' + ('0' + (sec % 60)).slice(-2);
+}
+function recTick(){
+  if (!REC.active || !REC.t0) return;
+  var sec = (Date.now() - REC.t0) / 1000;
+  var el = document.getElementById('recTime');
+  if (el) el.textContent = recFmtTime(sec);
+  if (sec >= REC.maxSec && !REC.stopping) recStop();
+}
+function recSetupMeter(stream){
+  try {
+    var AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    REC.actx = new AC();
+    if (REC.actx.state === 'suspended'){ try { REC.actx.resume(); } catch (e) {} }
+    REC.src = REC.actx.createMediaStreamSource(stream);
+    REC.anl = REC.actx.createAnalyser();
+    REC.anl.fftSize = 256;
+    REC.src.connect(REC.anl);
+    REC.data = new Uint8Array(REC.anl.fftSize);
+    var lv = document.getElementById('recLevel');
+    function loop(){
+      if (!REC.active || !REC.anl || !REC.data) return;
+      try {
+        REC.anl.getByteTimeDomainData(REC.data);
+        var sum = 0;
+        for (var i = 0; i < REC.data.length; i++){
+          var v = (REC.data[i] - 128) / 128;
+          sum += v * v;
+        }
+        var rms = Math.sqrt(sum / REC.data.length);
+        var pct = Math.max(3, Math.min(100, Math.round(rms * 320)));
+        if (lv) lv.style.width = pct + '%';
+      } catch (e) {}
+      REC.raf = (window.requestAnimationFrame || function(f){ return setTimeout(f, 50); })(loop);
+    }
+    loop();
+  } catch (e) {}
+}
+function recStart(){
+  var mask = document.getElementById('recMask');
+  if (!mask) return;
+  if (!recSupported()){
+    toastEdit && toastEdit('当前浏览器不支持直接录音，请用系统录音机录好再点这里上传');
+    return;
+  }
+  if (REC.active || REC.starting) return;
+  if (typeof stopAudio === 'function') stopAudio();
+  REC.starting = true; REC.cancelled = false; REC.stopping = false; REC.chunks = [];
+  mask.hidden = false;
+  var tEl = document.getElementById('recTime'); if (tEl) tEl.textContent = '00:00';
+  var sEl = document.getElementById('recStateTxt'); if (sEl) sEl.textContent = '正在准备麦克风…';
+  var dEl = document.getElementById('recDot'); if (dEl) dEl.classList.remove('live');
+  var sb = document.getElementById('recStop');
+  if (sb){ sb.disabled = true; sb.textContent = '停止并转谱'; }
+  var tip = document.getElementById('recTip');
+  if (tip){
+    tip.className = 'rec-tip';
+    tip.textContent = '把手机放在钢琴旁 / 嘴边，安静环境下效果更好。最长 3 分钟，停止后自动加入转谱队列。';
+  }
+  var lv0 = document.getElementById('recLevel'); if (lv0) lv0.style.width = '0%';
+  var audioOpts = { audio: { echoCancellation: true, noiseSuppression: false, autoGainControl: false } };
+  navigator.mediaDevices.getUserMedia(audioOpts).catch(function(e){
+    if (e && (e.name === 'OverconstrainedError' || e.name === 'TypeError')){
+      return navigator.mediaDevices.getUserMedia({ audio: true });
+    }
+    throw e;
+  }).then(function(stream){
+    if (!mask || mask.hidden || REC.cancelled){
+      try { stream.getTracks().forEach(function(t){ t.stop(); }); } catch (e) {}
+      return;
+    }
+    REC.stream = stream;
+    REC.chunks = [];
+    REC.mime = recPickMime();
+    try {
+      REC.mr = REC.mime ? new MediaRecorder(stream, { mimeType: REC.mime }) : new MediaRecorder(stream);
+    } catch (e) {
+      REC.mr = new MediaRecorder(stream);
+    }
+    REC.mr.ondataavailable = function(ev){
+      if (ev && ev.data && ev.data.size) REC.chunks.push(ev.data);
+    };
+    REC.mr.onerror = function(ev){
+      recAbort('录音出错了：' + ((ev && ev.error && ev.error.message) || '未知错误'));
+    };
+    REC.mr.onstop = recFinish;
+    REC.mr.start(250);
+    REC.active = true; REC.starting = false;
+    REC.t0 = Date.now();
+    if (dEl) dEl.classList.add('live');
+    if (sEl) sEl.textContent = '正在录音…';
+    if (sb) sb.disabled = false;
+    REC.timer = setInterval(recTick, 200);
+    recSetupMeter(stream);
+    recTick();
+  }).catch(function(e){
+    REC.starting = false;
+    if (REC.cancelled){ recCleanup(); return; }
+    var tp = document.getElementById('recTip');
+    if (tp){
+      tp.className = 'rec-tip err';
+      tp.textContent = '没有拿到麦克风权限 / 设备不可用。请在浏览器地址栏允许麦克风后重试，或直接用系统录音机录好再点上传。';
+    }
+    var st2 = document.getElementById('recStateTxt'); if (st2) st2.textContent = '麦克风不可用';
+    var sb2 = document.getElementById('recStop'); if (sb2) sb2.disabled = true;
+  });
+}
+function recStop(){
+  if (!REC.active || REC.stopping || !REC.mr) return;
+  REC.stopping = true;
+  var sb = document.getElementById('recStop');
+  if (sb){ sb.disabled = true; sb.textContent = '正在整理录音…'; }
+  var st = document.getElementById('recStateTxt'); if (st) st.textContent = '正在结束录音…';
+  try { REC.mr.stop(); } catch (e) { recAbort('停止录音失败，请重试'); }
+}
+function recAbort(msg){
+  REC.cancelled = true;
+  try { if (REC.mr && REC.mr.state && REC.mr.state !== 'inactive') REC.mr.stop(); } catch (e) {}
+  recCleanup();
+  var mask = document.getElementById('recMask'); if (mask) mask.hidden = true;
+  if (msg) toastEdit && toastEdit(msg);
+}
+function recCancel(){
+  REC.cancelled = true;
+  try { if (REC.mr && REC.mr.state && REC.mr.state !== 'inactive') REC.mr.stop(); } catch (e) {}
+  recCleanup();
+  var mask = document.getElementById('recMask'); if (mask) mask.hidden = true;
+}
+function recFinish(){
+  REC.active = false;
+  if (REC.cancelled){ recCleanup(); return; }
+  var chunks = REC.chunks || [];
+  var mime = REC.mime || (REC.mr && REC.mr.mimeType) || (chunks[0] && chunks[0].type) || 'audio/webm';
+  var sec = REC.t0 ? (Date.now() - REC.t0) / 1000 : 0;
+  var blob = null;
+  try { blob = new Blob(chunks, { type: mime }); } catch (e) {}
+  recCleanup();
+  var mask = document.getElementById('recMask'); if (mask) mask.hidden = true;
+  if (!blob || blob.size < 800 || sec < 0.35){
+    toastEdit && toastEdit('录音太短了，再录一段试试');
+    return;
+  }
+  var ext = /mp4/.test(mime) ? 'm4a' : (/ogg/.test(mime) ? 'ogg' : 'webm');
+  var d = new Date();
+  function p2(n){ return (n < 10 ? '0' : '') + n; }
+  var fname = '手机录音_' + d.getFullYear() + p2(d.getMonth() + 1) + p2(d.getDate()) + '_' +
+              p2(d.getHours()) + p2(d.getMinutes()) + p2(d.getSeconds()) + '.' + ext;
+  var file = null;
+  try { file = new File([blob], fname, { type: mime }); } catch (e) {
+    try { file = new Blob([blob], { type: mime }); file.name = fname; } catch (e2) {}
+  }
+  if (!file){ toastEdit && toastEdit('录音文件生成失败，请重试'); return; }
+  toastEdit && toastEdit('录音完成（' + Math.round(sec) + ' 秒），已加入转谱队列');
+  try { handleFiles([file]); } catch (e) { console.error(e); }
+  setTimeout(function(){
+    var q = document.getElementById('jobQueue');
+    if (q && q.classList.contains('on') && q.scrollIntoView){
+      q.scrollIntoView({ behavior: (typeof _scrollBehavior === 'function' ? _scrollBehavior() : 'smooth'), block: 'center' });
+    }
+  }, 120);
+}
+function recordInit(){
+  var btn = document.getElementById('btnRec');
+  var wrap = btn ? btn.parentNode : null;
+  if (!btn) return;
+  if (!recSupported()){
+    if (wrap) wrap.hidden = true;
+    return;
+  }
+  btn.addEventListener('click', function(ev){
+    ev.preventDefault();
+    ev.stopPropagation();
+    recStart();
+  });
+  var stopB = document.getElementById('recStop');
+  if (stopB) stopB.addEventListener('click', recStop);
+  var cancelB = document.getElementById('recCancel');
+  if (cancelB) cancelB.addEventListener('click', recCancel);
+  var closeB = document.getElementById('recClose');
+  if (closeB) closeB.addEventListener('click', recCancel);
+  var mask = document.getElementById('recMask');
+  if (mask) mask.addEventListener('click', function(ev){
+    if (ev.target === mask) recCancel();
+  });
+  document.addEventListener('keydown', function(ev){
+    if (ev.key === 'Escape' && mask && !mask.hidden) recCancel();
+  });
+  window.addEventListener('pagehide', function(){ if (REC.active || REC.starting) recCancel(); });
+}
+
+function mobileEnhanceInit(){
+  mobileDockInit();
+  recordInit();
+}
+mobileEnhanceInit();
 
 /* ---------- 启动 ---------- */
 loadAbcjs().then(function(){
