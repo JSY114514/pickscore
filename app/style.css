@@ -1066,13 +1066,17 @@ body.standalone .work{padding-top:18px}
 
   /* 试听键盘 / 瀑布流 */
   .vkbwrap{margin:12px 0 0;padding:10px 10px 12px;border-radius:14px}
-  .vkbhead{gap:6px 8px;margin-bottom:8px}
-  .vkbhead .tlab{font-size:12px}
+  .vkbhead{gap:6px 8px;margin-bottom:8px;align-items:center}
+  .vkbhead .tlab{order:1;font-size:12px}
   .vkb-range{display:none}
-  .vkb-legend{font-size:10.5px;gap:4px}
-  .vkb-now{display:inline-flex;align-items:center;padding:2px 8px;border-radius:999px;border:1px solid rgba(111,227,196,.24);background:rgba(111,227,196,.08);color:#A9E6D5;font-size:10.5px;line-height:1.4;white-space:nowrap;max-width:100%;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
-  .vkb-now.act{color:#CFFAF0;border-color:rgba(111,227,196,.46);background:rgba(111,227,196,.14)}
-  .vkb-chk{padding:4px 9px;margin-left:auto;min-height:32px}
+  .vkb-legend{order:2;font-size:10px;gap:3px;margin-right:auto;white-space:nowrap}
+  .vkb-legend i{width:8px;height:8px}
+  .vkb-tip{display:none}
+  /* v0.68.4：音名条改固定整行（固定 22px 高、等宽），不再随「当前 C4 · E4」长短变宽把开关选项挤换行；
+     开关按钮固定在标题行，不因音符变化让位 / 抖动；亮键时只换文字颜色，不闪底板。 */
+  .vkb-now{order:4;display:inline-flex;align-items:center;justify-content:center;flex:1 1 100%;width:100%;max-width:100%;height:22px;min-height:22px;box-sizing:border-box;padding:0 8px;border-radius:999px;border:1px solid rgba(111,227,196,.2);background:rgba(111,227,196,.07);color:#A9E6D5;font-size:10.5px;line-height:20px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
+  .vkb-now.act{color:#D5FFF4;border-color:rgba(111,227,196,.2);background:rgba(111,227,196,.07)}
+  .vkb-chk{order:3;padding:4px 7px;margin-left:0;min-height:32px;flex:0 0 auto;font-size:11.5px;gap:5px;white-space:nowrap}
   /* v0.62.0：手机端 88 键一次铺满一屏，不再横向滚动；上下两截式：琴键 + 底部 C1–C8 八度标尺 */
   .vkb{height:112px;overflow:hidden}
   .vkb-in{min-width:0;width:100%;height:calc(100% - 17px)}
