@@ -19,17 +19,18 @@
 
 <img src="docs/assets/home.jpg" width="820" alt="拾谱首页">
 
-## 下载安装（v0.68.1）
+## 下载安装（v0.68.2）
 
-- **Windows 一键安装包（推荐）**：[`拾谱PICKSCORE-v0.68.1-Windows安装包.exe`](https://github.com/JSY114514/pickscore/releases/download/v0.68.1/PICKSCORE-v0.68.1-Windows-Setup.exe)（约 421 MB，解压后约 1.3 GB）。双击按向导安装，默认装到 `D:\拾谱PICKSCORE`（可在安装页改路径，目标盘建议预留 2 GB），自动创建桌面 / 开始菜单快捷方式与卸载项，完成页勾选「立即启动拾谱」即可；已内置 Python 3.11 运行环境、模型与 ffmpeg，无需另装 Python。
-- **Windows 便携一键启动版**：[`拾谱PICKSCORE-v0.68.1-Windows便携版.exe`](https://github.com/JSY114514/pickscore/releases/download/v0.68.1/PICKSCORE-v0.68.1-Windows-Portable.exe)（约 421 MB）。双击选一个目录解压（默认 `D:\拾谱PICKSCORE便携版`），完成页勾选「立即启动拾谱」；不写注册表、不带卸载器，整个文件夹可拷到 U 盘 / 别的电脑，之后双击文件夹里的 `启动拾谱.bat` 即可。
-- **安卓原生 App（APK，真正的安装包）**：[`拾谱PICKSCORE-v0.68.1-Android.apk`](https://github.com/JSY114514/pickscore/releases/download/v0.68.1/PICKSCORE-v0.68.1-Android.apk)（12.53 MB，versionCode 6801）。下载后直接安装（首次需允许「安装未知来源应用」）；装好是独立 App，**不连电脑也能本地复音识别**（Basic Pitch 模型 + ONNX Runtime WASM 随包内置，和弦 / 多音 / 左右手同时发声都能识别）和**离线真实乐器音色试听**（5 种音色 × 150 个预渲染音频），桌面图标为蓝底白字「拾」；点右上角「连接电脑」填电脑端「手机连接」显示的局域网地址，可进一步用电脑算力跑 Transkun 精修 / 改谱 / 指法 / 分谱 / 专业谱面；安卓返回键先关弹窗再退出。**安卓手机打开网页时右上角按钮为「下载 APK」**，一点直接下载安装包（稳定直链 <https://jsy114514.github.io/pickscore/app/download/pickscore-android.apk>），并弹出安装引导；微信 / QQ 内置浏览器会提示先用外部浏览器打开。USB / 蓝牙 MIDI 键盘直连需下一步原生桥接；iOS 工程已随源码提供，需 macOS + Xcode 签名构建 ipa。
-- **手机网页版 / PWA（备用）**：打开 <https://jsy114514.github.io/pickscore/app/>（首次联网打开会把复音模型、推理运行时和 150 个音色样本预缓存，之后断网可用）。安卓仍可通过 Chrome 菜单「安装应用」当 PWA 用，但推荐直接装上面的 APK；iPhone 用 Safari 分享 →「添加到主屏幕」。独立窗口运行、离线可本地复音转谱 / 看谱 / 真实音色试听 / 跟弹和保存本机曲谱库，电脑关机、手机断网也能用。
-- **系统要求**：Windows 10 / 11 x64；安卓原生 App 需 Android 7.0+（API 24）；iPhone 可用 PWA，或在 macOS + Xcode 上用 `mobile/ios` 工程自建 ipa；macOS / Linux 桌面版请按 [INSTALL.md](INSTALL.md) 从源码运行。手机本地复音识别依赖 WebAssembly SIMD（约 4–10 秒/首，取决于手机性能；低端老机自动回退单声部识别）；桌面端首次启动会加载模型，约 20–40 秒后可用。
-- 所有版本下载：[GitHub Releases · v0.68.1](https://github.com/JSY114514/pickscore/releases/tag/v0.68.1)
+- **Windows 一键安装包（推荐）**：[`拾谱PICKSCORE-v0.68.2-Windows安装包.exe`](https://github.com/JSY114514/pickscore/releases/download/v0.68.2/PICKSCORE-v0.68.2-Windows-Setup.exe)（约 428 MB，解压后约 1.3 GB）。双击按向导安装，默认装到 `D:\拾谱PICKSCORE`（可在安装页改路径，目标盘建议预留 2 GB），自动创建桌面 / 开始菜单快捷方式与卸载项，完成页勾选「立即启动拾谱」即可；已内置 Python 3.11 运行环境、模型与 ffmpeg，无需另装 Python。
+- **Windows 便携一键启动版**：[`拾谱PICKSCORE-v0.68.2-Windows便携版.exe`](https://github.com/JSY114514/pickscore/releases/download/v0.68.2/PICKSCORE-v0.68.2-Windows-Portable.exe)（约 428 MB）。双击选一个目录解压（默认 `D:\拾谱PICKSCORE便携版`），完成页勾选「立即启动拾谱」；不写注册表、不带卸载器，整个文件夹可拷到 U 盘 / 别的电脑，之后双击文件夹里的 `启动拾谱.bat` 即可。
+- **安卓原生 App（APK，真正的安装包）**：[`拾谱PICKSCORE-v0.68.2-Android.apk`](https://github.com/JSY114514/pickscore/releases/download/v0.68.2/PICKSCORE-v0.68.2-Android.apk)（21.65 MB，versionCode 6802）。下载后直接安装（首次需允许「安装未知来源应用」）；装好是独立 App，**不连电脑也能本地高精度复音识别**：支持 WebGPU 的机型默认走 Sony hFT-Transformer（约 5.5M 参数 / int4 量化），实测 10 秒钢琴片段起音 F1 0.9237，远高于 Basic Pitch 的 0.7154，长曲或没有 WebGPU 时自动回退 Basic Pitch；**离线真实乐器音色试听**（5 种音色 × 150 个预渲染音频）和**离线专业谱面**（本地生成 MusicXML + Verovio 出版级排版，MIDI / 本地识别也能直接看专业谱面，左右手 / 手型在手机上本地重排）全部可用；桌面图标为蓝底白字「拾」；点右上角「连接电脑」填电脑端「手机连接」显示的局域网地址，可进一步用电脑算力跑 Transkun 精修 / 改谱 / 指法 / 分谱 / 专业谱面；安卓返回键先关弹窗再退出。**安卓手机打开网页时右上角按钮为「下载 APK」**，一点直接下载安装包（稳定直链 <https://jsy114514.github.io/pickscore/app/download/pickscore-android.apk>），并弹出安装引导；微信 / QQ 内置浏览器会提示先用外部浏览器打开。USB / 蓝牙 MIDI 键盘直连需下一步原生桥接；iOS 工程已随源码提供，需 macOS + Xcode 签名构建 ipa。
+- **手机网页版 / PWA（备用）**：打开 <https://jsy114514.github.io/pickscore/app/>（首次联网打开会把 hFT / Basic Pitch 模型、推理运行时、专业谱面排版引擎和 150 个音色样本预缓存，之后断网可用）。安卓仍可通过 Chrome 菜单「安装应用」当 PWA 用，但推荐直接装上面的 APK；iPhone 用 Safari 分享 →「添加到主屏幕」。独立窗口运行、离线可本地高精度复音转谱 / 看谱 / 专业谱面 / 真实音色试听 / 跟弹和保存本机曲谱库，电脑关机、手机断网也能用。
+- **系统要求**：Windows 10 / 11 x64；安卓原生 App 需 Android 7.0+（API 24）；iPhone 可用 PWA，或在 macOS + Xcode 上用 `mobile/ios` 工程自建 ipa；macOS / Linux 桌面版请按 [INSTALL.md](INSTALL.md) 从源码运行。手机本地高精度识别优先用 WebGPU（hFT，90 秒以内自动启用，10 秒片段桌面核显约 25–30 秒）；没有 WebGPU 或超过 90 秒自动改用 Basic Pitch（WASM SIMD，约 4–10 秒/首，低端老机回退单声部识别）；桌面端首次启动会加载模型，约 20–40 秒后可用。
+- 所有版本下载：[GitHub Releases · v0.68.2](https://github.com/JSY114514/pickscore/releases/tag/v0.68.2)
 
 ## 能做什么
 
+- **手机端离线高精度复音识别 + 离线专业谱面（v0.68.2）**：手机本地识别从 Basic Pitch 升级为三级回退：WebGPU 可用且音频 ≤90 秒时走 Sony hFT-Transformer（5.5M 参数 int4 ONNX，`web/hft-worker.js` 在 Worker 内用 ONNX Runtime WebGPU 推理，16 kHz Mel 256 通道 / 192 帧窗口，输出 onset / offset / mpe / velocity 并做峰值起音与抛物线边界解码）；无 WebGPU 或长曲自动回退 Basic Pitch，再回退单声部。离线引擎下拉 `#polySel` 可选「自动 / 高精度 hFT / 快速 Basic Pitch」，进度显示分段与预计剩余时间，取消立即终止 Worker。实测 10 秒 `cut_liszt` 片段 hFT 起音 F1 0.9237（半 stride）/ 0.7627（起止音），Basic Pitch 为 0.7154 / 0.1615。同时新增纯前端 MusicXML 生成器 `buildMusicXml()`：本地识别或导入 MIDI 后直接在手机生成钢琴双谱表 MusicXML（左右手切分、跨小节延音线、和弦、休止、附点、三连音），喂给内置 Verovio 渲染专业谱面；离线切左右手分谱 / 手型跨度会本地重排而不再提示需要连电脑；手机端专业谱面外层可横向滑动查看完整 A4 页。Service Worker 缓存升到 `pickscore-pwa-v0.68.2`（新增 hFT 模型、ORT WebGPU asyncify 运行时、Verovio 全套预缓存）；APK 重建为 21.65 MB / versionCode 6802。新增 `_v682_hft_xml_test.js` 38/38。
 - **三种输入**：拖入音频文件（mp3 / wav / m4a…）、拖入 MIDI、粘贴抖音分享链接；Windows 下整页可拖拽。
 - **两套谱面同步生成**：五线谱（钢琴大谱表）+ 纯 Python 手绘的数字简谱 SVG；另有 Verovio 出版级排版视图「专业谱面」。
 - **左右手真分谱**：双手合谱 / 右手分谱 / 左手分谱一键切换，五线谱、简谱、专业谱面、打印和试听一起切；标题自动加「· 右手分谱 / 左手分谱」。

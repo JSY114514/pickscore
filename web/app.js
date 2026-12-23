@@ -652,10 +652,11 @@ function switchHandMode(mode){
   if (mode !== 'both' && mode !== 'right' && mode !== 'left') mode = 'both';
   if (mode === state.handMode) return;
   if (BACKEND_OK === false){
-    setHandMode(state.handMode, false);      // 静态模式没有排版后端，还原下拉框
-    var sel = document.getElementById('handModeSel');
-    if (sel) sel.value = state.handMode;
-    toastEdit('左右手分谱要电脑后端在跑：点右上角「连接电脑」，或在电脑端启动拾谱');
+    setHandMode(mode, true);
+    if (!state.notes || !state.notes.length) return;   // 还没谱：记住选择，等谱出来再生效
+    var wasP0 = synth.playing || synth.pending;
+    if (wasP0) stopAudio();
+    if (_rebuildLocalScore()) toastEdit('已切换到' + HAND_LABEL[mode] + '（本地重排）');
     return;
   }
   setHandMode(mode, true);
@@ -692,10 +693,12 @@ function switchHandSpan(v){
   v = normHandSpan(v);
   if (v === (state.handSpan || 12)) return;
   if (BACKEND_OK === false){
-    setHandSpan(state.handSpan || 12, false);    // 静态模式还原下拉框
-    var sel = document.getElementById('handSpanSel');
-    if (sel) sel.value = String(state.handSpan || 12);
-    toastEdit('手型跨度要电脑后端在跑：点右上角「连接电脑」，或在电脑端启动拾谱');
+    setHandSpan(v, true);
+    if (!state.notes || !state.notes.length) return;
+    var wasP1 = synth.playing || synth.pending;
+    if (wasP1) stopAudio();
+    var spanTxt0 = v === 12 ? '一个八度' : (v === 10 ? '7 度内' : '6 度内');
+    if (_rebuildLocalScore()) toastEdit('手型改为最多 ' + v + ' 半音（' + spanTxt0 + '），已本地重排');
     return;
   }
   setHandSpan(v, true);
@@ -1895,21 +1898,23 @@ function _bpMakeWorker(){
 }
 /* 立即取消：终止 Worker（正在跑的 WASM 推理一并停掉），下次识别自动重建 */
 function bpAbort(){
+  try { hftAbort(); } catch (e) {}
   var cur = _bp.cur; _bp.cur = null;
   if (_bp.worker){ try { _bp.worker.terminate() } catch (e) {} _bp.worker = null; }
   if (cur){ var e = new Error('已取消'); e.cancelled = true; cur.reject(e); }
   return !!cur;
 }
 
-/* 解码后的音频（任意采样率 / 声部）→ 22.05 kHz 单声道，最多取前 6 分钟 */
-function _bpResample(audioBuffer, onProgress){
+/* 解码后的音频（任意采样率 / 声部）→ 单声道 PCM（默认 22.05 kHz；hFT 要 16 kHz），最多取前 6 分钟 */
+function _bpResample(audioBuffer, onProgress, rate){
+  rate = rate || 22050;
   return new Promise(function(resolve, reject){
     var OAC = window.OfflineAudioContext || window.webkitOfflineAudioContext;
     if (!OAC) { reject(new Error('浏览器不支持 OfflineAudioContext')); return; }
     var dur = Math.min(audioBuffer.duration, BP_MAX_SEC);
-    var len = Math.max(1, Math.ceil(dur * 22050));
+    var len = Math.max(1, Math.ceil(dur * rate));
     var oc;
-    try { oc = new OAC(1, len, 22050); } catch (e) { reject(e); return; }
+    try { oc = new OAC(1, len, rate); } catch (e) { reject(e); return; }
     var src = oc.createBufferSource();
     src.buffer = audioBuffer;
     src.connect(oc.destination);
@@ -2010,7 +2015,136 @@ function _bpQuantize(rawNotes){
   return { notes: notes, bpm: bpm };
 }
 
+/* ---------- 3A-2. v0.68.2 本地高精度复音识别（Sony hFT-Transformer ONNX + WebGPU） ----------
+   开源钢琴专用模型（5.5M 参数，int4 量化后 freq+time 共 3.7 MB），起音 F1 明显高于
+   Basic Pitch；16 kHz log-mel 特征在 Worker 内用 JS 计算，推理走 onnxruntime-web
+   WebGPU（不支持 WebGPU 的设备不硬跑 WASM 慢速模式，直接回退 Basic Pitch）。 */
+var HFT_AUTO_MAX_SEC = 90;
+var _hft = { worker: null, seq: 0, cur: null, gpu: null };
+
+function _hftHasWebGPU(){
+  if (_hft.gpu) return _hft.gpu;
+  _hft.gpu = (async function(){
+    try {
+      if (typeof navigator === 'undefined' || !navigator.gpu) return false;
+      var ad = await navigator.gpu.requestAdapter();
+      return !!ad;
+    } catch (e) { return false; }
+  })();
+  return _hft.gpu;
+}
+
+function _hftMakeWorker(){
+  if (_hft.worker) return _hft.worker;
+  var w = new Worker('./hft-worker.js');
+  w.onmessage = function(ev){
+    var m = ev.data || {}, cur = _hft.cur;
+    if (!cur || m.id !== cur.id) return;
+    if (m.type === 'progress'){
+      /* Worker 报告实际回退到 WASM：太慢，不硬等，直接放弃改用 Basic Pitch */
+      if (m.phase === 'init' && m.ep && m.ep !== 'webgpu'){
+        _hft.cur = null;
+        try { w.terminate() } catch (e) {}
+        if (_hft.worker === w) _hft.worker = null;
+        cur.reject(new Error('WebGPU 初始化失败，未启用慢速 WASM 高精度模式'));
+        return;
+      }
+      if (cur.onProgress){
+        var epTxt = m.ep === 'webgpu' ? 'WebGPU' : 'CPU';
+        if (m.phase === 'init') cur.onProgress(0.16, '加载本地高精度模型（hFT / ' + epTxt + '）…');
+        else if (m.total > 0){
+          var frac = Math.max(0, Math.min(1, m.done / m.total));
+          var left = '';
+          if (m.done > 0 && cur.t0){
+            var el = (Date.now() - cur.t0) / 1000;
+            var rem = Math.max(0, Math.round(el / m.done * (m.total - m.done)));
+            if (rem > 0) left = '，约剩 ' + (rem >= 60 ? Math.floor(rem / 60) + ' 分 ' + (rem % 60) + ' 秒' : rem + ' 秒');
+          }
+          cur.onProgress(0.18 + 0.64 * frac,
+            '本地高精度复音识别（hFT · ' + epTxt + '）' + m.done + '/' + m.total + ' 段' + left + '…');
+        }
+      }
+    } else if (m.type === 'done'){
+      _hft.cur = null;
+      cur.resolve(m.notes || []);
+    } else if (m.type === 'cancelled'){
+      _hft.cur = null;
+      var ce = new Error('已取消'); ce.cancelled = true;
+      cur.reject(ce);
+    } else if (m.type === 'error'){
+      _hft.cur = null;
+      try { w.terminate() } catch (e) {}
+      if (_hft.worker === w) _hft.worker = null;
+      cur.reject(new Error(m.message || '本地高精度识别失败'));
+    }
+  };
+  w.onerror = function(e){
+    var cur = _hft.cur; _hft.cur = null;
+    try { w.terminate() } catch (_) {}
+    if (_hft.worker === w) _hft.worker = null;
+    if (cur) cur.reject(new Error((e && e.message) || '高精度识别线程启动失败'));
+  };
+  _hft.worker = w;
+  return w;
+}
+
+function hftAbort(){
+  var cur = _hft.cur; _hft.cur = null;
+  if (_hft.worker){ try { _hft.worker.terminate() } catch (e) {} _hft.worker = null; }
+  if (cur){ var e = new Error('已取消'); e.cancelled = true; cur.reject(e); }
+  return !!cur;
+}
+
+function hftDetectRaw(audioBuffer, onProgress, isCancelled){
+  return _bpResample(audioBuffer, onProgress, 16000).then(function(data){
+    if (isCancelled && isCancelled()){
+      var ce = new Error('已取消'); ce.cancelled = true; throw ce;
+    }
+    if (onProgress) onProgress(0.15, '加载本地高精度模型（hFT / WebGPU）…');
+    return new Promise(function(resolve, reject){
+      var w;
+      try { w = _hftMakeWorker(); } catch (e) { reject(e); return; }
+      var id = ++_hft.seq;
+      _hft.cur = { id: id, resolve: resolve, reject: reject, onProgress: onProgress, t0: Date.now() };
+      try {
+        w.postMessage({ type: 'detect', id: id, data: data }, [data.buffer]);
+      } catch (e) {
+        _hft.cur = null;
+        reject(e);
+      }
+    });
+  });
+}
+
 async function detectAudio(audioBuffer, onProgress, isCancelled){
+  var mode = (function(){
+    var el = document.getElementById('polySel');
+    return el ? el.value : 'auto';
+  })();
+  var dur = Math.min(audioBuffer.duration || 0, BP_MAX_SEC);
+  var gpu = mode !== 'fast' && await _hftHasWebGPU();
+  /* 自动模式：WebGPU 可用且音频不超过 HFT_AUTO_MAX_SEC 秒时走高精度 hFT；
+     长曲（6 分钟在弱 GPU 上要十几分钟）自动走基本音高快速模型，也可以手动强制 hFT。 */
+  var wantHft = gpu && (mode === 'hft' || dur <= HFT_AUTO_MAX_SEC);
+  if (wantHft){
+    try {
+      var hraw = await hftDetectRaw(audioBuffer, onProgress, isCancelled);
+      if (isCancelled && isCancelled()){ var ch = new Error('已取消'); ch.cancelled = true; throw ch; }
+      if (!hraw.length) throw new Error('模型未检出音符');
+      if (onProgress) onProgress(0.86, '整理音符与节奏…');
+      var hp = _bpQuantize(hraw);
+      if (!hp.notes.length) throw new Error('模型未检出音符');
+      if (onProgress) onProgress(0.95, '排版中…');
+      return { notes: hp.notes, bpm: hp.bpm, engine: 'hft' };
+    } catch (e){
+      if (e && e.cancelled) throw e;
+      if (isCancelled && isCancelled()){ var ch1 = new Error('已取消'); ch1.cancelled = true; throw ch1; }
+      console.warn('[拾谱] 本地高精度模型不可用，改用快速复音识别：', e);
+      if (onProgress) onProgress(0.15, '高精度模型不可用，改用快速复音识别…');
+    }
+  } else if (onProgress && mode !== 'fast'){
+    onProgress(0.14, gpu ? '音频较长，先用快速复音识别（Basic Pitch）…' : '无 WebGPU，使用本地复音识别（Basic Pitch）…');
+  }
   try {
     var raw = await bpDetectRaw(audioBuffer, onProgress, isCancelled);
     if (isCancelled && isCancelled()){ var ce0 = new Error('已取消'); ce0.cancelled = true; throw ce0; }
@@ -2638,7 +2772,7 @@ function proMsg(html){
 function renderPro(){
   if (!document.getElementById('proPaper')) return;
   if (!state.musicxml){
-    proMsg('<div class="pro-empty">这份示例没有 MusicXML，专业谱面排不出来。<br>传一段音频或 MIDI，后端会同时给出 MusicXML，这里就能按出版规格排。</div>');
+    proMsg('<div class="pro-empty">这份谱面还没有 MusicXML，专业谱面排不出来。<br>重新上传音频或 MIDI；现在本地识别和 MIDI 也会在本机生成 MusicXML，不需要连电脑。</div>');
     return;
   }
   proMsg('<div class="pro-loading"><i></i>正在排出版级谱面…</div>');
@@ -9408,6 +9542,249 @@ function hideProgress(){
   }, 600);
 }
 
+/* ---------- 8.9 v0.68.2 前端 MusicXML 生成器（离线 / MIDI 也能看专业谱面） ----------
+   以前只有后端 /api/transcribe、/api/rebuild 会带 MusicXML，手机离线本地识别和 MIDI
+   切到「专业谱面」永远是空的。这里按量化后的 {start,dur,midi} 直接生成 Verovio 可排的
+   钢琴大谱表 MusicXML：divisions 取每拍格数（4/8/12），1 格 = 1 tick，左右手用
+   splitHands 同一套判据分到双谱表；跨小节、跨音符起点的持续音用延音线拆开，时间轴严格等于网格。 */
+var _XML_TYPE = {
+  4: { 1: ['16th', 0, 0], 2: ['eighth', 0, 0], 3: ['eighth', 1, 0], 4: ['quarter', 0, 0],
+       6: ['quarter', 1, 0], 8: ['half', 0, 0], 12: ['half', 1, 0], 16: ['whole', 0, 0] },
+  8: { 1: ['32nd', 0, 0], 2: ['16th', 0, 0], 3: ['16th', 1, 0], 4: ['eighth', 0, 0],
+       6: ['eighth', 1, 0], 8: ['quarter', 0, 0], 12: ['quarter', 1, 0], 16: ['half', 0, 0],
+       24: ['half', 1, 0], 32: ['whole', 0, 0] },
+  12: { 1: ['32nd', 0, 3], 2: ['16th', 0, 3], 3: ['16th', 0, 0], 4: ['eighth', 0, 3],
+        6: ['eighth', 0, 0], 8: ['quarter', 0, 3], 9: ['eighth', 1, 0], 12: ['quarter', 0, 0],
+        16: ['half', 0, 3], 18: ['quarter', 1, 0], 24: ['half', 0, 0], 32: ['whole', 0, 3],
+        36: ['half', 1, 0], 48: ['whole', 0, 0] }
+};
+var _XML_COINS = {
+  4: [16, 12, 8, 6, 4, 3, 2, 1],
+  8: [32, 24, 16, 12, 8, 6, 4, 3, 2, 1],
+  12: [48, 36, 32, 24, 18, 16, 12, 9, 8, 6, 4, 3, 2, 1]
+};
+function _xmlEsc(s){
+  return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+function _xmlSpell(midi, flat){
+  var pc = ((midi % 12) + 12) % 12;
+  var SH = [['C',0],['C',1],['D',0],['D',1],['E',0],['F',0],['F',1],['G',0],['G',1],['A',0],['A',1],['B',0]];
+  var FL = [['C',0],['D',-1],['D',0],['E',-1],['E',0],['F',0],['G',-1],['G',0],['A',-1],['A',0],['B',-1],['B',0]];
+  var v = (flat ? FL : SH)[pc];
+  return { step: v[0], alter: v[1], octave: Math.floor((midi - v[1]) / 12) - 1 };
+}
+function _xmlDecomp(ticks, sub){
+  ticks = Math.max(0, Math.round(ticks));
+  if (!ticks) return [];
+  var map = _XML_TYPE[sub] || _XML_TYPE[4], coins = _XML_COINS[sub] || _XML_COINS[4];
+  if (map[ticks]) return [ticks];
+  var INF = 1e9, dp = new Array(ticks + 1), back = new Array(ticks + 1);
+  for (var i = 0; i <= ticks; i++){ dp[i] = INF; back[i] = 0; }
+  dp[0] = 0;
+  for (var t = 1; t <= ticks; t++){
+    for (var c = 0; c < coins.length; c++){
+      var v = coins[c];
+      if (v <= t && dp[t - v] + 1 < dp[t]){ dp[t] = dp[t - v] + 1; back[t] = v; }
+    }
+  }
+  var out = [], x = ticks, guard = 0;
+  while (x > 0 && guard++ < 10000){
+    var b = back[x];
+    if (!b){ out.push(x); break; }
+    out.push(b); x -= b;
+  }
+  return out;
+}
+function _xmlNoteXml(p, dur, voice, staff, tieStop, tieStart, first){
+  var sp = _xmlSpell(p.midi, p.flat);
+  var info = (_XML_TYPE[p.sub] || _XML_TYPE[4])[dur] || ['quarter', 0, 0];
+  var s = '<note>' + (first ? '' : '<chord/>') + '<pitch><step>' + sp.step + '</step>' +
+          (sp.alter ? '<alter>' + sp.alter + '</alter>' : '') +
+          '<octave>' + sp.octave + '</octave></pitch><duration>' + dur + '</duration>';
+  if (tieStop) s += '<tie type="stop"/>';
+  if (tieStart) s += '<tie type="start"/>';
+  s += '<voice>' + voice + '</voice><type>' + info[0] + '</type>';
+  for (var d = 0; d < info[1]; d++) s += '<dot/>';
+  if (info[2] === 3) s += '<time-modification><actual-notes>3</actual-notes><normal-notes>2</normal-notes></time-modification>';
+  s += '<staff>' + staff + '</staff>';
+  if (tieStop || tieStart){
+    s += '<notations>';
+    if (tieStop) s += '<tied type="stop"/>';
+    if (tieStart) s += '<tied type="start"/>';
+    s += '</notations>';
+  }
+  s += '</note>';
+  return s;
+}
+function _xmlRestXml(dur, voice, staff, wholeBar){
+  var map = _XML_TYPE[4];
+  if (wholeBar){
+    return '<note><rest measure="yes"/><duration>' + dur + '</duration><voice>' + voice + '</voice><staff>' + staff + '</staff></note>';
+  }
+  var info = (_XML_TYPE[voice._sub] || _XML_TYPE[4])[dur] || ['quarter', 0, 0];
+  var s = '<note><rest/><duration>' + dur + '</duration><voice>' + voice + '</voice><type>' + info[0] + '</type>';
+  for (var d = 0; d < info[1]; d++) s += '<dot/>';
+  if (info[2] === 3) s += '<time-modification><actual-notes>3</actual-notes><normal-notes>2</normal-notes></time-modification>';
+  s += '<staff>' + staff + '</staff></note>';
+  return s;
+}
+function _xmlStaffMeasure(ns, b0, b1, barLen){
+  var clipped = [];
+  for (var i = 0; i < ns.length; i++){
+    var n = ns[i];
+    if (n.end <= b0 || n.start >= b1) continue;
+    var a = Math.max(n.start, b0), b = Math.min(n.end, b1);
+    if (b > a) clipped.push({ ns: a, ne: b, midi: n.midi, fromPrev: n.start < b0, toNext: n.end > b1 });
+  }
+  if (!clipped.length) return [{ rest: true, dur: barLen, wholeBar: true }];
+  var bounds = [b0, b1];
+  for (var c = 0; c < clipped.length; c++){ bounds.push(clipped[c].ns, clipped[c].ne); }
+  bounds.sort(function(x, y){ return x - y });
+  var uniq = [];
+  for (var q = 0; q < bounds.length; q++){
+    if (!uniq.length || Math.abs(uniq[uniq.length - 1] - bounds[q]) > 1e-6) uniq.push(bounds[q]);
+  }
+  var evs = [];
+  for (var z = 0; z + 1 < uniq.length; z++){
+    var x = uniq[z], y = uniq[z + 1];
+    if (y - x <= 1e-6) continue;
+    var active = {};
+    for (var k = 0; k < clipped.length; k++){
+      var cc = clipped[k];
+      if (cc.ns <= x + 1e-6 && cc.ne > x + 1e-6){
+        var m = cc.midi;
+        if (!active[m]) active[m] = { midi: m, tieStop: (cc.ns < x - 1e-6) || (x === b0 && cc.fromPrev),
+                                      tieStart: (cc.ne > y + 1e-6) || (y === b1 && cc.toNext) };
+        else {
+          active[m].tieStart = active[m].tieStart || (cc.ne > y + 1e-6) || (y === b1 && cc.toNext);
+        }
+      }
+    }
+    var pitches = [];
+    Object.keys(active).forEach(function(key){ pitches.push(active[key]); });
+    pitches.sort(function(a, b){ return a.midi - b.midi });
+    evs.push({ rest: !pitches.length, dur: y - x, pitches: pitches });
+  }
+  return evs;
+}
+function _xmlMeasureBody(evs, sub, voice, staff, barLen, flat){
+  var out = [], vObj = { _sub: sub };
+  for (var i = 0; i < evs.length; i++){
+    var ev = evs[i], dur = Math.max(1, Math.round(ev.dur));
+    var chunks = _xmlDecomp(dur, sub);
+    if (ev.rest){
+      if (chunks.length === 1 && chunks[0] === barLen && ev.wholeBar !== false){
+        out.push('<note><rest measure="yes"/><duration>' + barLen + '</duration><voice>' + voice + '</voice><staff>' + staff + '</staff></note>');
+      } else {
+        for (var r = 0; r < chunks.length; r++){
+          var rc = chunks[r], rinfo = (_XML_TYPE[sub] || _XML_TYPE[4])[rc] || ['quarter', 0, 0];
+          var rs = '<note><rest/><duration>' + rc + '</duration><voice>' + voice + '</voice><type>' + rinfo[0] + '</type>';
+          for (var rd = 0; rd < rinfo[1]; rd++) rs += '<dot/>';
+          if (rinfo[2] === 3) rs += '<time-modification><actual-notes>3</actual-notes><normal-notes>2</normal-notes></time-modification>';
+          rs += '<staff>' + staff + '</staff></note>';
+          out.push(rs);
+        }
+      }
+    } else {
+      for (var ci = 0; ci < chunks.length; ci++){
+        var ck = chunks[ci];
+        for (var pi = 0; pi < ev.pitches.length; pi++){
+          var p = ev.pitches[pi];
+          var tStop = p.tieStop || ci > 0;
+          var tStart = p.tieStart || ci < chunks.length - 1;
+          out.push(_xmlNoteXml({ midi: p.midi, flat: flat, sub: sub }, ck, voice, staff, tStop, tStart, pi === 0));
+        }
+      }
+    }
+  }
+  return out.join('');
+}
+function buildMusicXml(notes, opt){
+  opt = opt || {};
+  var arr = notes || [];
+  if (!arr.length) return '';
+  var sub = parseInt(opt.gsub || 4, 10) || 4;
+  if (!_XML_TYPE[sub]) sub = 4;
+  var ts = opt.timeSig || { beats: 4, unit: 4 };
+  var beats = Math.max(1, parseInt(ts.beats, 10) || 4);
+  var unit = parseInt(ts.unit, 10) === 8 ? 8 : 4;
+  var barLen = Math.max(1, Math.round(parseInt(opt.barLen, 10) || (beats * 4 / unit * sub)));
+  var bpm = Math.max(20, Math.round(opt.bpm || 100));
+  var fifths = (typeof opt.fifths === 'number' && opt.fifths >= -7 && opt.fifths <= 7) ? opt.fifths : 0;
+  var flat = !!opt.keyFlat || fifths < 0;
+  var hs;
+  try { hs = splitHands(arr, opt.handSpan || 12); }
+  catch (e) { hs = arr.map(function(n){ return n.midi >= 60 ? 1 : 2 }); }
+  var mode = opt.hand || 'both';
+  var right = [], left = [], maxEnd = barLen;
+  for (var i = 0; i < arr.length; i++){
+    var n = arr[i], st = Math.max(0, n.start), en = Math.max(st + 1, n.start + n.dur);
+    var h = hs[i] || 1;
+    if (mode === 'right' && h !== 1) continue;
+    if (mode === 'left' && h !== 2) continue;
+    var obj = { start: st, end: en, midi: Math.round(n.midi) };
+    if (h === 1) right.push(obj); else left.push(obj);
+    if (en > maxEnd) maxEnd = en;
+  }
+  var bars = Math.max(1, Math.ceil(maxEnd / barLen));
+  var xml = '<?xml version="1.0" encoding="UTF-8"?>\n' +
+    '<!DOCTYPE score-partwise PUBLIC "-//Recordare//DTD MusicXML 4.0 Partwise//EN" "http://www.musicxml.org/dtds/partwise.dtd">\n' +
+    '<score-partwise version="4.0">' +
+    '<work><work-title>' + _xmlEsc(opt.title || '未命名') + '</work-title></work>' +
+    '<identification><encoding><software>拾谱 PICKSCORE</software></encoding></identification>' +
+    '<part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list>' +
+    '<part id="P1">';
+  for (var b = 0; b < bars; b++){
+    var b0 = b * barLen, b1 = b0 + barLen;
+    xml += '<measure number="' + (b + 1) + '">';
+    if (b === 0){
+      xml += '<attributes><divisions>' + sub + '</divisions><key><fifths>' + fifths + '</fifths></key>' +
+        '<time><beats>' + beats + '</beats><beat-type>' + unit + '</beat-type></time><staves>2</staves>' +
+        '<clef number="1"><sign>G</sign><line>2</line></clef><clef number="2"><sign>F</sign><line>4</line></clef></attributes>' +
+        '<direction placement="above"><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>' + bpm +
+        '</per-minute></metronome></direction-type><sound tempo="' + bpm + '"/></direction>';
+    }
+    var evR = _xmlStaffMeasure(right, b0, b1, barLen);
+    var evL = _xmlStaffMeasure(left, b0, b1, barLen);
+    xml += _xmlMeasureBody(evR, sub, 1, 1, barLen, flat);
+    xml += '<backup><duration>' + barLen + '</duration></backup>';
+    xml += _xmlMeasureBody(evL, sub, 2, 2, barLen, flat);
+    if (b === bars - 1) xml += '<barline location="right"><bar-style>light-heavy</bar-style></barline>';
+    xml += '</measure>';
+  }
+  xml += '</part></score-partwise>';
+  return xml;
+}
+
+/* 离线 / 手机端没有后端时，左右手切换或手型跨度调整也走本地重排：
+   重新生成 ABC + 简谱 + MusicXML，不再只能提示“需要电脑后端”。 */
+function _rebuildLocalScore(){
+  var notes = state.notes;
+  if (!notes || !notes.length) return false;
+  var gs = state.gridSubdiv || 4;
+  var ts = state.timeSig || { beats: 4, unit: 4 };
+  var bl = Math.max(4, Math.round(ts.beats * 4 / ts.unit * gs));
+  var abc = buildAbc(notes, {
+    title: state.title, keyName: state.keyName, keySig: state.keySig || {},
+    keyFlat: state.keyFlat || null, bpm: state.bpm || 100, barLen: bl,
+    timeSig: ts, gsub: gs, tempoMarks: state.tempoMarks || null
+  });
+  state.abc = abc;
+  state.jianpuSvg = null;
+  try {
+    state.musicxml = buildMusicXml(notes, {
+      title: state.title, bpm: state.bpm, timeSig: ts, gsub: gs, barLen: bl,
+      fifths: state.keyFifths, keyFlat: state.keyFlat, hand: state.handMode || 'both',
+      handSpan: state.handSpan || 12
+    });
+  } catch (e) { console.warn('[拾谱] 本地 MusicXML 重排失败：', e); }
+  renderScore(abc);
+  renderJianpuView();
+  if (state.view === 'pro') renderPro();
+  return true;
+}
+
 function finish(notes, opt){
   opt = opt || {};
   if (!notes.length) throw new Error('没有识别出音符');
@@ -9489,9 +9866,19 @@ function finish(notes, opt){
   state.marks = null;
   state.scoreId = '';                           // 本地识别不进曲谱库，清掉上一首的 id
   state.shareToken = '';                         // v0.35.0：换成本地谱，上一首的分享 token 作废
-  // 本地/MIDI 结果没有 MusicXML。不清的话，先转录一段音频再拖 MIDI，
-  // 切到「专业谱面」看到的是上一首的谱（和 tempoMarks / jianpuSvg 同一类串谱漏项）。
-  state.musicxml = null;
+  // 本地/MIDI 结果也要能看「专业谱面」：前端直接按量化网格生成 MusicXML（v0.68.2），
+  // 不再等后端 /api/rebuild；后端在线时随后返回的更完整 MusicXML 仍会覆盖它。
+  try {
+    state.musicxml = buildMusicXml(state.notes, {
+      title: state.title, bpm: state.bpm, timeSig: state.timeSig,
+      gsub: state.gridSubdiv, barLen: barLen, fifths: state.keyFifths,
+      keyFlat: state.keyFlat, hand: state.handMode || 'both',
+      handSpan: state.handSpan || 12
+    });
+  } catch (e) {
+    console.warn('[拾谱] 本地 MusicXML 生成失败：', e);
+    state.musicxml = null;
+  }
   var tsEl0 = document.getElementById('mTimeSig');
   if (tsEl0) tsEl0.textContent = state.timeSig.beats + '/' + state.timeSig.unit;
 
@@ -9555,12 +9942,14 @@ function _applyBackendUI(ok, health){
     v = mv ? mv[0].slice(1) : '';
   }
   if (t){
-    if (ok) t.textContent = 'v' + (v || '0.68.1') + (API_BASE ? ' · 已连接电脑' : ' · 本地后端');
-    else t.textContent = 'v' + (v || '0.68.1') + ' · 手机离线版';
+    if (ok) t.textContent = 'v' + (v || '0.68.2') + (API_BASE ? ' · 已连接电脑' : ' · 本地后端');
+    else t.textContent = 'v' + (v || '0.68.2') + ' · 手机离线版';
     t.title = ok ? ('后端：' + (API_BASE || location.origin)) : '未连接电脑后端，仅本地功能';
   }
-  var row = document.querySelector('.enginerow');
+  var row = document.getElementById('engineRow');
   if (row) row.style.display = ok ? '' : 'none';
+  var prow = document.getElementById('polyRow');
+  if (prow) prow.style.display = ok ? 'none' : '';
   var btn = document.getElementById('btnServer');
   if (btn){
     btn.textContent = ok ? (API_BASE ? '已连电脑' : (_isMobileViewport() ? '电脑已连' : '手机连接')) : '连接电脑';
@@ -10242,13 +10631,13 @@ async function runAudioItem(item){
       var ab = await tmp.decodeAudioData(await file.arrayBuffer());
       if (staleL()) return { cancelled: true };
       drawWave(ab);
-      setProgress(0.12, '本地复音识别（首次加载模型稍慢）…');
+      setProgress(0.12, '本地识别（高精度模型首次加载稍慢）…');
       await new Promise(function(r){ setTimeout(r, 30) });
       var res = await detectAudio(ab, function(p, l){ if (!staleL()) setProgress(p, l || '本地复音识别…') }, staleL);
       if (staleL()) return { cancelled: true };
       setProgress(0.95, '排版中…');
       finish(res.notes, { title: name, bpm: res.bpm,
-                          engine: res.engine === 'poly' ? '本地复音识别' : '本地单声部识别' });
+                          engine: res.engine === 'hft' ? '本地高精度识别（hFT）' : (res.engine === 'poly' ? '本地复音识别' : '本地单声部识别') });
       hideProgress();
       return { ok: true, local: true };
     } catch (e){
@@ -10411,12 +10800,12 @@ async function handleFile(file){
       var tmp = new AC();
       var ab = await tmp.decodeAudioData(await file.arrayBuffer());
       drawWave(ab);
-      setProgress(0.15, '本地复音识别（首次加载模型稍慢）…');
+      setProgress(0.15, '本地识别（高精度模型首次加载稍慢）…');
       await new Promise(function(r){ setTimeout(r, 30) });
       var res = await detectAudio(ab, function(p, l){ setProgress(p, l || '本地复音识别…') });
       setProgress(0.95, '排版中…');
       finish(res.notes, { title: name, bpm: res.bpm,
-                          engine: res.engine === 'poly' ? '本地复音识别' : '本地单声部识别' });
+                          engine: res.engine === 'hft' ? '本地高精度识别（hFT）' : (res.engine === 'poly' ? '本地复音识别' : '本地单声部识别') });
       hideProgress();
       try{ tmp.close() }catch(e){}
     }

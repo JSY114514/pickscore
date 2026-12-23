@@ -53,6 +53,7 @@ PWA_MAP = [
     ("web/hw.js", "app/hw.js"),
     ("web/detect-worker.js", "app/detect-worker.js"),
     ("web/bp-worker.js", "app/bp-worker.js"),
+    ("web/hft-worker.js", "app/hft-worker.js"),
     ("web/vendor/abcjs-basic-min.js", "app/vendor/abcjs-basic-min.js"),
     ("web/vendor/qrcode.min.js", "app/vendor/qrcode.min.js"),
     ("web/vendor/verovio-toolkit-wasm.js", "app/vendor/verovio-toolkit-wasm.js"),
@@ -65,6 +66,9 @@ PWA_MAP = [
 PWA_DIRS = [
     ("web/vendor/ort", "app/vendor/ort"),
     ("web/vendor/bp", "app/vendor/bp"),
+    # v0.68.2：本地高精度复音模型（hFT-Transformer）与 WebGPU 运行时
+    ("web/vendor/hft", "app/vendor/hft"),
+    ("web/vendor/ort-webgpu", "app/vendor/ort-webgpu"),
     ("web/samples", "app/samples"),
 ]
 
@@ -287,7 +291,9 @@ def collect_local_files() -> dict[str, pathlib.Path]:
         ".gh_token", "tmp_jianpu.html", "full_jianpu_preview.html", "Thumbs.db",
         "desktop.ini", "settings.json", "_move.log", "local.properties", "keystore.properties",
     }
-    skip_ext = {".pyc", ".onnx", ".pth", ".pt", ".log", ".err", ".out", ".exe", ".7z",
+    # 注意：web/vendor 下的 .onnx 是前端离线模型（Basic Pitch / hFT），必须随源码一起推送，
+    # 只跳过根目录下的大模型权重（由 skip_root_dirs 的 models / _ref 控制）。
+    skip_ext = {".pyc", ".pth", ".pt", ".log", ".err", ".out", ".exe", ".7z",
                 ".apk", ".aab", ".jks", ".keystore"}
 
     def allowed(rel_parts: list[str], name: str) -> bool:
@@ -604,7 +610,7 @@ def release_body(ver: str, stats: dict) -> str:
 - **iPhone / iPad 与网页版**：<{PAGES}/app/>（iPhone 用 Safari「添加到主屏幕」；iOS 原生工程已随源码提供，需在 macOS + Xcode 上构建签名）。
 
 ### 说明
-- Android APK 内置完整离线版，断网也能看谱 / 试听 / 跟弹 / 用本机曲谱库；同一 Wi-Fi 下在 App 内点「连接电脑」填电脑端显示的局域网地址，即可解锁电脑算力转谱、改谱、指法、分谱和专业谱面。
+- Android APK 内置完整离线版，断网也能看谱 / 专业谱面 / 试听 / 跟弹 / 用本机曲谱库；支持 WebGPU 的机型默认用 Sony hFT-Transformer 做本地高精度复音识别（长曲或无 WebGPU 自动回退 Basic Pitch），本地识别和导入 MIDI 都能在手机上直接生成并排版专业谱面；同一 Wi-Fi 下在 App 内点「连接电脑」填电脑端显示的局域网地址，即可解锁电脑算力转谱、改谱、指法、分谱和专业谱面。
 - Windows 安装包已内置 Python 3.11、模型与 ffmpeg，无需另装环境；目标盘建议预留 2 GB。
 - 源码与完整文档：<https://github.com/{OWNER}/{REPO}>
 """
