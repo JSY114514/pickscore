@@ -90,6 +90,17 @@ function _isIOSDevice(){
 function _isInAppBrowser(){
   return /MicroMessenger|QQ\/|Weibo|UCBrowser|Quark|baiduboxapp/i.test(navigator.userAgent || '');
 }
+/* v0.68.3：手机端试听优化开关——移动端走更大的调度提前量、30fps 画面节流、
+   更省 CPU 的混音链和更稳的 playback 音频缓冲；桌面端保持原样。 */
+function _isMobileRuntime(){
+  try {
+    var ua = navigator.userAgent || '';
+    if (/Android|iPhone|iPad|iPod|Mobile/i.test(ua)) return true;
+    if ((navigator.maxTouchPoints || 0) > 1 && window.matchMedia &&
+        window.matchMedia('(pointer: coarse)').matches) return true;
+  } catch (e) {}
+  return false;
+}
 /* v0.66.0：原生 App（Capacitor Android / iOS）里不显示「安装 App」，
    也不再注册 Service Worker（本地资源由原生壳直接提供，属于真正的独立 App）。 */
 function _isNativeApp(){
@@ -3525,24 +3536,30 @@ function followStart(ctx, t0, base){
   var raf = window.requestAnimationFrame || function(f){ return setTimeout(f, 16) };
   var caf = window.cancelAnimationFrame || clearTimeout;
   follow.caf = caf;
+  /* v0.68.3：手机端画面（谱面跟播 / 亮键 / 瀑布流 / 高亮）隔帧更新（60Hz → 30fps，120Hz → 60fps），
+     把主线程让给 Web Audio 调度和滚动；跟弹判定的 practiceTick 仍每帧走，不影响漏音 / 等音判定。 */
+  var mobileVis = _isMobileRuntime(), frameNo = 0;
   function tick(){
     if (!follow.on || !synth.playing) return;
     var t = base + Math.max(0, ctx.currentTime - t0);
     if (t < 0) t = 0;
-    var bar = followBarAt(t);
-    var st = follow.starts;
-    var frac = 0;
-    if (bar >= 0 && st[bar + 1] > st[bar]) frac = (t - st[bar]) / (st[bar + 1] - st[bar]);
-    followPaint(bar, frac);
-    setPlayPos(bar, t);
-    proHighlight(t);
-    if (typeof pianoTick === 'function') pianoTick(ctx.currentTime - t0);   /* v0.30.0：试听键盘亮键 */
+    var drawVis = !mobileVis || ((frameNo++ & 1) === 0);
+    if (drawVis){
+      var bar = followBarAt(t);
+      var st = follow.starts;
+      var frac = 0;
+      if (bar >= 0 && st[bar + 1] > st[bar]) frac = (t - st[bar]) / (st[bar + 1] - st[bar]);
+      followPaint(bar, frac);
+      setPlayPos(bar, t);
+      proHighlight(t);
+      if (typeof pianoTick === 'function') pianoTick(ctx.currentTime - t0);   /* v0.30.0：试听键盘亮键 */
+      if (typeof wfTick === 'function') wfTick(ctx.currentTime - t0);         /* v0.31.0：瀑布流下落音符 */
+    }
     if (typeof practiceTick === 'function') practiceTick(ctx.currentTime - t0);   /* v0.44.0：跟弹漏音 / 统计 */
     if (typeof practice !== 'undefined' && practice && practice.waiting){
       follow.raf = 0;   /* v0.53.0：等音模式冻住时钟，先停掉跟播 rAF，弹对后 practiceWaitDone() 重新 followStart */
       return;
     }
-    if (typeof wfTick === 'function') wfTick(ctx.currentTime - t0);         /* v0.31.0：瀑布流下落音符 */
     follow.raf = raf(tick);
   }
   tick();
@@ -4771,6 +4788,7 @@ var synth = {
   playing:false, pending:false, paused:false, loadToken:0, timer:null, master:null,
   t0:0, base:0,                  // 本次起播的音频基准时钟与起播秒（暂停后恢复跟播要复用）
   timbre:'piano', speed:1, metronome:false, loop:false, loopPass:0,
+  lookahead:1.8, pumpMs:90, lateStarts:0, lateMaxMs:0,
   keyEvs:null                    // v0.30.0：本次试听亮键排程 [{t, e, midi, hand}]（相对 t0）
 };
 
@@ -4927,21 +4945,36 @@ function loadRealFor(ctx, timbre, midis, onTick){
       if (!seen[a]){ seen[a] = 1; anchors.push(a) }
     }
     var total = anchors.length, done = 0, fail = 0, q = anchors.slice();
+    /* v0.68.3：手机端同时解码 4 个 MP3 会和试听抢 CPU；降到 2 路，播放中再隔 35ms 再解下一个，
+       把解码摊平，避免正好在播放密集段落时卡一下。 */
+    var mobile = _isMobileRuntime();
     function worker(){
       if (!q.length) return Promise.resolve();
       var m = q.shift();
-      return loadSample(ctx, timbre, m).then(function(){ done++ }, function(){ fail++ }).then(function(){
+      var gap = (mobile && synth.playing && !synth.paused) ? new Promise(function(r){ setTimeout(r, 35) }) : Promise.resolve();
+      return gap.then(function(){ return loadSample(ctx, timbre, m) }).then(function(){ done++ }, function(){ fail++ }).then(function(){
         if (onTick) onTick(done + fail, total);
         return worker();
       });
     }
     var ws = [];
-    for (i = 0; i < 4; i++) ws.push(worker());
+    var nPar = mobile ? 2 : 4;
+    for (i = 0; i < nPar; i++) ws.push(worker());
     return Promise.all(ws).then(function(){
       if (!done) realOff[timbre] = Date.now() + REAL_OFF_TTL;     /* 整批取不到：先歇 12 秒再试（不是永久拉黑） */
       return done;
     });
   });
+}
+
+/* v0.68.3：移动端用 latencyHint:'playback'——让浏览器选更大更稳的输出缓冲，优先不爆音 / 不断音，
+   而不是最低延迟（试听是长音频播放，几十毫秒延迟无所谓）。不支持选项的老浏览器自动退回默认构造。 */
+function _newAudioCtx(AC){
+  if (!AC) return null;
+  if (_isMobileRuntime()){
+    try { return new AC({ latencyHint: 'playback' }) } catch(e){}
+  }
+  try { return new AC() } catch(e){ return null }
 }
 
 /* 谱子出来后闲时预热：先把默认音色的采样拉进内存，点「试听」就不用等 */
@@ -4950,7 +4983,7 @@ function warmReal(){
   if (!state.notes || !state.notes.length) return;
   var AC = window.AudioContext || window.webkitAudioContext;
   if (!AC) return;
-  if (!audioCtx || audioCtx.state === 'closed'){ try { audioCtx = new AC() } catch(e){ return } }
+  if (!audioCtx || audioCtx.state === 'closed'){ audioCtx = _newAudioCtx(AC); if (!audioCtx) return }
   var mids = [], seen = {}, i, m;
   for (i = 0; i < state.notes.length; i++){
     m = state.notes[i].midi;
@@ -4980,11 +5013,12 @@ function makeClickBuffer(ctx){
   return buf;
 }
 
-function makeImpulse(ctx, seconds, curve){
-  /* 程序化生成混响脉冲响应：指数衰减噪声，省得外挂外部音源文件 */
-  var rate = ctx.sampleRate, len = Math.floor(rate * seconds);
-  var buf = ctx.createBuffer(2, len, rate);
-  for (var ch = 0; ch < 2; ch++){
+function makeImpulse(ctx, seconds, curve, channels){
+  /* 程序化生成混响脉冲响应：指数衰减噪声，省得外挂外部音源文件。
+     v0.68.3：移动端传 channels=1（单声道混响脉冲），卷积 CPU 直接减半，听感几乎一致。 */
+  var rate = ctx.sampleRate, len = Math.floor(rate * seconds), nch = channels || 2;
+  var buf = ctx.createBuffer(nch, len, rate);
+  for (var ch = 0; ch < nch; ch++){
     var d = buf.getChannelData(ch);
     for (var i = 0; i < len; i++){
       var t = i / len;
@@ -4994,8 +5028,10 @@ function makeImpulse(ctx, seconds, curve){
   return buf;
 }
 
-function makeSoftClip(ctx){
-  /* 软限幅：tanh 曲线，超过 0.7 之后逐渐压平，防止大和弦爆音 */
+function makeSoftClip(ctx, oversample){
+  /* 软限幅：tanh 曲线，超过 0.7 之后逐渐压平，防止大和弦爆音。
+     v0.68.3：整条母线做 4x 过采样在手机上很吃 CPU，移动端改用 oversample='none'，
+     桌面仍保留 4x；轻微软削波的混叠在这里听不出来，但省下大量音频线程开销。 */
   var n = 2048, curve = new Float32Array(n);
   for (var i = 0; i < n; i++){
     var x = (i / (n - 1)) * 2 - 1;
@@ -5003,7 +5039,7 @@ function makeSoftClip(ctx){
   }
   var ws = ctx.createWaveShaper();
   ws.curve = curve;
-  ws.oversample = '4x';
+  ws.oversample = oversample || '4x';
   return ws;
 }
 
@@ -5071,7 +5107,7 @@ function togglePlay(){
 function ensureCtx(){
   var AC = window.AudioContext || window.webkitAudioContext;
   if (!AC) return null;
-  if (!audioCtx || audioCtx.state === 'closed'){ audioCtx = new AC(); bank = {}; bankSig = "" }
+  if (!audioCtx || audioCtx.state === 'closed'){ audioCtx = _newAudioCtx(AC); if (!audioCtx) return null; bank = {}; bankSig = "" }
   if (audioCtx.state === 'suspended'){ try { audioCtx.resume() } catch(e){} }
   return audioCtx;
 }
@@ -5688,6 +5724,7 @@ function playNoteSequence(opt){
   setTimeout(beginPlay, 2000);
 
   function startPlayback(){
+  var mobilePerf = _isMobileRuntime();
   var master = ctx.createGain();
   master.gain.setValueAtTime(0.0001, ctx.currentTime);
   master.gain.linearRampToValueAtTime(0.92, ctx.currentTime + 0.16);
@@ -5698,13 +5735,14 @@ function playNoteSequence(opt){
 
   var dry = ctx.createGain(); dry.gain.value = 0.93;
   /* 湿声给足一点：纯干声听起来「涩」，像贴脸弹。真实采样本身带厅堂，所以只补一层
-     长得像音乐厅的尾巴（3.2 s，衰减慢），量到 0.18 不糊。 */
+     长得像音乐厅的尾巴（3.2 s，衰减慢），量到 0.18 不糊。
+     v0.68.3：移动端卷积混响改 2.6 s 单声道 IR，卷积 CPU 减半，避免和弦密集时音频线程掉帧。 */
   var wet = ctx.createGain(); wet.gain.value = 0.18;
-  var conv = ctx.createConvolver(); conv.buffer = makeImpulse(ctx, 3.2, 2.4);
+  var conv = ctx.createConvolver(); conv.buffer = makeImpulse(ctx, mobilePerf ? 2.6 : 3.2, 2.4, mobilePerf ? 1 : 2);
 
   master.connect(dry); dry.connect(comp);
   master.connect(wet); wet.connect(conv); conv.connect(comp);
-  var clip = makeSoftClip(ctx);
+  var clip = makeSoftClip(ctx, mobilePerf ? 'none' : '4x');
   comp.connect(clip); clip.connect(ctx.destination);
 
   /* 左右手各一路音量：练琴时常常要只听一只手，或把左手压下去。
@@ -5786,6 +5824,14 @@ function playNoteSequence(opt){
     var pick = pickSample(ctx, T, tb, e.midi);
     var buf = pick.buf, rate = pick.rate || 1;
     var st = t0 + e.t;
+    /* v0.68.3：如果主线程偶发卡顿把音符排到了过去，AudioContext 会把它们全部叠在「立刻」起音，
+       听起来就是突然糊一下。这里记录迟到的音并把它们稍微错开 4 ms，至少不叠在同一采样点。 */
+    if (st < ctx.currentTime - 0.02){
+      var lateMs = (ctx.currentTime - st) * 1000;
+      synth.lateStarts = (synth.lateStarts || 0) + 1;
+      if (lateMs > (synth.lateMaxMs || 0)) synth.lateMaxMs = Math.round(lateMs);
+    }
+    if (st < ctx.currentTime + 0.004) st = ctx.currentTime + 0.004;
     var noteLen = Math.max(0.06, e.dur);
     var f = 440 * Math.pow(2, (e.midi - 69) / 12);
     var peak = (pick.real ? 0.34 : 0.30) * polyScale * velGain(e.vel) * Math.pow(200 / Math.max(80, f), 0.20);
@@ -5859,6 +5905,12 @@ function playNoteSequence(opt){
   synth.master = master;
   synth.playing = true;
   synth.paused = false;
+  /* v0.68.3：试听调度改为「大提前量 + 高频小步」：手机主线程被画布 / 解码占住时，
+     仍有多秒音符已经排进 Web Audio 时钟，不会因为一次 timer 延迟就断音。
+     桌面 1.8 s / 90 ms，手机 2.6 s / 60 ms；同时记录迟到音符便于回归测试。 */
+  synth.lookahead = mobilePerf ? 2.6 : 1.8;
+  synth.pumpMs = mobilePerf ? 60 : 90;
+  synth.lateStarts = 0; synth.lateMaxMs = 0;
   synth.t0 = t0; synth.base = base;
   var vw = document.getElementById('vkbWrap');
   if (vw && vkb.on && state.notes && state.notes.length) vw.classList.add('sticky');   /* 播放中键盘吸底，翻页也看得见（v0.32.1：关掉后不吸底） */
@@ -5879,9 +5931,9 @@ function playNoteSequence(opt){
       setTimeout(function(){ if (synth.loop && synth.loadToken === ltok) playNoteSequence({ fromBar: ab.a - 1 }) }, 130);
       return;
     }
-    var horizon = ctx.currentTime + 0.9 - t0;
+    var horizon = ctx.currentTime + (synth.lookahead || 1.8) - t0;
     var guard = 0;
-    while (idx < evs.length && evs[idx].t < horizon && guard++ < 400){
+    while (idx < evs.length && evs[idx].t < horizon && guard++ < 1200){
       voice(evs[idx]); idx++;
     }
     if (synth.metronome){
@@ -5905,7 +5957,7 @@ function playNoteSequence(opt){
     }
   }
   pump();
-  synth.timer = setInterval(pump, 100);
+  synth.timer = setInterval(pump, synth.pumpMs || 90);
   }
 }
 
@@ -9942,8 +9994,8 @@ function _applyBackendUI(ok, health){
     v = mv ? mv[0].slice(1) : '';
   }
   if (t){
-    if (ok) t.textContent = 'v' + (v || '0.68.2') + (API_BASE ? ' · 已连接电脑' : ' · 本地后端');
-    else t.textContent = 'v' + (v || '0.68.2') + ' · 手机离线版';
+    if (ok) t.textContent = 'v' + (v || '0.68.3') + (API_BASE ? ' · 已连接电脑' : ' · 本地后端');
+    else t.textContent = 'v' + (v || '0.68.3') + ' · 手机离线版';
     t.title = ok ? ('后端：' + (API_BASE || location.origin)) : '未连接电脑后端，仅本地功能';
   }
   var row = document.getElementById('engineRow');
