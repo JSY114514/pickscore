@@ -14,14 +14,14 @@
 <meta name="mobile-web-app-capable" content="yes">
 <link rel="preconnect" href="https://miaoda.feishu.cn" crossorigin>
 <link rel="stylesheet" href="https://miaoda.feishu.cn/fonts/css2?family=Noto+Serif+SC:wght@500;700;900&family=Noto+Sans+SC:wght@300;400;500;700&display=swap">
-<link rel="stylesheet" href="./style.css?v=0.61.1">
+<link rel="stylesheet" href="./style.css?v=0.62.0">
 </head>
 
 <body>
 <header class="nav">
   <div class="wrap nav-in">
     <div class="brand"><span class="dot"></span>拾谱 <em>PICKSCORE</em></div>
-    <div class="nav-links"><span>把声音变成谱子</span><span id="verTag">v0.61.1</span><button id="btnInstall" class="btn-install" type="button" hidden>安装 App</button></div>
+    <div class="nav-links"><span>把声音变成谱子</span><span id="verTag">v0.62.0</span><button id="btnInstall" class="btn-install" type="button" hidden>安装 App</button></div>
   </div>
 </header>
 
@@ -350,6 +350,7 @@
           <span class="tlab">试听键盘</span>
           <span class="vkb-range" id="vkbRange"></span>
           <span class="vkb-legend"><i class="r"></i>右手<i class="l"></i>左手</span>
+          <span class="vkb-now" id="vkbNow" aria-live="off" title="当前亮起的音 / 刚点的琴键音名">点键看音名</span>
           <em class="vkb-tip" id="vkbTip">试听时亮起正在弹的键 · 点琴键可以试音</em>
           <label class="vkb-chk" title="跟弹练习：起播前 0.8 秒预备（两声预备拍），键盘提前标出下一个要弹的键（下方 HUD 显示下一个音 / 和弦与倒计时、进度条）；跟弹时用电脑键盘、屏幕琴键或已连接的 MIDI 键盘，按拍点实时判定完美 / 不错（附偏快 / 偏慢毫秒数）/ 漏 / 错；可只练右手或左手（另一手伴奏）、打开「等你弹」到音自动停住弹对再继续、点分段热力条循环重练错得多的段落；漏音和错音都能从最早错处一键重练；电脑键盘 Z–M = 低八度，Q–U = 高八度，[ ] 换八度"><input type="checkbox" id="practiceChk"><span>跟弹练习</span></label>
           <label class="vkb-chk" title="显示 / 隐藏试听键盘"><input type="checkbox" id="vkbChk" checked><span>显示键盘</span></label>
@@ -509,7 +510,7 @@
   </section>
 
   <div class="wrap foot">
-    <span>拾谱 PICKSCORE · v0.61.1</span>
+    <span>拾谱 PICKSCORE · v0.62.0</span>
     <span>Transkun 转录（音符 F1 0.988）· 自研简谱渲染 · 双手大谱表与踏板</span>
   </div>
 </main>
@@ -573,7 +574,7 @@
   </div>
 </div>
 
-<script src="./hw.js?v=0.61.1"></script>
-<script src="./app.js?v=0.61.1"></script>
+<script src="./hw.js?v=0.62.0"></script>
+<script src="./app.js?v=0.62.0"></script>
 </body>
 </html>
