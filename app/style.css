@@ -401,6 +401,9 @@ input[type=text]::placeholder{color:var(--faint)}
 .enginerow select option{background:#111621;color:#E9EEF9}
 /* v0.49.0：线程数 / 进程数手动选择 */
 .perfrow{margin-top:12px;padding:13px 16px 12px;border-radius:14px;grid-template-columns:repeat(auto-fit,minmax(170px,220px))}
+/* v0.68.2：离线 / 手机本机复音识别引擎选择（后端在线时隐藏） */
+.polyrow{margin-top:12px;padding:13px 16px 12px;border-radius:14px;grid-template-columns:repeat(auto-fit,minmax(220px,280px))}
+.polyrow .perfnote{font-size:11.5px;line-height:1.62;color:var(--faint)}
 .perfrow .ctl>span{font-size:11.5px}
 .perfnote{grid-column:1/-1;font-size:11.5px;line-height:1.62;color:var(--faint);min-height:1em;display:flex;flex-direction:column;gap:5px}
 .perfnote b{color:var(--muted);font-weight:600}
@@ -1037,8 +1040,9 @@ body.standalone .work{padding-top:18px}
   .probar .pbtn.wide{padding:0 12px;font-size:12.5px;margin-left:auto}
   .probar .ppage{min-width:0;font-size:12px}
   .probar .psep,.probar .pnote{display:none}
-  .propaper{justify-content:flex-start;padding:4px 0 2px}
-  .propaper .pro-page{min-width:640px}
+  /* v0.68.2：手机专业谱面保持可读宽度，外层横向滑动看完整 A4 页（之前 overflow:hidden 会裁掉右半边） */
+  .propaper{justify-content:flex-start;padding:4px 0 8px;overflow-x:auto;-webkit-overflow-scrolling:touch;max-width:100%}
+  .propaper .pro-page{min-width:640px;flex:0 0 auto}
   .pro-empty,.pro-loading{padding:30px 10px;font-size:13px}
 
   /* 曲谱库 */
