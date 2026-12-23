@@ -9555,8 +9555,8 @@ function _applyBackendUI(ok, health){
     v = mv ? mv[0].slice(1) : '';
   }
   if (t){
-    if (ok) t.textContent = 'v' + (v || '0.68.0') + (API_BASE ? ' · 已连接电脑' : ' · 本地后端');
-    else t.textContent = 'v' + (v || '0.68.0') + ' · 手机离线版';
+    if (ok) t.textContent = 'v' + (v || '0.68.1') + (API_BASE ? ' · 已连接电脑' : ' · 本地后端');
+    else t.textContent = 'v' + (v || '0.68.1') + ' · 手机离线版';
     t.title = ok ? ('后端：' + (API_BASE || location.origin)) : '未连接电脑后端，仅本地功能';
   }
   var row = document.querySelector('.enginerow');
