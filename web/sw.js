@@ -1,24 +1,35 @@
-/* 拾谱 PICKSCORE · v0.67.1 手机 PWA Service Worker
-   静态资源：先用缓存秒开，同时后台拉新；断网也能看谱 / 试听 / 跟弹。
+/* 拾谱 PICKSCORE · v0.68.0 手机 PWA Service Worker
+   静态资源：先用缓存秒开，同时后台拉新；断网也能看谱 / 本地复音识别 / 真实音色试听 / 跟弹。
    后端接口与分享页一律不拦截（有后端时仍走实时接口）。 */
-const CACHE_NAME = 'pickscore-pwa-v0.67.1';
+const CACHE_NAME = 'pickscore-pwa-v0.68.0';
 const SCOPE = new URL('./', self.location.href).href;
 const ASSETS = [
   SCOPE,
   SCOPE + 'index.html',
-  SCOPE + 'style.css?v=0.67.1',
-  SCOPE + 'hw.js?v=0.67.1',
+  SCOPE + 'style.css?v=0.68.0',
+  SCOPE + 'hw.js?v=0.68.0',
   SCOPE + 'detect-worker.js',
-  SCOPE + 'app.js?v=0.67.1',
+  SCOPE + 'bp-worker.js',
+  SCOPE + 'app.js?v=0.68.0',
   SCOPE + 'manifest.webmanifest',
-  SCOPE + 'vendor/abcjs-basic-min.js?v=0.67.1',
+  SCOPE + 'vendor/abcjs-basic-min.js?v=0.68.0',
   /* v0.65.0：verovio（7.4 MB）改为首次切「专业谱面」时按需缓存，
      避免首次安装 Service Worker 卡在大文件下载上，装完立刻断网也能秒开主界面。 */
-  SCOPE + 'vendor/qrcode.min.js?v=0.67.1',
+  SCOPE + 'vendor/qrcode.min.js?v=0.68.0',
+  /* v0.68.0：本地复音识别（onnxruntime-web WASM + Basic Pitch 模型）离线可用 */
+  SCOPE + 'vendor/ort/ort.wasm.min.js?v=0.68.0',
+  SCOPE + 'vendor/ort/ort-wasm-simd.wasm',
+  SCOPE + 'vendor/bp/nmp.onnx',
   SCOPE + 'icons/icon-192.png',
   SCOPE + 'icons/icon-512.png',
   SCOPE + 'icons/apple-touch-icon.png'
 ];
+/* v0.68.0：离线真实音色样本（5 音色 × 30 锚点，MP3 共约 3.5 MB），装完即可断网试听 */
+const SAMPLE_T = ['piano', 'epiano', 'strings', 'guzheng', 'musicbox'];
+const SAMPLE_A = [21, 24, 27, 30, 33, 36, 39, 42, 45, 48, 51, 54, 57, 60, 63, 66, 69, 72, 75, 78, 81, 84, 87, 90, 93, 96, 99, 102, 105, 108];
+SAMPLE_T.forEach(function (t) {
+  SAMPLE_A.forEach(function (a) { ASSETS.push(SCOPE + 'samples/' + t + '/' + a + '.mp3'); });
+});
 
 self.addEventListener('install', function (ev) {
   ev.waitUntil(

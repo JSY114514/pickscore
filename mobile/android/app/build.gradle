@@ -13,8 +13,8 @@ android {
         applicationId "com.pickscore.app"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 6701
-        versionName "0.67.1"
+        versionCode 6800
+        versionName "0.68.0"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.

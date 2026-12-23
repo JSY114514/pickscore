@@ -52,6 +52,7 @@ PWA_MAP = [
     ("web/sw.js", "app/sw.js"),
     ("web/hw.js", "app/hw.js"),
     ("web/detect-worker.js", "app/detect-worker.js"),
+    ("web/bp-worker.js", "app/bp-worker.js"),
     ("web/vendor/abcjs-basic-min.js", "app/vendor/abcjs-basic-min.js"),
     ("web/vendor/qrcode.min.js", "app/vendor/qrcode.min.js"),
     ("web/vendor/verovio-toolkit-wasm.js", "app/vendor/verovio-toolkit-wasm.js"),
@@ -59,6 +60,27 @@ PWA_MAP = [
     ("web/icons/icon-512.png", "app/icons/icon-512.png"),
     ("web/icons/apple-touch-icon.png", "app/icons/apple-touch-icon.png"),
 ]
+# v0.68.0：手机离线复音识别（ORT WASM + Basic Pitch 模型）与离线真实音色样本，
+# 目录内所有文件递归同步到 gh-pages 的 app/ 下（Capacitor 的 webDir=../web 会自动带上）。
+PWA_DIRS = [
+    ("web/vendor/ort", "app/vendor/ort"),
+    ("web/vendor/bp", "app/vendor/bp"),
+    ("web/samples", "app/samples"),
+]
+
+
+def pwa_map_entries():
+    items = list(PWA_MAP)
+    for src_dir, dest_dir in PWA_DIRS:
+        base = ROOT / src_dir
+        if not base.is_dir():
+            continue
+        for p in sorted(base.rglob("*")):
+            if p.is_file() and not p.name.startswith("."):
+                rel = str(p.relative_to(ROOT)).replace("\\", "/")
+                sub = str(p.relative_to(base)).replace("\\", "/")
+                items.append((rel, dest_dir + "/" + sub))
+    return items
 
 
 def log(msg: str, color: str | None = None) -> None:
@@ -379,7 +401,7 @@ def publish_pwa(gh: GitHub, ver: str) -> None:
     if r.status_code >= 400:
         raise RuntimeError(f"读取 gh-pages 失败: {r.status_code}")
     changed = 0
-    for src_rel, dest in PWA_MAP:
+    for src_rel, dest in pwa_map_entries():
         src = ROOT / src_rel
         data = src.read_bytes()
         local_sha = git_blob_sha(src)

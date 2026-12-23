@@ -1766,7 +1766,7 @@ function _detectFramesSync(data, sr, frame, hop, total, onProgress){
   }
   return frames;
 }
-async function detectAudio(audioBuffer, onProgress){
+async function detectAudioMono(audioBuffer, onProgress){
   var data = audioBuffer.getChannelData(0);
   var sr = audioBuffer.sampleRate;
   var frame = 2048, hop = 1024;
@@ -1846,6 +1846,189 @@ async function detectAudio(audioBuffer, onProgress){
   }).sort(function(a,b){ return a.start - b.start });
 
   return { notes: unitNotes, bpm: bpm };
+}
+
+/* ---------- 3A. v0.68.0 本地复音识别（Basic Pitch ONNX + onnxruntime-web WASM） ----------
+   手机离线 / 后端不在时，不再只认一条单旋律：Basic Pitch 一次输出 88 键复音起音，
+   和弦、左右手同时发声都能上谱。模型与 WASM 都在本地（vendor/bp、vendor/ort），
+   不联网、不上传音频；推理在独立 Worker 里跑，取消时直接 terminate，是立即生效的。
+   模型 / WASM 加载失败（老设备、缓存缺资源）才静默回退到下面的单声部自相关识别。 */
+var BP_MAX_SEC = 360;
+var _bp = { worker: null, seq: 0, cur: null };
+
+function _bpMakeWorker(){
+  if (_bp.worker) return _bp.worker;
+  var w = new Worker('./bp-worker.js');
+  w.onmessage = function(ev){
+    var m = ev.data || {}, cur = _bp.cur;
+    if (!cur || m.id !== cur.id) return;
+    if (m.type === 'progress'){
+      if (cur.onProgress){
+        if (m.phase === 'init') cur.onProgress(0.16, '加载本地复音模型…');
+        else if (m.total > 0){
+          var frac = Math.max(0, Math.min(1, m.done / m.total));
+          cur.onProgress(0.18 + 0.64 * frac, '本地复音识别（Basic Pitch）' + m.done + '/' + m.total + ' 段…');
+        }
+      }
+    } else if (m.type === 'done'){
+      _bp.cur = null;
+      cur.resolve(m.notes || []);
+    } else if (m.type === 'cancelled'){
+      _bp.cur = null;
+      var ce = new Error('已取消'); ce.cancelled = true;
+      cur.reject(ce);
+    } else if (m.type === 'error'){
+      _bp.cur = null;
+      try { w.terminate() } catch (e) {}
+      if (_bp.worker === w) _bp.worker = null;
+      cur.reject(new Error(m.message || '本地复音识别失败'));
+    }
+  };
+  w.onerror = function(e){
+    var cur = _bp.cur; _bp.cur = null;
+    try { w.terminate() } catch (_) {}
+    if (_bp.worker === w) _bp.worker = null;
+    if (cur) cur.reject(new Error((e && e.message) || '复音识别线程启动失败'));
+  };
+  _bp.worker = w;
+  return w;
+}
+/* 立即取消：终止 Worker（正在跑的 WASM 推理一并停掉），下次识别自动重建 */
+function bpAbort(){
+  var cur = _bp.cur; _bp.cur = null;
+  if (_bp.worker){ try { _bp.worker.terminate() } catch (e) {} _bp.worker = null; }
+  if (cur){ var e = new Error('已取消'); e.cancelled = true; cur.reject(e); }
+  return !!cur;
+}
+
+/* 解码后的音频（任意采样率 / 声部）→ 22.05 kHz 单声道，最多取前 6 分钟 */
+function _bpResample(audioBuffer, onProgress){
+  return new Promise(function(resolve, reject){
+    var OAC = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+    if (!OAC) { reject(new Error('浏览器不支持 OfflineAudioContext')); return; }
+    var dur = Math.min(audioBuffer.duration, BP_MAX_SEC);
+    var len = Math.max(1, Math.ceil(dur * 22050));
+    var oc;
+    try { oc = new OAC(1, len, 22050); } catch (e) { reject(e); return; }
+    var src = oc.createBufferSource();
+    src.buffer = audioBuffer;
+    src.connect(oc.destination);
+    try { src.start(0, 0, dur) } catch (e) { try { src.start(0) } catch (e2) {} }
+    if (onProgress) onProgress(0.12, '重采样音频…');
+    oc.oncomplete = function(ev){
+      try { resolve(ev.renderedBuffer.getChannelData(0).slice()) }
+      catch (e) { reject(e); }
+    };
+    try { oc.startRendering().catch(reject) } catch (e) { reject(e); }
+  });
+}
+
+function bpDetectRaw(audioBuffer, onProgress, isCancelled){
+  return _bpResample(audioBuffer, onProgress).then(function(data){
+    if (isCancelled && isCancelled()){
+      var ce = new Error('已取消'); ce.cancelled = true; throw ce;
+    }
+    if (onProgress) onProgress(0.15, '加载本地复音模型…');
+    return new Promise(function(resolve, reject){
+      var w;
+      try { w = _bpMakeWorker(); } catch (e) { reject(e); return; }
+      var id = ++_bp.seq;
+      _bp.cur = { id: id, resolve: resolve, reject: reject, onProgress: onProgress };
+      try {
+        w.postMessage({ type: 'detect', id: id, data: data }, [data.buffer]);
+      } catch (e) {
+        _bp.cur = null;
+        reject(e);
+      }
+    });
+  });
+}
+
+/* 速度估计：起音时刻在「拍 / 半拍 / 十六分」网格上的圆周集中度，
+   再用 100 BPM 附近的先验抑制 50/200 这种成倍误判。 */
+function _bpCircularR(times, period){
+  var n = times.length;
+  if (!n || period <= 0) return 0;
+  var sc = 0, ss = 0, w = 2 * Math.PI / period;
+  for (var i = 0; i < n; i++){ sc += Math.cos(times[i] * w); ss += Math.sin(times[i] * w); }
+  return Math.sqrt(sc * sc + ss * ss) / n;
+}
+function _bpEstimateBpm(rawNotes){
+  var ts = [], seen = {};
+  rawNotes.forEach(function(n){
+    var k = Math.round(n.startSec * 1000);
+    if (k >= 0 && !seen[k]){ seen[k] = 1; ts.push(n.startSec); }
+  });
+  ts.sort(function(a, b){ return a - b });
+  // 45ms 内的起音合并成一个「时刻」，和弦只算一次
+  var cl = [];
+  for (var i = 0; i < ts.length; i++){
+    if (!cl.length || ts[i] - cl[cl.length - 1] > 0.045) cl.push(ts[i]);
+  }
+  if (cl.length < 2) return 100;
+  var best = 100, bestScore = -1;
+  for (var bpm = 55; bpm <= 180; bpm++){
+    var beat = 60 / bpm;
+    var s = 0.55 * _bpCircularR(cl, beat) + 0.30 * _bpCircularR(cl, beat / 2) + 0.15 * _bpCircularR(cl, beat / 4);
+    var pr = Math.exp(-0.5 * Math.pow(Math.log(bpm / 100) / Math.LN2 / 0.55, 2));
+    s *= (0.35 + 0.65 * pr);
+    if (s > bestScore){ bestScore = s; best = bpm; }
+  }
+  return best;
+}
+
+/* 原始复音事件 → 十六分网格上的 {start,dur,midi}；同刻多音就是和弦 */
+function _bpQuantize(rawNotes){
+  if (!rawNotes.length) return { notes: [], bpm: 100 };
+  var bpm = _bpEstimateBpm(rawNotes);
+  var unit = 60 / bpm / 4;
+  var t0 = rawNotes[0].startSec;
+  rawNotes.forEach(function(n){ if (n.startSec < t0) t0 = n.startSec });
+  var idx = {}, notes = [];
+  rawNotes.forEach(function(n){
+    var s = Math.max(0, Math.round((n.startSec - t0) / unit));
+    var d = Math.max(1, Math.round(n.durSec / unit));
+    var key = s + '|' + n.midi;
+    if (idx[key] !== undefined){
+      if (d > notes[idx[key]].dur) notes[idx[key]].dur = d;
+    } else {
+      idx[key] = notes.length;
+      notes.push({ start: s, dur: d, midi: n.midi });
+    }
+  });
+  notes.sort(function(a, b){ return a.start - b.start || a.midi - b.midi });
+  // 同音高的前一个音不要盖住后一个音的起点（量化取整可能让延音多出一格）
+  var lastByMidi = {};
+  for (var i = notes.length - 1; i >= 0; i--){
+    var nt = notes[i];
+    if (lastByMidi[nt.midi] !== undefined){
+      var maxDur = lastByMidi[nt.midi] - nt.start;
+      if (maxDur >= 1 && nt.dur > maxDur) nt.dur = maxDur;
+    }
+    lastByMidi[nt.midi] = nt.start;
+  }
+  return { notes: notes, bpm: bpm };
+}
+
+async function detectAudio(audioBuffer, onProgress, isCancelled){
+  try {
+    var raw = await bpDetectRaw(audioBuffer, onProgress, isCancelled);
+    if (isCancelled && isCancelled()){ var ce0 = new Error('已取消'); ce0.cancelled = true; throw ce0; }
+    if (!raw.length) throw new Error('模型未检出音符');
+    if (onProgress) onProgress(0.86, '整理音符与节奏…');
+    var packed = _bpQuantize(raw);
+    if (!packed.notes.length) throw new Error('模型未检出音符');
+    if (onProgress) onProgress(0.95, '排版中…');
+    return { notes: packed.notes, bpm: packed.bpm, engine: 'poly' };
+  } catch (e){
+    if (e && e.cancelled) throw e;
+    if (isCancelled && isCancelled()){ var ce1 = new Error('已取消'); ce1.cancelled = true; throw ce1; }
+    console.warn('[拾谱] 本地复音识别不可用，回退单声部：', e);
+    if (onProgress) onProgress(0.15, '复音模型不可用，回退单声部识别…');
+    var r = await detectAudioMono(audioBuffer, onProgress);
+    r.engine = 'mono';
+    return r;
+  }
 }
 
 /* ---------- 4. 音符 → ABC ---------- */
@@ -4486,7 +4669,10 @@ function midiName(m){ return FLAT_NAME[((m % 12) + 12) % 12] + (Math.floor(m / 1
 function anchorUrls(timbre, a){
   var sp = SAMPLER[timbre] || SAMPLER.piano, out = [];
   var oct = Math.floor(a / 12) - 1, pc = ((a % 12) + 12) % 12;
-  /* 同源本地音色优先（v0.23.0）：本地后端用 SoundFont 渲染同一套锚点样本（3 个半音一个），
+  /* v0.68.0：随安装包 / PWA 分发的离线真实音色优先（MP3，5 音色 × 30 锚点），
+     手机断网、无后端也能用真实乐器采样，不再退回合成音。 */
+  out.push('./samples/' + timbre + '/' + a + '.mp3');
+  /* 同源本地音色次之（v0.23.0）：本地后端用 SoundFont 渲染同一套锚点样本（3 个半音一个），
      毫秒级到手；纯静态托管 / 后端没装音色库时 404，自动接着走下面的外网地址。 */
   out.push(apiUrl('/api/sample/') + encodeURIComponent(timbre) + '/' + a);
   if (sp.engine === 'salamander'){
@@ -9193,7 +9379,8 @@ function cancelActiveJob(msg){
     if (c.ctl.xhr){ try{ c.ctl.xhr.abort() }catch(e){} c.ctl.xhr = null; }
     if (c.abort){ try{ c.abort() }catch(e){} }
     if (c.item && c.item.status === 'running') c.item.status = 'cancelled';
-    postCancel(c.job);
+    /* v0.68.0：本地识别任务没有后端作业号，不需要也不应该去 POST /api/cancel */
+    if (!c.job || String(c.job).indexOf('local') !== 0) postCancel(c.job);
   }
   stopPipe();
   showCancelBtn(false);
@@ -9295,7 +9482,7 @@ function finish(notes, opt){
   document.getElementById('mBpm').textContent = state.bpm;
   var sec = maxEnd * (60 / state.bpm) / gsub();
   document.getElementById('mDur').textContent = sec.toFixed(1) + ' 秒';
-  document.getElementById('mEngine').textContent = '本地识别';
+  document.getElementById('mEngine').textContent = opt.engine || '本地识别';
   document.getElementById('mCost').textContent = '—';
   state.jianpuSvg = null;                       // 本地结果用简易简谱渲染
   state.lyrics = '';                            // v0.39.0：本地 / MIDI 结果不带上一首的歌词与曲式记号
@@ -9368,8 +9555,8 @@ function _applyBackendUI(ok, health){
     v = mv ? mv[0].slice(1) : '';
   }
   if (t){
-    if (ok) t.textContent = 'v' + (v || '0.67.1') + (API_BASE ? ' · 已连接电脑' : ' · 本地后端');
-    else t.textContent = 'v' + (v || '0.67.1') + ' · 手机离线版';
+    if (ok) t.textContent = 'v' + (v || '0.68.0') + (API_BASE ? ' · 已连接电脑' : ' · 本地后端');
+    else t.textContent = 'v' + (v || '0.68.0') + ' · 手机离线版';
     t.title = ok ? ('后端：' + (API_BASE || location.origin)) : '未连接电脑后端，仅本地功能';
   }
   var row = document.querySelector('.enginerow');
@@ -9482,7 +9669,7 @@ function disconnectBackend(){
 /* ---------- 9.6 连接电脑后端 / 局域网二维码 ---------- */
 function _serverStatusText(ok){
   if (ok) return '已连接电脑后端：' + (API_BASE || location.origin) + ' · 全部电脑端功能已解锁';
-  return '未连接：当前是手机离线版（仅本机曲库 / 本地 MIDI / 单声部识别 / 试听跟弹）';
+  return '未连接：当前是手机离线版（本机曲库 / 本地 MIDI / 本地复音识别 / 离线真实音色试听跟弹）';
 }
 function _updateServerModalStatus(ok, msg, isErr){
   var st = document.getElementById('srvState');
@@ -10039,19 +10226,38 @@ async function runAudioItem(item){
     hideProgress();
     return { ok: true, data: data };
   } else {
-    setProgress(0.08, '解码音频…');
-    var AC = window.AudioContext || window.webkitAudioContext;
-    var tmp = new AC();
-    var ab = await tmp.decodeAudioData(await file.arrayBuffer());
-    drawWave(ab);
-    setProgress(0.15, '分析音高（这一步慢一点）…');
-    await new Promise(function(r){ setTimeout(r, 30) });
-    var res = await detectAudio(ab, function(p, l){ setProgress(p, l || '分析音高…') });
-    setProgress(0.95, '排版中…');
-    finish(res.notes, { title: name, bpm: res.bpm });
-    hideProgress();
-    try { tmp.close() } catch (e) {}
-    return { ok: true, local: true };
+    /* v0.68.0：本地复音识别也走统一取消通道：队列「停止」/ 取消按钮 → 立刻 terminate Worker */
+    JOB.seq++;
+    var mySeqL = JOB.seq;
+    var ctlL = { xhr: null, cancelled: false };
+    var jobL = 'local' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
+    JOB.cur = { job: jobL, ctl: ctlL, abort: function(){ try { bpAbort() } catch (e) {} }, item: item };
+    showCancelBtn(true);
+    var staleL = function(){ return mySeqL !== JOB.seq || ctlL.cancelled || item.status === 'cancelled' };
+    var tmp = null;
+    try {
+      setProgress(0.06, '解码音频…');
+      var AC = window.AudioContext || window.webkitAudioContext;
+      tmp = new AC();
+      var ab = await tmp.decodeAudioData(await file.arrayBuffer());
+      if (staleL()) return { cancelled: true };
+      drawWave(ab);
+      setProgress(0.12, '本地复音识别（首次加载模型稍慢）…');
+      await new Promise(function(r){ setTimeout(r, 30) });
+      var res = await detectAudio(ab, function(p, l){ if (!staleL()) setProgress(p, l || '本地复音识别…') }, staleL);
+      if (staleL()) return { cancelled: true };
+      setProgress(0.95, '排版中…');
+      finish(res.notes, { title: name, bpm: res.bpm,
+                          engine: res.engine === 'poly' ? '本地复音识别' : '本地单声部识别' });
+      hideProgress();
+      return { ok: true, local: true };
+    } catch (e){
+      if ((e && e.cancelled) || staleL()) return { cancelled: true };
+      throw e;
+    } finally {
+      if (JOB.cur && JOB.cur.job === jobL){ JOB.cur = null; showCancelBtn(false); }
+      try { if (tmp && tmp.close) tmp.close() } catch (e) {}
+    }
   }
 }
 function handleFiles(list){
@@ -10205,11 +10411,12 @@ async function handleFile(file){
       var tmp = new AC();
       var ab = await tmp.decodeAudioData(await file.arrayBuffer());
       drawWave(ab);
-      setProgress(0.15, '分析音高（这一步慢一点）…');
+      setProgress(0.15, '本地复音识别（首次加载模型稍慢）…');
       await new Promise(function(r){ setTimeout(r, 30) });
-      var res = await detectAudio(ab, function(p, l){ setProgress(p, l || '分析音高…') });
+      var res = await detectAudio(ab, function(p, l){ setProgress(p, l || '本地复音识别…') });
       setProgress(0.95, '排版中…');
-      finish(res.notes, { title: name, bpm: res.bpm });
+      finish(res.notes, { title: name, bpm: res.bpm,
+                          engine: res.engine === 'poly' ? '本地复音识别' : '本地单声部识别' });
       hideProgress();
       try{ tmp.close() }catch(e){}
     }
