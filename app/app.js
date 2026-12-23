@@ -76,7 +76,19 @@ function _savedBackendUrl(){
 /* v0.65.0：beforeinstallprompt 可能在 app.js 加载完、abcjs 还没就绪时就触发；
    必须在脚本解析阶段立刻接住，否则变成「只能手动添加到主屏幕的快捷方式」。 */
 var _pwaDeferredPrompt = null;
+/* v0.66.0：原生 App（Capacitor Android / iOS）里不显示「安装 App」，
+   也不再注册 Service Worker（本地资源由原生壳直接提供，属于真正的独立 App）。 */
+function _isNativeApp(){
+  try {
+    var c = window.Capacitor;
+    if (!c) return false;
+    if (typeof c.isNativePlatform === 'function') return !!c.isNativePlatform();
+    if (typeof c.getPlatform === 'function') return c.getPlatform() !== 'web';
+  } catch (e) {}
+  return false;
+}
 function _pwaIsStandalone(){
+  if (_isNativeApp()) return true;
   try {
     return !!((window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) ||
               navigator.standalone === true);
@@ -9290,6 +9302,9 @@ var _PROBE_PROMISE = null;
 
 function _backendMixedBlocked(u){
   if (!/^http:\/\//i.test(String(u || ''))) return false;
+  /* v0.66.0：原生 App 的 WebView 已开启 mixedContent + usesCleartextTraffic，
+     可以直接连电脑局域网的 http://IP:8000，不受浏览器 HTTPS 混合内容限制。 */
+  if (_isNativeApp()) return false;
   if (location.protocol !== 'https:') return false;
   try {
     var h = new URL(u).hostname;
@@ -9331,8 +9346,8 @@ function _applyBackendUI(ok, health){
     v = mv ? mv[0].slice(1) : '';
   }
   if (t){
-    if (ok) t.textContent = 'v' + (v || '0.65.0') + (API_BASE ? ' · 已连接电脑' : ' · 本地后端');
-    else t.textContent = 'v' + (v || '0.65.0') + ' · 手机离线版';
+    if (ok) t.textContent = 'v' + (v || '0.66.0') + (API_BASE ? ' · 已连接电脑' : ' · 本地后端');
+    else t.textContent = 'v' + (v || '0.66.0') + ' · 手机离线版';
     t.title = ok ? ('后端：' + (API_BASE || location.origin)) : '未连接电脑后端，仅本地功能';
   }
   var row = document.querySelector('.enginerow');
@@ -9484,8 +9499,12 @@ function openServerModal(){
   if (title) title.textContent = (_isMobileViewport() || API_BASE) ? '连接电脑后端' : '手机连接电脑后端';
   var tip = document.getElementById('srvTip');
   if (tip){
-    tip.innerHTML = '<b>同一 Wi-Fi：</b>电脑端启动拾谱后点「手机连接」，会显示局域网地址和二维码；手机浏览器直接打开该地址，就等于电脑完整版。<br>' +
-      '<b>已装 PWA：</b>在上面填局域网地址或 HTTPS 隧道地址，连上后改谱 / 指法 / 分谱 / 专业谱面 / 分享 / 高质量转谱全部解锁。';
+    if (_isNativeApp()){
+      tip.innerHTML = '<b>原生 App：</b>电脑端启动拾谱后点「手机连接」，会显示局域网地址和二维码（例如 http://192.168.1.23:8000）。在上面填入该地址并连接，手机 App 就能用电脑算力转谱、改谱、指法、分谱、专业谱面和分享；连过一次后会自动记住，电脑关机时 App 自动回到离线模式。<br><b>注意：</b>手机和电脑要在同一个 Wi-Fi 下，电脑防火墙需允许 8000 端口。';
+    } else {
+      tip.innerHTML = '<b>同一 Wi-Fi：</b>电脑端启动拾谱后点「手机连接」，会显示局域网地址和二维码；手机浏览器直接打开该地址，就等于电脑完整版。<br>' +
+        '<b>已装 PWA：</b>在上面填局域网地址或 HTTPS 隧道地址，连上后改谱 / 指法 / 分谱 / 专业谱面 / 分享 / 高质量转谱全部解锁。';
+    }
   }
   _updateServerModalStatus(BACKEND_OK === true);
   var box = document.getElementById('srvLanBox');
@@ -9509,7 +9528,7 @@ function openServerModal(){
   var op = document.getElementById('srvOpen');
   if (op){ op.hidden = true; op.dataset.url = ''; }
   var tl = document.getElementById('srvTip');
-  if (tl && !BACKEND_OK) tl.innerHTML += '<br><b>提示：</b>如果当前页面是 HTTPS（如 GitHub Pages 安装的 PWA），浏览器会拦截 HTTP 局域网地址；此时填进地址点连接后，按提示点「在浏览器打开局域网版」即可。';
+  if (tl && !BACKEND_OK && !_isNativeApp()) tl.innerHTML += '<br><b>提示：</b>如果当前页面是 HTTPS（如 GitHub Pages 安装的 PWA），浏览器会拦截 HTTP 局域网地址；此时填进地址点连接后，按提示点「在浏览器打开局域网版」即可。';
 }
 function closeServerModal(){
   var mask = document.getElementById('srvMask');
@@ -11534,7 +11553,35 @@ function initUI(){
   bindJpEdit();                                      /* v0.36.0：点简谱改谱 */
   bindEditKeys();                                    /* v0.36.0：改谱键盘快捷键 */
   initPwa();                                         /* v0.46.0：手机 PWA 安装入口 + 离线 Service Worker */
+  initNativeShell();                                 /* v0.66.0：原生 App 返回键先关弹窗，再退出 */
   window.__psReady = true;                           /* v0.61.1：交互（上传 / 改谱 / 试听）全部绑定完毕，自动化测试据此等待 */
+}
+
+/* v0.66.0 原生 App（Capacitor）：安卓实体返回键 / 手势返回先关弹窗或面板，没有可关的才退出 App。 */
+function initNativeShell(){
+  if (!_isNativeApp()) return;
+  try {
+    var C = window.Capacitor || {};
+    var AppPlugin = (C.Plugins && C.Plugins.App) || null;
+    if (!AppPlugin || !AppPlugin.addListener) return;
+    AppPlugin.addListener('backButton', function(){
+      var closed = false;
+      function closeIf(id, fn){
+        var el = document.getElementById(id);
+        if (el && !el.hidden){ closed = true; try { fn(el); } catch (e) { el.hidden = true; } }
+      }
+      closeIf('recMask', function(el){
+        el.hidden = true;
+        var b = document.getElementById('recCancel'); if (b) b.click();
+      });
+      closeIf('shareMask', function(){ if (typeof closeShareModal === 'function') closeShareModal(); });
+      closeIf('jpPubMask', function(){ if (typeof closeJpPub === 'function') closeJpPub(); });
+      closeIf('srvMask', function(){ if (typeof closeServerModal === 'function') closeServerModal(); });
+      closeIf('midiPanel', function(el){ el.hidden = true; });
+      if (closed) return;
+      try { if (AppPlugin.exitApp) AppPlugin.exitApp(); } catch (e) {}
+    });
+  } catch (e) {}
 }
 
 /* v0.46.0 手机 PWA：
@@ -11544,7 +11591,9 @@ function initUI(){
 var _pwaPromptSeen = false;
 function initPwa(){
   var standalone = _pwaIsStandalone();
+  var nativeApp = _isNativeApp();
   if (standalone) document.body.classList.add('standalone');
+  if (nativeApp) document.body.classList.add('native-app');
   var bi = document.getElementById('btnInstall');
   if (bi){
     if (standalone) bi.hidden = true;
@@ -11572,7 +11621,7 @@ function initPwa(){
       });
     }
   }
-  if ('serviceWorker' in navigator){
+  if ('serviceWorker' in navigator && !nativeApp){
     try {
       navigator.serviceWorker.register('./sw.js').then(function(reg){
         try { reg.update(); } catch (e) {}
