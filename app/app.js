@@ -3096,7 +3096,10 @@ function staffWidth(){
   var host = document.getElementById('staffView');
   var w = host ? host.clientWidth : 0;
   if (!w){ w = document.querySelector('#paper') ? document.querySelector('#paper').clientWidth - 40 : 900 }
-  return Math.max(520, Math.min(1100, w - 16));
+  /* v0.68.5：手机不再把谱面硬撑到 520 宽再缩回去（那会把音符压成小蚂蚁），
+     用真实可用宽度排版，音符能大一圈。 */
+  var minW = (window.innerWidth <= 640) ? 280 : 520;
+  return Math.max(minW, Math.min(1100, w - 16));
 }
 
 /* 点谱面：abcelem.startChar 是这一页 ABC 字符串里的字符位置。
@@ -3202,6 +3205,8 @@ function paintPage(el){
       }
     });
     fitAbcSvg(el);
+    /* v0.68.5：占位用的 minHeight 200px 必须在排完后清掉，否则每页下面空一大截把谱面拉得很长 */
+    el.style.minHeight = '';
     el._vis = (vis && vis[0]) || null;
     indexPageBars(el, el._vis);          /* 记下每小节的位置，播放时要用 */
   } catch(e){
@@ -3218,7 +3223,9 @@ function renderScore(abc){
   if (scoreObserver){ scoreObserver.disconnect(); scoreObserver = null }
   host.innerHTML = '';
   // 大谱表一行占两条五线，横放 4 小节刚好；单声部的老谱面还是 8 小节
-  var per = /^V:2/m.test(abc) ? 4 : 8;
+  // v0.68.5：手机屏窄，大谱表每页 2 小节、单声部 4 小节，音符不挤、读谱更清楚
+  var mob = window.innerWidth <= 640;
+  var per = /^V:2/m.test(abc) ? (mob ? 2 : 4) : (mob ? 4 : 8);
   pageMeta = splitAbcPages(abc, per);
   scoreWidth = staffWidth();
 
@@ -3227,11 +3234,12 @@ function renderScore(abc){
     d.className = 'score-page';
     d._abc = pm.abc;
     d._pg = pm;
-    d.style.minHeight = '200px';
+    /* v0.68.5：手机每页只有 2 小节，全部立即排完；避免懒加载占位高度 200px 与真实高度不一致造成上下乱跳 */
+    d.style.minHeight = mob ? '' : '200px';
     host.appendChild(d);
   });
 
-  if (!('IntersectionObserver' in window)){
+  if (!('IntersectionObserver' in window) || mob){
     pageMeta.forEach(function(_p, i){ paintPage(host.children[i]) });
     if (typeof vkbRender === 'function'){ try { vkbRender() } catch(e){} }   /* v0.30.0：试听键盘按新谱音频域重画 */
     if (typeof practiceScoreChanged === 'function'){ try { practiceScoreChanged() } catch(e){} }   /* v0.45.0：换谱刷新最佳成绩 */
@@ -9994,8 +10002,8 @@ function _applyBackendUI(ok, health){
     v = mv ? mv[0].slice(1) : '';
   }
   if (t){
-    if (ok) t.textContent = 'v' + (v || '0.68.4') + (API_BASE ? ' · 已连接电脑' : ' · 本地后端');
-    else t.textContent = 'v' + (v || '0.68.4') + ' · 手机离线版';
+    if (ok) t.textContent = 'v' + (v || '0.68.5') + (API_BASE ? ' · 已连接电脑' : ' · 本地后端');
+    else t.textContent = 'v' + (v || '0.68.5') + ' · 手机离线版';
     t.title = ok ? ('后端：' + (API_BASE || location.origin)) : '未连接电脑后端，仅本地功能';
   }
   var row = document.getElementById('engineRow');
