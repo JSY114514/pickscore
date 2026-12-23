@@ -519,7 +519,7 @@ def build_windows(ver: str) -> dict:
     # v0.67.1：使用说明与启动脚本以 tools/pack_assets 为源（修掉乱码与过时的手机端说明）
     pack_assets = ROOT / "tools" / "pack_assets"
     if pack_assets.is_dir():
-        for name in ("使用说明.txt", "启动拾谱.bat", "创建桌面快捷方式.bat"):
+        for name in ("使用说明.txt", "启动拾谱.bat", "创建桌面快捷方式.bat", "拾谱.ico"):
             srcp = pack_assets / name
             if srcp.exists():
                 shutil.copy2(srcp, PACK_DIR / name)

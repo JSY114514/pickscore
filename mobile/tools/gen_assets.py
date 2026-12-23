@@ -1,15 +1,72 @@
 # -*- coding: utf-8 -*-
-"""从 web/icons/icon-512.png 生成 Android 启动图标与启动图（配色 #070A12）。"""
+"""从 web/icons/icon-512.png 生成 Android 启动图标与启动图（v0.68.1）。
+
+图标：与主按钮一致的渐变色底 + 白色「拾」；
+自适应图标（Android 8+）背景用渐变位图、前景只放「拾」字形，避免再次套一层圆角方块。
+"""
 import os
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageFilter
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = os.path.join(os.path.dirname(ROOT), "web", "icons", "icon-512.png")
 RES = os.path.join(ROOT, "android", "app", "src", "main", "res")
 BG = (7, 10, 18, 255)
+C1 = (111, 227, 196)
+C2 = (140, 180, 255)
 icon = Image.open(SRC).convert("RGBA")
+FONT_CANDIDATES = [
+    r"C:\Windows\Fonts\Noto Sans SC Bold (TrueType).otf",
+    r"C:\Windows\Fonts\msyhbd.ttc",
+    r"C:\Windows\Fonts\simhei.ttf",
+]
 
-# 1) 传统 mipmap 图标
+
+def pick_font(size):
+    for p in FONT_CANDIDATES:
+        if os.path.exists(p):
+            try:
+                return ImageFont.truetype(p, size)
+            except Exception:
+                pass
+    return ImageFont.load_default()
+
+
+def gradient_bg(size):
+    bg = Image.new("RGB", (size, size), C1)
+    px = bg.load()
+    denom = 2 * (size - 1)
+    for y in range(size):
+        for x in range(size):
+            t = (x + y) / denom
+            px[x, y] = (
+                int(C1[0] + (C2[0] - C1[0]) * t),
+                int(C1[1] + (C2[1] - C1[1]) * t),
+                int(C1[2] + (C2[2] - C1[2]) * t),
+            )
+    return bg
+
+
+def glyph_canvas(size, ratio=0.42, shadow=True):
+    """透明底 + 居中白色「拾」（自适应图标前景）。"""
+    canvas = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    f = pick_font(int(size * ratio))
+    tmp = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    d = ImageDraw.Draw(tmp)
+    bb = d.textbbox((0, 0), "拾", font=f)
+    w, h = bb[2] - bb[0], bb[3] - bb[1]
+    x = (size - w) // 2 - bb[0]
+    y = (size - h) // 2 - bb[1]
+    if shadow:
+        sh = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+        sd = ImageDraw.Draw(sh)
+        sd.text((x, y + max(2, int(size * 0.010))), "拾", font=f, fill=(18, 45, 105, 100))
+        sh = sh.filter(ImageFilter.GaussianBlur(max(1, int(size * 0.014))))
+        canvas.alpha_composite(sh)
+    ImageDraw.Draw(canvas).text((x, y), "拾", font=f, fill=(255, 255, 255, 255))
+    return canvas
+
+
+# 1) 传统 mipmap 图标 + 自适应图层
 DENS = {"mdpi": 1, "hdpi": 1.5, "xhdpi": 2, "xxhdpi": 3, "xxxhdpi": 4}
 for d, k in DENS.items():
     px = int(48 * k)
@@ -24,13 +81,10 @@ for d, k in DENS.items():
     mask = mask.resize((px, px), Image.LANCZOS)
     rnd.paste(im, (0, 0), mask)
     rnd.save(os.path.join(folder, "ic_launcher_round.png"))
-    # 自适应前景 108dp，图形放在中心 62% 安全区
+    # 自适应图标 108dp：渐变背景 + 居中「拾」字形
     canvas_px = int(108 * k)
-    fg = Image.new("RGBA", (canvas_px, canvas_px), (0, 0, 0, 0))
-    inner = int(canvas_px * 0.62)
-    small = icon.resize((inner, inner), Image.LANCZOS)
-    fg.paste(small, ((canvas_px - inner) // 2, (canvas_px - inner) // 2), small)
-    fg.save(os.path.join(folder, "ic_launcher_foreground.png"))
+    gradient_bg(canvas_px).save(os.path.join(folder, "ic_launcher_bg.png"))
+    glyph_canvas(canvas_px).save(os.path.join(folder, "ic_launcher_foreground.png"))
 
 # 2) 启动图（深色底 + 居中图标 + 名称）
 def font(size, bold=False):
