@@ -19,18 +19,19 @@
 
 <img src="docs/assets/home.jpg" width="820" alt="拾谱首页">
 
-## 下载安装（v0.63.0）
+## 下载安装（v0.64.0）
 
-- **Windows 一键安装包（推荐）**：[`拾谱PICKSCORE-v0.63.0-Windows安装包.exe`](https://github.com/JSY114514/pickscore/releases/download/v0.63.0/PICKSCORE-v0.63.0-Windows-Setup.exe)（约 416 MB，解压后约 1.3 GB）。双击按向导安装，默认装到 `D:\拾谱PICKSCORE`（可在安装页改路径，目标盘建议预留 2 GB），自动创建桌面 / 开始菜单快捷方式与卸载项，完成页勾选「立即启动拾谱」即可；已内置 Python 3.11 运行环境、模型与 ffmpeg，无需另装 Python。
-- **Windows 便携一键启动版**：[`拾谱PICKSCORE-v0.63.0-Windows便携版.exe`](https://github.com/JSY114514/pickscore/releases/download/v0.63.0/PICKSCORE-v0.63.0-Windows-Portable.exe)（约 416 MB）。双击选一个目录解压（默认 `D:\拾谱PICKSCORE便携版`），完成页勾选「立即启动拾谱」；不写注册表、不带卸载器，整个文件夹可拷到 U 盘 / 别的电脑，之后双击文件夹里的 `启动拾谱.bat` 即可。
+- **Windows 一键安装包（推荐）**：[`拾谱PICKSCORE-v0.64.0-Windows安装包.exe`](https://github.com/JSY114514/pickscore/releases/download/v0.64.0/PICKSCORE-v0.64.0-Windows-Setup.exe)（约 416 MB，解压后约 1.3 GB）。双击按向导安装，默认装到 `D:\拾谱PICKSCORE`（可在安装页改路径，目标盘建议预留 2 GB），自动创建桌面 / 开始菜单快捷方式与卸载项，完成页勾选「立即启动拾谱」即可；已内置 Python 3.11 运行环境、模型与 ffmpeg，无需另装 Python。
+- **Windows 便携一键启动版**：[`拾谱PICKSCORE-v0.64.0-Windows便携版.exe`](https://github.com/JSY114514/pickscore/releases/download/v0.64.0/PICKSCORE-v0.64.0-Windows-Portable.exe)（约 416 MB）。双击选一个目录解压（默认 `D:\拾谱PICKSCORE便携版`），完成页勾选「立即启动拾谱」；不写注册表、不带卸载器，整个文件夹可拷到 U 盘 / 别的电脑，之后双击文件夹里的 `启动拾谱.bat` 即可。
 - **手机（安卓 / iPhone）**：打开 <https://jsy114514.github.io/pickscore/app/>。安卓 Chrome 点「安装 App」；iPhone 用 Safari 点底部分享 →「添加到主屏幕」。与 App 一样独立窗口运行、离线可看谱/试听/跟弹和保存本机曲谱库。
 - **系统要求**：Windows 10 / 11 x64；macOS / Linux 目前请按 [INSTALL.md](INSTALL.md) 从源码运行。首次启动会加载模型，约 20–40 秒后可用。
-- 所有版本下载：[GitHub Releases · v0.63.0](https://github.com/JSY114514/pickscore/releases/tag/v0.63.0)
+- 所有版本下载：[GitHub Releases · v0.64.0](https://github.com/JSY114514/pickscore/releases/tag/v0.64.0)
 ## 能做什么
 
 - **三种输入**：拖入音频文件（mp3 / wav / m4a…）、拖入 MIDI、粘贴抖音分享链接；Windows 下整页可拖拽。
 - **两套谱面同步生成**：五线谱（钢琴大谱表）+ 纯 Python 手绘的数字简谱 SVG；另有 Verovio 出版级排版视图「专业谱面」。
 - **左右手真分谱**：双手合谱 / 右手分谱 / 左手分谱一键切换，五线谱、简谱、专业谱面、打印和试听一起切；标题自动加「· 右手分谱 / 左手分谱」。
+- **手机连接电脑，解锁全部电脑端功能（v0.64.0）**：电脑端后端改为监听 `0.0.0.0:8000`，`/api/health` 返回本机局域网地址 `lanUrls`；顶部新增「手机连接 / 连接电脑」弹窗，电脑端直接显示局域网地址、复制按钮与二维码。手机和电脑在同一 Wi-Fi 下，用手机浏览器打开 `http://电脑IP:8000/` 就是完整电脑版（质量转谱、在线改谱、指法、左右手分谱、手型跨度、简谱每行小节数、专业谱面 / MusicXML、打印、曲谱库、分享、抖音解析全部可用）；已安装的手机 PWA 在弹窗里填局域网地址或 HTTPS 隧道地址「测试并连接」，所有接口统一走 `apiUrl()` 跨域访问并记住地址，刷新自动重连；HTTPS 页面填 HTTP 局域网地址会提示「在浏览器打开局域网版」，断开后自动回到手机离线版。
 - **手机端增强包 + 去蓝点按高亮（v0.63.0）**：全站去掉点按默认蓝色高亮，按压反馈统一为薄荷 / 蓝金主题；手机谱面新增悬浮快捷坞（试听 / 暂停、跟弹、专注、分享，键盘吸底时自动避让）与「专注练琴」纯净模式；上传区新增「手机录音转谱」（直接录钢琴 / 哼唱，电平与计时、最长 3 分钟、停止自动进转谱队列、取消立即释放麦克风）；手机离线版支持本地移调（1=X、音高、和弦、ABC / 五线谱 / 简谱同步重排并写回本机曲库）以及简谱长图导出 / 系统原生分享（不支持 Web Share 时自动下载 PNG）。
 - **手机端试听键盘一次铺满 + 音名提示（v0.62.0）**：手机断点取消 `.vkb-in` 的 760px 最小宽度与横向滚动，88 键（52 白 + 36 黑）按屏宽一次完整显示；键盘底部新增与各 C 键对齐的 C1–C8 八度标尺，标题栏新增音名提示条（点键立即显示如「当前 C4」，播放中随亮键实时显示如「当前 C4 · E4 · C5」，停止后自动恢复），窄屏也能看清每个键是什么音；桌面端保持原布局与键内 C 标。
 - **全链路大检查修复（v0.61.1）**：vendor 静态资源加载补版本 query（`abcjs / verovio` 跟随 app.js 版本，配合一年 immutable 缓存换版即失效），404 / 异常响应不再写长缓存；`/api/rebuild` 只缓存完整结果（简谱或 MusicXML 临时失败不会污染缓存）；简谱 PNG 导出 / 渲染失败分支补齐缓存索引复位，避免 `_svgSrc` / `_jpEls` 过期；瀑布流隐藏或横向离屏也判不可见、滚回视口立即恢复；新增页面就绪标记，修掉自动化测试在 abcjs 未载完时选文件的竞态。

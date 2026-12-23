@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-拾谱后端 v0.63.0
+拾谱后端 v0.64.0
 两条引擎，自动选路：
   piano  —— Transkun v2（半 CRF 事件级钢琴转录，MAESTRO v3 onset+offset F1 0.983）
   basic  —— basic-pitch（通用单声部 / 轻复音，兜底）
@@ -31,7 +31,7 @@ TMP = BASE_DIR / "tmp"
 TMP.mkdir(exist_ok=True)
 CACHE_DIR = BASE_DIR / "cache"          # 同一份音频 + 同一套参数，第二次直接秒出
 CACHE_DIR.mkdir(exist_ok=True)
-CACHE_VERSION = "0.63.0"           # 0.11.0：MusicXML 改为按格自建，旧缓存里的谱面时间轴是错的，必须重算
+CACHE_VERSION = "0.64.0"           # 0.11.0：MusicXML 改为按格自建，旧缓存里的谱面时间轴是错的，必须重算
 
 
 def _code_stamp() -> str:
@@ -208,9 +208,9 @@ SEG_HOP = CFG["seg_hop"]                # 每段前进步长，8→12 可省 1/3
 SEP_MODEL = CFG["sep_model"]            # 人声/伴奏分离，2-stem，CPU 可跑
 DEMUCS_MODEL = CFG["demucs_model"]      # 6-stem，能单独把钢琴轨拿出来的就是它
 
-app = FastAPI(title="拾谱 API", version="0.63.0")
+app = FastAPI(title="拾谱 API", version="0.64.0")
 
-# 网页版（豆包托管 / 本地 html）要能跨域调本机后端；后端只监听 127.0.0.1，不对外
+# 网页版（豆包托管 / 本地 html）要能跨域调本机后端；v0.64.0 起默认监听 0.0.0.0 供同一 Wi-Fi 的手机连接
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"] if str(CFG.get("cors_origins", "*")) == "*" else str(CFG.get("cors_origins")).split(","),
@@ -249,6 +249,57 @@ async def _static_cache_headers(request: Request, call_next):
     except Exception:
         pass
     return resp
+
+# v0.64.0：Chrome PNA 预检（公网 HTTPS 页面访问局域网后端）要求显式放行
+@app.middleware("http")
+async def _private_network_cors(request: Request, call_next):
+    resp = await call_next(request)
+    if request.headers.get("access-control-request-private-network"):
+        resp.headers.setdefault("Access-Control-Allow-Private-Network", "true")
+    return resp
+
+# v0.64.0：本机局域网 IPv4 地址（手机同一 Wi-Fi 直接打开完整电脑版）
+_LAN_CACHE = {"t": 0.0, "ips": []}
+
+
+def _lan_ipv4s():
+    now = time.time()
+    if now - float(_LAN_CACHE.get("t") or 0) < 30 and _LAN_CACHE.get("ips"):
+        return list(_LAN_CACHE["ips"])
+    ips = []
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            s.connect(("8.8.8.8", 80))
+            ip = s.getsockname()[0]
+            if ip and not ip.startswith("127."):
+                ips.append(ip)
+        finally:
+            s.close()
+    except Exception:
+        pass
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            ip = info[4][0]
+            if ip and not ip.startswith("127.") and not ip.startswith("169.254.") and ip not in ips:
+                ips.append(ip)
+    except Exception:
+        pass
+    _LAN_CACHE["t"] = now
+    _LAN_CACHE["ips"] = ips
+    return list(ips)
+
+
+def _lan_urls(request=None):
+    port = 8000
+    try:
+        if request is not None and request.url.port:
+            port = int(request.url.port)
+    except Exception:
+        pass
+    if port in (0, 80, 443):
+        port = 8000
+    return [f"http://{ip}:{port}" for ip in _lan_ipv4s()]
 
 # v0.47.0：并行重任务槽位按硬件自动规划（8GB→1，16GB→2，32GB+→3；上限 4）
 JOB_SLOTS = max(1, int(CFG.get("processes") or 1))
@@ -536,7 +587,7 @@ def _cleanup_old_tmp(days=None):
 
 @app.on_event("startup")
 def _on_start():
-    _LOG.info("拾谱后端 0.63.0 启动，tmp=%s", TMP)
+    _LOG.info("拾谱后端 0.64.0 启动，tmp=%s", TMP)
     try:
         import hardware as HWMOD
         hw, rt = CFG.get("hardware") or {}, CFG.get("runtime") or {}
@@ -2767,7 +2818,7 @@ def api_runtime_set(body: RuntimeIn):
 
 
 @app.get("/api/health")
-def health():
+def health(request: Request = None):
     import importlib.util as _iu
     hw = dict(CFG.get("hardware") or {})
     rt = dict(CFG.get("runtime") or {})
@@ -2775,7 +2826,8 @@ def health():
         active = len(_JOB_ACTIVE)
         busy_sec = round(time.time() - _JOB_START[0], 1) if _JOB_START[0] else 0
     return {
-        "ok": True, "name": "pickscore", "version": "0.63.0",
+        "ok": True, "name": "pickscore", "version": "0.64.0",
+        "lanUrls": _lan_urls(request),
         "engines": ["auto", "piano", "basic"],
         "modes": ["fast", "refine"],
         "separators": {

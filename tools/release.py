@@ -440,6 +440,13 @@ def build_windows(ver: str) -> dict:
     for extra in ("README.md", "requirements.txt"):
         if (SERVER / extra).exists():
             shutil.copy2(SERVER / extra, srv_dst / extra)
+    # v0.64.0：手机连接电脑后端需要监听局域网（0.0.0.0）。
+    # 启动脚本是 GBK/UTF-8 混合历史文件，直接按字节替换 ASCII 参数最稳妥。
+    for bat in (PACK_DIR / "启动拾谱.bat", srv_dst / "启动.bat"):
+        if bat.exists():
+            raw = bat.read_bytes()
+            raw = raw.replace(b"--host 127.0.0.1", b"--host 0.0.0.0")
+            bat.write_bytes(raw)
     for d in ("cache", "logs", "scores", "shares", "tmp", "bin"):
         q = srv_dst / d
         if q.exists():
