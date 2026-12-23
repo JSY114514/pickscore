@@ -8,8 +8,10 @@ $Root = Split-Path $Mobile -Parent                                              
 $mainPy = Join-Path $Root 'server\main.py'
 $ver = [regex]::Match((Get-Content $mainPy -Raw), 'CACHE_VERSION\s*=\s*"([\d.]+)"').Groups[1].Value
 if (-not $ver) { throw '没找到 CACHE_VERSION' }
-# 注意：必须转成十进制整数，否则 "067" 会被 Gradle/Groovy 当成八进制（=55）导致 versionCode 倒退无法覆盖安装
-$code = [int](($ver -split '\.')[0..1] -join '')
+# 注意：必须转成十进制整数，并包含补丁号，否则补丁版本会与次版本撞号，导致 Android 拒绝覆盖安装。
+# 方案：versionCode = 主版本*10000 + 次版本*100 + 补丁号（0.67.1 -> 6701，0.68.0 -> 6800）。
+$parts = $ver -split '\.'
+$code = [int]$parts[0] * 10000 + [int]$parts[1] * 100 + [int]$parts[2]
 "构建版本 v$ver（versionCode $code）"
 
 # --- 环境 ---

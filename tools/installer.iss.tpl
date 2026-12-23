@@ -51,6 +51,18 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; WorkingDi
 [Run]
 Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"; Description: "立即启动 {#MyAppName}"; Flags: nowait postinstall skipifsilent shellexec
 
+; v0.67.1：运行环境由 7z 在安装后解压，Inno 不记录这些文件，必须显式清理，否则卸载后残留约 1.3 GB。
+; 只删拾谱自己释放的文件/目录，不递归删除用户自选的已有目录里的其他内容。
+[UninstallDelete]
+Type: filesandordirs; Name: "{app}\python"
+Type: filesandordirs; Name: "{app}\web"
+Type: filesandordirs; Name: "{app}\server"
+Type: files; Name: "{app}\启动拾谱.bat"
+Type: files; Name: "{app}\创建桌面快捷方式.bat"
+Type: files; Name: "{app}\使用说明.txt"
+Type: files; Name: "{app}\拾谱.ico"
+Type: dirifempty; Name: "{app}"
+
 [Code]
 function GetDefaultDir(Param: String): String;
 begin

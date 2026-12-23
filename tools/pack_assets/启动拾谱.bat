@@ -1,0 +1,41 @@
+@echo off
+chcp 65001 >nul
+setlocal
+cd /d "%~dp0server"
+set "PY=%~dp0python\python.exe"
+set "PYTHONUTF8=1"
+set "PYTHONIOENCODING=utf-8"
+
+if not exist "%PY%" (
+  echo 找不到内置 Python：%PY%
+  echo 请重新解压安装包，不要只单独拷贝 bat 文件。
+  pause
+  exit /b 1
+)
+
+rem 已经在运行就直接打开页面
+powershell -NoProfile -Command "try { $r=Invoke-WebRequest -UseBasicParsing 'http://127.0.0.1:8000/api/health' -TimeoutSec 1; if($r.StatusCode -eq 200){ exit 0 } } catch {}; exit 1"
+if not errorlevel 1 (
+  echo 拾谱后端已经在运行，直接打开页面……
+  start "" "http://127.0.0.1:8000/"
+  exit /b 0
+)
+
+rem 后台等后端就绪后自动打开浏览器（最多 90 秒）
+start "" /b powershell -NoProfile -WindowStyle Hidden -Command "for($i=0;$i -lt 180;$i++){ try { $r=Invoke-WebRequest -UseBasicParsing 'http://127.0.0.1:8000/api/health' -TimeoutSec 1; if($r.StatusCode -eq 200){ Start-Process 'http://127.0.0.1:8000/'; break } } catch {}; Start-Sleep -Milliseconds 500 }"
+
+echo.
+echo  ================================================
+echo   拾谱 PICKSCORE · 正在启动本地服务
+echo   首次启动会加载模型，大约需要 20~60 秒……
+echo   浏览器会自动打开 http://127.0.0.1:8000/
+echo   关闭这个窗口即可停止拾谱
+echo  ================================================
+echo.
+
+"%PY%" -m uvicorn main:app --host 0.0.0.0 --port 8000
+if errorlevel 1 (
+  echo.
+  echo 启动失败，错误信息见上方，窗口将保留以便查看。
+  pause
+)

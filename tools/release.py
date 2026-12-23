@@ -484,9 +484,23 @@ def build_windows(ver: str) -> dict:
         if p.name.startswith("_") or p.name.startswith("bench"):
             continue
         shutil.copy2(p, srv_dst / p.name)
+    # v0.67.1：清掉打包目录里历史遗留的开发/测试脚本与日志，安装包里不带开发杂物
+    for q in list(srv_dst.iterdir()):
+        if q.is_file() and (q.name.startswith("_") or q.name.startswith("bench")):
+            q.unlink(missing_ok=True)
+    stale_bat = srv_dst / "启动.bat"
+    if stale_bat.exists():
+        stale_bat.unlink()
     for extra in ("README.md", "requirements.txt"):
         if (SERVER / extra).exists():
             shutil.copy2(SERVER / extra, srv_dst / extra)
+    # v0.67.1：使用说明与启动脚本以 tools/pack_assets 为源（修掉乱码与过时的手机端说明）
+    pack_assets = ROOT / "tools" / "pack_assets"
+    if pack_assets.is_dir():
+        for name in ("使用说明.txt", "启动拾谱.bat", "创建桌面快捷方式.bat"):
+            srcp = pack_assets / name
+            if srcp.exists():
+                shutil.copy2(srcp, PACK_DIR / name)
     # v0.64.0：手机连接电脑后端需要监听局域网（0.0.0.0）。
     # 启动脚本是 GBK/UTF-8 混合历史文件，直接按字节替换 ASCII 参数最稳妥。
     for bat in (PACK_DIR / "启动拾谱.bat", srv_dst / "启动.bat"):
