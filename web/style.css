@@ -292,18 +292,20 @@ input[type=text]::placeholder{color:var(--faint)}
 .pro{display:block}
 .probar{
   display:flex;align-items:center;gap:8px;flex-wrap:wrap;
-  padding:0 0 12px;margin-bottom:6px;border-bottom:1px solid rgba(255,255,255,.07);
+  padding:0 0 12px;margin-bottom:6px;border-bottom:1px solid rgba(31,45,60,.12);
 }
+/* v0.68.5：专业谱面工具条在浅色谱纸里，改用深色墨字 + 白底按钮，手机上也能看清 */
 .pbtn{
   min-width:34px;height:30px;padding:0 10px;border-radius:9px;cursor:pointer;
-  background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.10);
-  color:#D6E2EA;font-size:13px;font-family:inherit;line-height:1;
+  background:#FFFFFF;border:1px solid rgba(31,45,60,.18);
+  color:#26323F;font-size:13px;font-family:inherit;line-height:1;
+  box-shadow:0 2px 5px -4px rgba(20,30,45,.35);
 }
-.pbtn:hover{background:rgba(111,227,196,.14);border-color:rgba(111,227,196,.35);color:#fff}
+.pbtn:hover{background:#EDF8F4;border-color:rgba(18,154,116,.45);color:#0F5132}
 .pbtn.wide{padding:0 14px}
-.ppage{font-size:12.5px;color:#8FA6B4;min-width:52px;text-align:center;font-variant-numeric:tabular-nums}
-.psep{width:1px;height:18px;background:rgba(255,255,255,.09);margin:0 3px}
-.pnote{font-style:normal;font-size:11.5px;color:#607585;margin-left:auto}
+.ppage{font-size:12.5px;color:#4C5E6B;min-width:52px;text-align:center;font-variant-numeric:tabular-nums}
+.psep{width:1px;height:18px;background:rgba(31,45,60,.14);margin:0 3px}
+.pnote{font-style:normal;font-size:11.5px;color:#6C7B87;margin-left:auto}
 .propaper{
   display:flex;justify-content:center;padding:6px 0 2px;
 }
@@ -1027,18 +1029,21 @@ body.standalone .work{padding-top:18px}
   .result-card{padding:12px 10px 14px}
   .viewseg{display:flex;width:100%;margin-bottom:10px}
   .viewseg button{flex:1;padding:10px 4px;font-size:13px}
-  .edithint{font-size:11.5px;padding:7px 9px;line-height:1.65}
+  .edithint{font-size:11px;padding:6px 9px;line-height:1.55;margin-bottom:8px}
 
   /* 谱面纸：外框收窄，内容区更宽 */
   .paper{padding:12px 6px;border-radius:12px;-webkit-overflow-scrolling:touch}
+  /* v0.68.5：手机五线谱按真实宽度排 2 小节 / 页，排完清掉落差占位高；页与页用淡虚线分隔 */
+  .paper .score-page{margin:0}
+  .paper .score-page + .score-page{border-top:1px dashed rgba(60,70,80,.14);padding-top:6px;margin-top:6px}
   /* 简谱：整张 1120 宽 SVG，手机上横滑看，字才看得清 */
   #jpView{overflow-x:auto;overflow-y:hidden;-webkit-overflow-scrolling:touch}
   #jpView svg{width:720px !important;max-width:none !important;height:auto !important}
   /* 专业谱面 */
-  .probar{gap:6px;padding-bottom:10px}
-  .probar .pbtn{min-width:34px;height:34px;padding:0 8px;font-size:14px}
+  .probar{gap:6px;padding-bottom:10px;margin-bottom:4px}
+  .probar .pbtn{min-width:36px;height:36px;padding:0 10px;font-size:14px;border-radius:10px}
   .probar .pbtn.wide{padding:0 12px;font-size:12.5px;margin-left:auto}
-  .probar .ppage{min-width:0;font-size:12px}
+  .probar .ppage{min-width:40px;font-size:12px;flex:none}
   .probar .psep,.probar .pnote{display:none}
   /* v0.68.2：手机专业谱面保持可读宽度，外层横向滑动看完整 A4 页（之前 overflow:hidden 会裁掉右半边） */
   .propaper{justify-content:flex-start;padding:4px 0 8px;overflow-x:auto;-webkit-overflow-scrolling:touch;max-width:100%}
@@ -1106,6 +1111,16 @@ body.standalone .work{padding-top:18px}
   .tools .tgroup:last-child>.btn{width:100%;text-align:center}
   .seekbar{padding-top:6px}
   .playpos{font-size:11.5px}
+  /* v0.68.5：手机上把 A–B / 跟弹 HUD / MIDI 详情里的细碎控件放大到好点、不挤成一团 */
+  .abbox{padding:5px 8px;gap:5px}
+  .abbox input{height:32px;width:46px;font-size:13px}
+  .pr-opt{min-height:32px;padding:4px 8px;font-size:11.5px}
+  .pr-opt select{height:24px}
+  .pr-mini{height:28px;padding:0 10px;font-size:11px}
+  .pr-reset{min-height:30px !important;padding:4px 10px}
+  .pr-lat input[type=number]{height:26px;width:50px}
+  .mp-x{width:32px;height:32px}
+  .mp-mini{min-height:28px;padding:0 10px}
 
   /* 边界卡片 & 页脚 */
   .limits{margin:40px auto 52px}
@@ -1788,4 +1803,13 @@ button:focus:not(:focus-visible),a:focus:not(:focus-visible),
   .srv-dlg .share-linkrow .btn{width:100%}
   .srv-qr{width:152px;height:152px;padding:8px}
   .srv-qr svg{width:136px!important;height:136px!important}
+}
+
+/* v0.68.5：后置覆盖后定义的基础样式，保证手机端跟弹 / MIDI 详情控件有足够点击高度 */
+@media(max-width:640px){
+  .pr-mini{height:28px;padding:0 10px;font-size:11px}
+  .pr-lat input[type=number]{height:26px;width:50px}
+  .pr-heat{height:15px}
+  .mp-x{width:32px;height:32px}
+  .mp-mini{min-height:28px;padding:0 10px}
 }
