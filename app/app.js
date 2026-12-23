@@ -4783,6 +4783,7 @@ function exportMidi(){
 var audioCtx = null;
 var bank = {};                 // "音色|采样率|midi" -> AudioBuffer
 var bankSig = "";
+var tapCtx = null;             /* v0.68.6：试听暂停时的琴键试音专用上下文（不唤醒挂着排程的主上下文） */
 
 var TIMBRES = {
   piano:    { label:'钢琴',   spec:[1,.62,.34,.22,.14,.095,.065,.045,.032,.022], attack:.003, decay:.38, sustain:.22, release:.42, bright:9,   brightEnd:2.4, hammer:.55, oct:0,  detune:3 },
@@ -5116,8 +5117,26 @@ function ensureCtx(){
   var AC = window.AudioContext || window.webkitAudioContext;
   if (!AC) return null;
   if (!audioCtx || audioCtx.state === 'closed'){ audioCtx = _newAudioCtx(AC); if (!audioCtx) return null; bank = {}; bankSig = "" }
-  if (audioCtx.state === 'suspended'){ try { audioCtx.resume() } catch(e){} }
+  /* v0.68.6：试听暂停时主 AudioContext 被 suspend，里面还排着未来 2.6s 的音符；
+     普通点琴键 / 连接设备等操作不能顺手把它 resume，否则会把残留排程整段放出来。 */
+  if (audioCtx.state === 'suspended' && !(typeof synth !== 'undefined' && synth && synth.playing && synth.paused)){
+    try { audioCtx.resume() } catch(e){}
+  }
   return audioCtx;
+}
+
+/* v0.68.6：暂停期间点屏幕琴键 / MIDI 键盘试音走独立轻量上下文，主试听保持冻结在暂停点。 */
+function previewTapCtx(){
+  if (typeof synth !== 'undefined' && synth && synth.playing && synth.paused){
+    var AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return null;
+    if (!tapCtx || tapCtx.state === 'closed'){
+      try { tapCtx = new AC({ latencyHint: 'interactive' }); } catch(e){ tapCtx = new AC(); }
+    }
+    if (tapCtx && tapCtx.state === 'suspended'){ try { tapCtx.resume() } catch(e){} }
+    return tapCtx;
+  }
+  return ensureCtx();
 }
 
 function stopAudio(){
@@ -6200,7 +6219,7 @@ function pianoTick(rel){
 /* 点琴键试音：用当前音色（真实音色优先）短促弹一下，不参与排程。
    v0.51.0：vel 可传 MIDI 力度（1–127），力度越轻声音越小；不传时保持原来的 0.32 音量。 */
 function pianoTap(midi, vel){
-  var ctx = ensureCtx();
+  var ctx = previewTapCtx();
   if (!ctx) return;
   var tb = synth.timbre || 'piano';
   var T = TIMBRES[tb] || TIMBRES.piano;
@@ -7735,7 +7754,7 @@ function bleMidiConnect(){
   ble.connecting = true; ble.stage = 'pick'; ble.autoResume = true;
   ble.stats = bleMidiStatsFresh(); ble.battery = null;
   midiRender();
-  try { var ac0 = ensureCtx(); if (ac0 && ac0.state === 'suspended') ac0.resume() } catch(e0){}
+  try { var ac0 = ensureCtx(); if (ac0 && ac0.state === 'suspended' && !(synth.playing && synth.paused)) ac0.resume() } catch(e0){}
   var req;
   try {
     req = navigator.bluetooth.requestDevice({
@@ -8279,7 +8298,7 @@ function midiVoiceCleanup(note, v){
 function midiVoiceStop(note, v, fade){
   if (!v || v.stopped) return;
   v.stopped = true;
-  var ctx = audioCtx;
+  var ctx = (v && v.ctx) || audioCtx;
   var now = ctx ? ctx.currentTime : 0;
   fade = Math.max(0.015, fade == null ? 0.18 : fade);
   try {
@@ -8317,9 +8336,9 @@ function midiStopVoices(fade){
 /* 开始一个按住试音声部：真实音色优先；合成钢琴用 2.2 秒自然衰减长采样；不循环真实样本；力度控制峰值 */
 function midiVoiceStart(note, vel){
   if (typeof midi === 'undefined' || !midi || !(note >= 21 && note <= 108)) return null;
-  var ctx = ensureCtx();
+  /* v0.68.6：暂停期间改用试音上下文，不唤醒挂着排程的主音频上下文 */
+  var ctx = previewTapCtx();
   if (!ctx) return null;
-  try { if (ctx.state === 'suspended') ctx.resume() } catch(e){}
   var tb = (typeof synth !== 'undefined' && synth && synth.timbre) || 'piano';
   var T = TIMBRES[tb] || TIMBRES.piano;
   var pick = pickSample(ctx, T, tb, note);
@@ -8347,7 +8366,7 @@ function midiVoiceStart(note, vel){
   g.gain.linearRampToValueAtTime(Math.max(0.0002, peak), now + 0.005);
   src.connect(g);
   g.connect(ctx.destination);
-  var v = { note: note, src: src, g: g, peak: peak, started: now, stopped: false };
+  var v = { note: note, src: src, g: g, peak: peak, started: now, stopped: false, ctx: ctx };
   try {
     src.onended = function(){ midiVoiceCleanup(note, v) };
     src.start(now);
@@ -8536,7 +8555,7 @@ function midiConnect(){
   if (!midiIsSupported() || !midiIsSecure()){ midi.error = ''; midiRender(); return; }
   if (midi.access){ midiBindInputs(); return; }
   midi.connecting = true; midi.error = ''; midiRender();
-  try { var ac0 = ensureCtx(); if (ac0 && ac0.state === 'suspended') ac0.resume() } catch(e0){}   /* v0.55.0：点击连接仍在用户手势内，顺手解锁音频上下文 */
+  try { var ac0 = ensureCtx(); if (ac0 && ac0.state === 'suspended' && !(synth.playing && synth.paused)) ac0.resume() } catch(e0){}   /* v0.55.0：点击连接仍在用户手势内，顺手解锁音频上下文 */
   var p;
   try { p = navigator.requestMIDIAccess({ sysex: false }); }
   catch(e){
@@ -10002,8 +10021,8 @@ function _applyBackendUI(ok, health){
     v = mv ? mv[0].slice(1) : '';
   }
   if (t){
-    if (ok) t.textContent = 'v' + (v || '0.68.5') + (API_BASE ? ' · 已连接电脑' : ' · 本地后端');
-    else t.textContent = 'v' + (v || '0.68.5') + ' · 手机离线版';
+    if (ok) t.textContent = 'v' + (v || '0.68.6') + (API_BASE ? ' · 已连接电脑' : ' · 本地后端');
+    else t.textContent = 'v' + (v || '0.68.6') + ' · 手机离线版';
     t.title = ok ? ('后端：' + (API_BASE || location.origin)) : '未连接电脑后端，仅本地功能';
   }
   var row = document.getElementById('engineRow');
