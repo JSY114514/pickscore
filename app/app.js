@@ -7,7 +7,51 @@
    ===================================================================== */
 
 /* ---------- 0. 全局状态与工具 ---------- */
-var API_BASE = '';   // 本地由同一个 FastAPI 托管，接口走同源相对路径
+/* v0.64.0：手机全功能 = 连接电脑后端。
+   API_BASE 为空表示同源（由 FastAPI 托管本页 / 局域网完整版）；
+   纯静态 PWA 可在「连接电脑」里填电脑后端地址（局域网或 HTTPS 隧道），所有接口都走 apiUrl()。 */
+var API_BASE = '';
+var PS_BACKEND_LS = 'ps_backend_url';
+
+function _normBackendUrl(raw){
+  var s = String(raw == null ? '' : raw).trim();
+  if (!s) return '';
+  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(s)) s = 'http://' + s;
+  try {
+    var u = new URL(s);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return '';
+    if (!u.hostname) return '';
+    var path = (u.pathname || '').replace(/\/+$/, '');
+    if (path === '/') path = '';
+    return u.protocol + '//' + u.host + path;
+  } catch (e) {
+    return '';
+  }
+}
+
+function apiUrl(p){
+  p = String(p == null ? '' : p);
+  if (!API_BASE) return p;
+  if (/^https?:\/\//i.test(p)) return p;
+  return API_BASE.replace(/\/+$/, '') + '/' + p.replace(/^\/+/, '');
+}
+
+(function(){
+  var saved = '';
+  try { saved = localStorage.getItem(PS_BACKEND_LS) || ''; } catch (e) {}
+  try {
+    var qp = new URLSearchParams(location.search || '');
+    var q = qp.get('backend') || qp.get('api') || '';
+    if (q){
+      var nq = _normBackendUrl(q);
+      if (nq){
+        saved = nq;
+        try { localStorage.setItem(PS_BACKEND_LS, nq); } catch (e) {}
+      }
+    }
+  } catch (e) {}
+  API_BASE = _normBackendUrl(saved);
+})();
 
 /* v0.47.0：手机 / 电脑硬件探测 → 自适应 Worker 线程池（详见 hw.js）
    v0.49.0：CLIENT_HW_AUTO 保留自动规划值；用户手动选线程数 / 进程数时写到 CLIENT_HW，不清掉兜底依据 */
@@ -271,7 +315,7 @@ function _perfUpdateNote(){
 }
 
 function _perfPostToServer(t, p, okNote){
-  return fetch('api/runtime', {
+  return fetch(apiUrl('api/runtime'), {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ threads: t, processes: p })
   }).then(function(r){
@@ -331,7 +375,7 @@ function _perfApplySelection(t, p){
 }
 
 function _perfSyncFromServer(){
-  return fetch('api/runtime', { cache: 'no-store' })
+  return fetch(apiUrl('api/runtime'), { cache: 'no-store' })
     .then(function(r){ return r.ok ? r.json() : null })
     .then(function(j){
       if (!j || !j.ok) return;
@@ -442,7 +486,7 @@ function switchFinger(on){
   if (on === state.finger) return;
   if (BACKEND_OK === false){
     setFinger(state.finger, false);              // 静态模式没有排版后端，还原勾选框
-    toastEdit && toastEdit('指法标注要本地后端在跑（server\\启动.bat）');
+    toastEdit && toastEdit('指法标注要电脑后端在跑：点右上角「连接电脑」，或在电脑端启动拾谱');
     return;
   }
   setFinger(on, true);
@@ -479,7 +523,7 @@ function switchJpBars(v){
   if (v === (state.barsPerLine || 0)) return;
   setJpBars(v, true);
   if (BACKEND_OK === false){
-    toastEdit && toastEdit('简谱分行要本地后端在跑（server\\启动.bat）');
+    toastEdit && toastEdit('简谱分行要电脑后端在跑：点右上角「连接电脑」，或在电脑端启动拾谱');
     return;
   }
   if (!state.notes || !state.notes.length) return;
@@ -519,7 +563,7 @@ function switchHandMode(mode){
     setHandMode(state.handMode, false);      // 静态模式没有排版后端，还原下拉框
     var sel = document.getElementById('handModeSel');
     if (sel) sel.value = state.handMode;
-    toastEdit('左右手分谱要本地后端在跑（server\\启动.bat）');
+    toastEdit('左右手分谱要电脑后端在跑：点右上角「连接电脑」，或在电脑端启动拾谱');
     return;
   }
   setHandMode(mode, true);
@@ -559,7 +603,7 @@ function switchHandSpan(v){
     setHandSpan(state.handSpan || 12, false);    // 静态模式还原下拉框
     var sel = document.getElementById('handSpanSel');
     if (sel) sel.value = String(state.handSpan || 12);
-    toastEdit('手型跨度要本地后端在跑（server\\启动.bat）');
+    toastEdit('手型跨度要电脑后端在跑：点右上角「连接电脑」，或在电脑端启动拾谱');
     return;
   }
   setHandSpan(v, true);
@@ -3770,7 +3814,7 @@ function doEdit(op){
     } else if (typeof midiConnect === 'function') midiConnect();
     return;
   }   /* v0.51.0：面板内直接连 MIDI 键盘，离线也能先连；v0.55.0 顺手解锁音频 */
-  if (!BACKEND_OK){ toastEdit('改谱要本地后端在跑（server\\启动.bat）'); return }
+  if (!BACKEND_OK){ toastEdit('改谱要电脑后端在跑：点右上角「连接电脑」，或在电脑端启动拾谱'); return }
   if (op === 'kbd-'){ kbdLo = Math.max(24, kbdLo - 12); drawKbd(); return }
   if (op === 'kbd+'){ kbdLo = Math.min(84, kbdLo + 12); drawKbd(); return }
   /* 拍号 / 调号不属于「某个音」，不用选中音符：直接改 state 再重排。
@@ -4017,7 +4061,7 @@ function printJianpu(){
     return;
   }
   if (!BACKEND_OK){
-    alert('打印用的是本地后端的专业排版，先把 server\\启动.bat 打开。');
+    alert('打印用的是电脑后端的专业排版：点右上角「连接电脑」，或在电脑端启动拾谱后再试。');
     return;
   }
   var btn = document.getElementById('btnPrint');
@@ -4352,7 +4396,7 @@ function anchorUrls(timbre, a){
   var oct = Math.floor(a / 12) - 1, pc = ((a % 12) + 12) % 12;
   /* 同源本地音色优先（v0.23.0）：本地后端用 SoundFont 渲染同一套锚点样本（3 个半音一个），
      毫秒级到手；纯静态托管 / 后端没装音色库时 404，自动接着走下面的外网地址。 */
-  out.push('/api/sample/' + encodeURIComponent(timbre) + '/' + a);
+  out.push(apiUrl('/api/sample/') + encodeURIComponent(timbre) + '/' + a);
   if (sp.engine === 'salamander'){
     out.push(SALA_URL + SHARP_NAME[pc].replace('#', 's') + oct + '.mp3');
     out.push(MIDI_URL + 'acoustic_grand_piano-mp3/' + midiName(a) + '.mp3');
@@ -8134,7 +8178,7 @@ function midiNoteOn(note, vel){
     if (typeof vkbTapFlash === 'function'){ var els = vkb.el && vkb.el[note]; if (els) for (var i = 0; i < els.length; i++) vkbTapFlash(els[i]) }
     midiVoiceRestrike(note);
     midiVoiceStart(note, vel);
-    if (!BACKEND_OK){ toastEdit('改谱要本地后端在跑（server\\启动.bat）'); return }
+    if (!BACKEND_OK){ toastEdit('改谱要电脑后端在跑：点右上角「连接电脑」，或在电脑端启动拾谱'); return }
     var curIdx = selIdx(), curN = state.notes[curIdx];
     if (midi.advance && selIdxs().length === 1 && curN && curN.midi === note){
       /* 按的是当前已经正确的音高：也算确认；正在合并重排时由 setPitchTo 的计时器统一跳转 */
@@ -8968,7 +9012,7 @@ function startPipe(job){
   var wrap = document.getElementById('prog');
   if (wrap && wrap.scrollIntoView) wrap.scrollIntoView({block: 'center', behavior: _scrollBehavior()});
   pipeTimer = setInterval(function(){
-    fetch('api/progress?job=' + encodeURIComponent(job))
+    fetch(apiUrl('api/progress?job=' + encodeURIComponent(job)))
       .then(function(r){ return r.json() })
       .then(function(d){
         if (myGen !== pipeGen) return;      /* 已 stopPipe / 已开新任务：在途响应作废 */
@@ -9002,7 +9046,7 @@ function postForm(url, fd, onUp, ctl){
       var detail = (body && body.detail) ? body.detail : '';
       reject(new Error('后端返回 ' + xhr.status + (detail ? '：' + detail : '')));
     };
-    xhr.onerror = function(){ if (ctl) ctl.xhr = null; reject(new Error('连不上后端（127.0.0.1:8000 起来了吗）')) };
+    xhr.onerror = function(){ if (ctl) ctl.xhr = null; reject(new Error('连不上电脑后端（' + (API_BASE || location.origin) + '）：请确认电脑端拾谱正在运行、手机与电脑在同一 Wi-Fi，或在「连接电脑」里检查地址')) };
     /* v0.24.2：取消 / 拖新文件时 abort() 走的是 onabort（不是 onerror） */
     xhr.onabort = function(){
       if (ctl) ctl.xhr = null;
@@ -9032,7 +9076,7 @@ function showCancelBtn(on){
 function postCancel(job, tries){
   tries = tries || 0;
   try {
-    fetch('api/cancel?job=' + encodeURIComponent(job), { method: 'POST', keepalive: true })
+    fetch(apiUrl('api/cancel?job=' + encodeURIComponent(job)), { method: 'POST', keepalive: true })
       .then(function(r){ return r.json() })
       .then(function(d){
         if (d && d.hit) return;
@@ -9178,29 +9222,324 @@ function finish(notes, opt){
 
 /* ---------- 9.5 后端通道 ---------- */
 var BACKEND_OK = null;
+var _LAST_HEALTH = null;
+var _PROBE_PROMISE = null;
 
-// 探一次后端在不在：本地由 FastAPI 托管时它在，纯静态托管时它不在
-function probeBackend(){
-  if (BACKEND_OK !== null) return Promise.resolve(BACKEND_OK);
-  function markStatic(){
-    BACKEND_OK = false;
-    var t = document.getElementById('verTag');
-    if (t){
-      var mv = /v[0-9]+(?:\.[0-9]+)*/.exec(t.textContent || '');
-      t.textContent = (mv ? mv[0] : '') + ' · 手机离线版';
+function _backendMixedBlocked(u){
+  if (!/^http:\/\//i.test(String(u || ''))) return false;
+  if (location.protocol !== 'https:') return false;
+  try {
+    var h = new URL(u).hostname;
+    if (h === 'localhost' || h === '127.0.0.1' || h === '[::1]') return false;
+  } catch (e) {}
+  return true;
+}
+
+function _probeHealthAt(base, timeoutMs){
+  var url = base ? (base.replace(/\/+$/, '') + '/api/health') : 'api/health';
+  var ctl = null, timer = 0;
+  try { if (typeof AbortController !== 'undefined') ctl = new AbortController(); } catch (e) {}
+  var opt = { cache: 'no-store' };
+  if (ctl) opt.signal = ctl.signal;
+  var p = fetch(url, opt).then(function(r){ return r.ok ? r.json() : null })
+    .then(function(j){ return (j && j.ok) ? j : null; })
+    .catch(function(){ return null; });
+  return new Promise(function(resolve){
+    var done = false;
+    function fin(j){
+      if (done) return;
+      done = true;
+      if (timer) clearTimeout(timer);
+      resolve(j);
     }
-    return false;
+    timer = setTimeout(function(){
+      try { if (ctl) ctl.abort(); } catch (e) {}
+      fin(null);
+    }, timeoutMs || 3500);
+    p.then(fin);
+  });
+}
+
+function _applyBackendUI(ok, health){
+  var t = document.getElementById('verTag');
+  var v = (health && health.version) || (_LAST_HEALTH && _LAST_HEALTH.version) || '';
+  if (!v && t){
+    var mv = /v[0-9]+(?:\.[0-9]+)*/.exec(t.textContent || '');
+    v = mv ? mv[0].slice(1) : '';
   }
-  return fetch('api/health', { cache: 'no-store' })
-    .then(function(r){ return r.ok ? r.json() : null })
-    .then(function(j){
-      if (!(j && j.ok)) return markStatic();
-      BACKEND_OK = true;
-      var t = document.getElementById('verTag');
-      if (t) t.textContent = 'v' + (j.version || '0.46.0') + ' · 本地后端';
-      return true;
-    })
-    .catch(function(){ return markStatic() });
+  if (t){
+    if (ok) t.textContent = 'v' + (v || '0.64.0') + (API_BASE ? ' · 已连接电脑' : ' · 本地后端');
+    else t.textContent = 'v' + (v || '0.64.0') + ' · 手机离线版';
+    t.title = ok ? ('后端：' + (API_BASE || location.origin)) : '未连接电脑后端，仅本地功能';
+  }
+  var row = document.querySelector('.enginerow');
+  if (row) row.style.display = ok ? '' : 'none';
+  var btn = document.getElementById('btnServer');
+  if (btn){
+    btn.textContent = ok ? (API_BASE ? '已连电脑' : (_isMobileViewport() ? '电脑已连' : '手机连接')) : '连接电脑';
+    btn.classList.toggle('on', !!ok);
+    btn.title = ok ? ('电脑后端已连接：' + (API_BASE || location.origin)) : '连接电脑后端，手机也能用全部电脑端功能';
+  }
+  if (typeof _updateServerModalStatus === 'function') _updateServerModalStatus(!!ok);
+  try { document.dispatchEvent(new CustomEvent('ps-backend', { detail: { ok: !!ok, base: API_BASE, health: health || null } })); } catch (e) {}
+}
+
+// 探一次后端在不在：优先用上次保存的电脑地址；同源 FastAPI（本机 / 局域网完整版）也能直接命中
+function probeBackend(force){
+  if (!force && BACKEND_OK !== null) return Promise.resolve(BACKEND_OK);
+  if (!force && _PROBE_PROMISE) return _PROBE_PROMISE;
+  var saved = API_BASE;
+  var run;
+  if (saved){
+    run = _probeHealthAt(saved, 4500).then(function(j){
+      if (j){
+        _LAST_HEALTH = j; API_BASE = saved; BACKEND_OK = true;
+        _applyBackendUI(true, j);
+        return true;
+      }
+      return _probeHealthAt('', 2500).then(function(j2){
+        if (j2){
+          try { localStorage.removeItem(PS_BACKEND_LS); } catch (e) {}
+          API_BASE = ''; _LAST_HEALTH = j2; BACKEND_OK = true;
+          _applyBackendUI(true, j2);
+          return true;
+        }
+        _LAST_HEALTH = null; BACKEND_OK = false;
+        _applyBackendUI(false, null);
+        return false;
+      });
+    });
+  } else {
+    run = _probeHealthAt('', 2500).then(function(j){
+      if (j){
+        _LAST_HEALTH = j; BACKEND_OK = true;
+        _applyBackendUI(true, j);
+        return true;
+      }
+      _LAST_HEALTH = null; BACKEND_OK = false;
+      _applyBackendUI(false, null);
+      return false;
+    });
+  }
+  _PROBE_PROMISE = run.then(function(r){
+    _PROBE_PROMISE = null;
+    return r;
+  }, function(){
+    _PROBE_PROMISE = null;
+    BACKEND_OK = false;
+    _applyBackendUI(false, null);
+    return false;
+  });
+  return _PROBE_PROMISE;
+}
+
+// 用户点「测试并连接」：连上后保存地址并立刻解锁全部后端功能
+function connectBackend(raw){
+  var n = _normBackendUrl(raw);
+  if (!n) return Promise.resolve({ ok: false, error: '地址格式不对，请填 http://电脑IP:8000 或 https://隧道地址' });
+  if (_backendMixedBlocked(n)){
+    return Promise.resolve({ ok: false, mixed: true, url: n,
+      error: '当前页面是 HTTPS，浏览器禁止直接连 HTTP 局域网地址。请点下方「在浏览器打开局域网版」，或改填 HTTPS 隧道地址。' });
+  }
+  var effective = (location.protocol !== 'file:' && n === location.origin) ? '' : n;
+  var prevBase = API_BASE, prevOk = BACKEND_OK, prevHealth = _LAST_HEALTH;
+  return _probeHealthAt(effective, 6000).then(function(j){
+    if (!j){
+      API_BASE = prevBase; BACKEND_OK = prevOk; _LAST_HEALTH = prevHealth;
+      _applyBackendUI(BACKEND_OK === true, _LAST_HEALTH);
+      return { ok: false, error: '连不上这个地址：请确认电脑端拾谱已启动、手机与电脑在同一 Wi-Fi，且地址和端口正确' };
+    }
+    try {
+      if (effective) localStorage.setItem(PS_BACKEND_LS, effective);
+      else localStorage.removeItem(PS_BACKEND_LS);
+    } catch (e) {}
+    API_BASE = effective; BACKEND_OK = true; _LAST_HEALTH = j;
+    _applyBackendUI(true, j);
+    if (typeof _perfSyncFromServer === 'function'){ try { _perfSyncFromServer(); } catch (e) {} }
+    if (typeof loadHist === 'function'){ try { loadHist(); } catch (e) {} }
+    return { ok: true, health: j };
+  });
+}
+
+function disconnectBackend(){
+  if (API_BASE){
+    API_BASE = '';
+    try { localStorage.removeItem(PS_BACKEND_LS); } catch (e) {}
+  }
+  BACKEND_OK = null; _LAST_HEALTH = null;
+  return probeBackend(true).then(function(ok){
+    if (!ok && typeof _perfUpdateNote === 'function'){ try { _perfUpdateNote(); } catch (e) {} }
+    if (typeof loadHist === 'function'){ try { loadHist(); } catch (e) {} }
+    return ok;
+  });
+}
+
+/* ---------- 9.6 连接电脑后端 / 局域网二维码 ---------- */
+function _serverStatusText(ok){
+  if (ok) return '已连接电脑后端：' + (API_BASE || location.origin) + ' · 全部电脑端功能已解锁';
+  return '未连接：当前是手机离线版（仅本机曲库 / 本地 MIDI / 单声部识别 / 试听跟弹）';
+}
+function _updateServerModalStatus(ok, msg, isErr){
+  var st = document.getElementById('srvState');
+  if (st){
+    st.textContent = msg || _serverStatusText(ok);
+    st.classList.toggle('ok', !!ok);
+    st.classList.toggle('err', !!isErr);
+  }
+  var off = document.getElementById('srvOff');
+  if (off) off.hidden = !API_BASE;
+}
+function _drawServerQr(url){
+  var box = document.getElementById('srvQr');
+  if (!box) return;
+  if (typeof qrcode !== 'function'){ box.innerHTML = ''; return; }
+  try {
+    var qr = qrcode(0, 'M');
+    qr.addData(url);
+    qr.make();
+    box.innerHTML = qr.createSvgTag({ cellSize: 4, margin: 1, scalable: true });
+    var svg = box.querySelector('svg');
+    if (svg){
+      svg.removeAttribute('width'); svg.removeAttribute('height');
+      svg.style.width = '156px'; svg.style.height = '156px';
+      svg.style.display = 'block';
+    }
+  } catch (e) { box.innerHTML = ''; }
+}
+function openServerModal(){
+  var mask = document.getElementById('srvMask');
+  if (!mask) return;
+  mask.hidden = false;
+  var inp = document.getElementById('srvUrl');
+  if (inp) inp.value = API_BASE || '';
+  var title = document.getElementById('srvTitle');
+  if (title) title.textContent = (_isMobileViewport() || API_BASE) ? '连接电脑后端' : '手机连接电脑后端';
+  var tip = document.getElementById('srvTip');
+  if (tip){
+    tip.innerHTML = '<b>同一 Wi-Fi：</b>电脑端启动拾谱后点「手机连接」，会显示局域网地址和二维码；手机浏览器直接打开该地址，就等于电脑完整版。<br>' +
+      '<b>已装 PWA：</b>在上面填局域网地址或 HTTPS 隧道地址，连上后改谱 / 指法 / 分谱 / 专业谱面 / 分享 / 高质量转谱全部解锁。';
+  }
+  _updateServerModalStatus(BACKEND_OK === true);
+  var box = document.getElementById('srvLanBox');
+  var lan = (_LAST_HEALTH && _LAST_HEALTH.lanUrls) || [];
+  var urls = lan.slice();
+  if (BACKEND_OK === true && !API_BASE){
+    var cur = (location.protocol === 'http:' || location.protocol === 'https:') ? location.origin : '';
+    if (!urls.length && /^http:\/\/(?!localhost|127\.)/i.test(cur)) urls.push(cur);
+  }
+  if (box){
+    if (BACKEND_OK === true && urls.length){
+      box.hidden = false;
+      box.dataset.url = urls[0];
+      var code = document.getElementById('srvLanUrl');
+      if (code) code.textContent = urls[0];
+      _drawServerQr(urls[0]);
+    } else {
+      box.hidden = true;
+    }
+  }
+  var op = document.getElementById('srvOpen');
+  if (op){ op.hidden = true; op.dataset.url = ''; }
+  var tl = document.getElementById('srvTip');
+  if (tl && !BACKEND_OK) tl.innerHTML += '<br><b>提示：</b>如果当前页面是 HTTPS（如 GitHub Pages 安装的 PWA），浏览器会拦截 HTTP 局域网地址；此时填进地址点连接后，按提示点「在浏览器打开局域网版」即可。';
+}
+function closeServerModal(){
+  var mask = document.getElementById('srvMask');
+  if (mask) mask.hidden = true;
+}
+function _serverTestClick(){
+  var inp = document.getElementById('srvUrl');
+  var val = inp ? inp.value.trim() : '';
+  var op = document.getElementById('srvOpen');
+  if (!val){
+    _updateServerModalStatus(false, '请先填电脑后端地址，例如 http://192.168.1.5:8000', true);
+    if (inp) try { inp.focus(); } catch (e) {}
+    return;
+  }
+  var n = _normBackendUrl(val);
+  if (!n){
+    _updateServerModalStatus(false, '地址格式不对，请填 http://电脑IP:8000 或 https://隧道地址', true);
+    return;
+  }
+  if (_backendMixedBlocked(n)){
+    _updateServerModalStatus(false, '当前页面是 HTTPS，浏览器禁止直接连 HTTP 局域网地址。请点下方「在浏览器打开局域网版」，或改填 HTTPS 隧道地址。', true);
+    if (op){ op.hidden = false; op.dataset.url = n; }
+    return;
+  }
+  if (op){ op.hidden = true; op.dataset.url = ''; }
+  _updateServerModalStatus(false, '正在测试连接 ' + n + ' …');
+  var btn = document.getElementById('srvTest');
+  if (btn){ btn.disabled = true; btn.textContent = '连接中…'; }
+  connectBackend(n).then(function(res){
+    if (btn){ btn.disabled = false; btn.textContent = '测试并连接'; }
+    if (res && res.ok){
+      if (inp) inp.value = API_BASE || '';
+      _updateServerModalStatus(true);
+      toastEdit && toastEdit('已连接电脑后端，全部功能已解锁');
+      setTimeout(closeServerModal, 420);
+    } else {
+      _updateServerModalStatus(false, (res && res.error) || '连接失败', true);
+      if (res && res.mixed && res.url && op){ op.hidden = false; op.dataset.url = res.url; }
+    }
+  });
+}
+function initServerUI(){
+  var btn = document.getElementById('btnServer');
+  if (!btn) return;
+  btn.addEventListener('click', openServerModal);
+  var mask = document.getElementById('srvMask');
+  if (mask) mask.addEventListener('click', function(ev){ if (ev.target === mask) closeServerModal(); });
+  var close = document.getElementById('srvClose');
+  if (close) close.addEventListener('click', closeServerModal);
+  var test = document.getElementById('srvTest');
+  if (test) test.addEventListener('click', _serverTestClick);
+  var off = document.getElementById('srvOff');
+  if (off) off.addEventListener('click', function(){
+    off.disabled = true;
+    disconnectBackend().then(function(ok){
+      off.disabled = false;
+      _updateServerModalStatus(!!ok);
+      toastEdit && toastEdit(ok ? '已切回本机后端' : '已断开，使用手机离线版');
+    });
+  });
+  var copy = document.getElementById('srvLanCopy');
+  if (copy) copy.addEventListener('click', function(){
+    var box = document.getElementById('srvLanBox');
+    var u = box && box.dataset.url ? box.dataset.url : '';
+    if (!u) return;
+    function done(){ copy.textContent = '已复制'; setTimeout(function(){ copy.textContent = '复制'; }, 1300); }
+    if (navigator.clipboard && navigator.clipboard.writeText){
+      navigator.clipboard.writeText(u).then(done).catch(function(){});
+    } else {
+      try {
+        var ta = document.createElement('textarea'); ta.value = u; document.body.appendChild(ta); ta.select();
+        document.execCommand('copy'); document.body.removeChild(ta); done();
+      } catch (e) {}
+    }
+  });
+  var op = document.getElementById('srvOpen');
+  if (op) op.addEventListener('click', function(){
+    var u = op.dataset.url;
+    if (u) window.open(u, '_blank');
+  });
+  var inp2 = document.getElementById('srvUrl');
+  if (inp2) inp2.addEventListener('keydown', function(ev){
+    if (ev.key === 'Enter'){ ev.preventDefault(); _serverTestClick(); }
+  });
+  document.addEventListener('keydown', function(ev){
+    if (ev.key === 'Escape' && mask && !mask.hidden) closeServerModal();
+  });
+  /* 暴露给自动化测试 / 控制台调试 */
+  window.PSBackend = {
+    get base(){ return API_BASE; },
+    get ok(){ return BACKEND_OK; },
+    get health(){ return _LAST_HEALTH; },
+    connect: connectBackend,
+    disconnect: disconnectBackend,
+    probe: probeBackend,
+    apiUrl: apiUrl
+  };
+  _applyBackendUI(BACKEND_OK === true, _LAST_HEALTH);
 }
 
 // 把后端返回的结果直接铺到界面上（ABC 由后端生成好了）
@@ -9533,7 +9872,7 @@ async function runAudioItem(item){
       while (true){
         if (stale()) return { cancelled: true };
         try {
-          data = await postForm('api/transcribe?' + qs, fd, function(frac){
+          data = await postForm(apiUrl('api/transcribe?' + qs), fd, function(frac){
             if (stale()) return;
             drawPipe('upload', '上传音频 ' + Math.round(frac * 100) + '%', null, 0);
           }, ctl);
@@ -9549,7 +9888,7 @@ async function runAudioItem(item){
             while (waited < 900){
               if (stale()) return { cancelled: true };
               var hh = null;
-              try { hh = await (await fetch('api/health', { cache: 'no-store' })).json() } catch (_) {}
+              try { hh = await (await fetch(apiUrl('api/health'), { cache: 'no-store' })).json() } catch (_) {}
               if (stale()) return { cancelled: true };
               if (!hh || !hh.busy) break;
               var bs = Math.round(hh.busySec || 0);
@@ -9686,7 +10025,7 @@ async function handleFile(file){
         while (true){
           if (stale()) return;
           try {
-            data = await postForm('api/transcribe?' + qs, fd, function(frac){
+            data = await postForm(apiUrl('api/transcribe?' + qs), fd, function(frac){
               if (stale()) return;
               drawPipe('upload', '上传音频 ' + Math.round(frac * 100) + '%', null, 0);
             }, ctl);
@@ -9706,7 +10045,7 @@ async function handleFile(file){
               while (waited < 900){
                 if (stale()) return;
                 var hh = null;
-                try { hh = await (await fetch('api/health', { cache: 'no-store' })).json() } catch (_) {}
+                try { hh = await (await fetch(apiUrl('api/health'), { cache: 'no-store' })).json() } catch (_) {}
                 if (stale()) return;
                 if (!hh || !hh.busy) break;
                 var bs = Math.round(hh.busySec || 0);
@@ -9981,7 +10320,7 @@ function loadHist(){
       var hc = document.getElementById('histCount');
       if (hc) hc.textContent = '';
       box.innerHTML = '<div class="hist-empty">读不出来：' + e.message +
-        '<br>确认本地后端在跑（127.0.0.1:8000）</div>';
+        '<br>确认电脑后端在跑，或点右上角「连接电脑」检查地址</div>';
     });
 }
 
@@ -10312,6 +10651,7 @@ function _sharePollState(sid, token, title){
 }
 
 function _shareOrigin(){
+  if (API_BASE) return API_BASE.replace(/\/+$/, '');
   try { if (location.origin && location.origin !== 'null') return location.origin; } catch (e) {}
   return 'http://127.0.0.1:8000';
 }
@@ -10602,7 +10942,7 @@ function openJpPub(){
   var mask = document.getElementById('jpPubMask');
   if (!mask) return;
   if (BACKEND_OK === false){
-    toastEdit && toastEdit('歌词 / 反复记号要本地后端在跑（server\\启动.bat）');
+    toastEdit && toastEdit('歌词 / 反复记号要电脑后端在跑：点右上角「连接电脑」，或在电脑端启动拾谱');
     return;
   }
   var ta = document.getElementById('jpLyrics');
@@ -10724,6 +11064,7 @@ function initShareUI(){
 }
 
 function initUI(){
+  initServerUI();                                     /* v0.64.0：手机连接电脑后端（局域网 / HTTPS 隧道） */
   // tabs
   var tabs = document.querySelectorAll('.tab');
   tabs.forEach(function(t){
@@ -10912,7 +11253,7 @@ function initUI(){
     box.style.color = '#C6D6F2';
 
     if (!(await probeBackend())){
-      box.innerHTML = '要解析链接得先起本地后端：在 <b>server</b> 目录跑 <code>启动.bat</code>，然后刷这个页面。下载视频、抽音轨、音高识别都得在服务端做，浏览器自己跨不出去。';
+      box.innerHTML = '要解析链接得先连接电脑后端：点右上角「连接电脑」，或在电脑端启动拾谱后用局域网完整版打开。下载视频、抽音轨、音高识别都在电脑端完成，手机连上后直接可用。';
       return;
     }
 
@@ -10931,7 +11272,7 @@ function initUI(){
       var dyEng = (document.getElementById('engineSel') || {}).value || 'auto';
       var dySep = (document.getElementById('sepSel') || {}).value || 'none';
       var dyMode = (document.getElementById('refineChk') || {}).value || 'fast';
-      var rsp = await fetch('api/from-url?job=' + encodeURIComponent(dyJob), {
+      var rsp = await fetch(apiUrl('api/from-url?job=' + encodeURIComponent(dyJob)), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ url: v, engine: dyEng, separate: dySep, mode: dyMode }),
