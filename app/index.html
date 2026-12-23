@@ -12,14 +12,14 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="拾谱">
 <meta name="mobile-web-app-capable" content="yes">
-<link rel="stylesheet" href="./style.css?v=0.68.1">
+<link rel="stylesheet" href="./style.css?v=0.68.2">
 </head>
 
 <body>
 <header class="nav">
   <div class="wrap nav-in">
     <div class="brand"><span class="dot"></span>拾谱 <em>PICKSCORE</em></div>
-    <div class="nav-links"><span>把声音变成谱子</span><span id="verTag">v0.68.1</span><button id="btnServer" class="btn-install btn-srv" type="button" title="手机连接电脑后端，解锁全部电脑端功能">手机连接</button><button id="btnInstall" class="btn-install" type="button" hidden>安装 App</button></div>
+    <div class="nav-links"><span>把声音变成谱子</span><span id="verTag">v0.68.2</span><button id="btnServer" class="btn-install btn-srv" type="button" title="手机连接电脑后端，解锁全部电脑端功能">手机连接</button><button id="btnInstall" class="btn-install" type="button" hidden>安装 App</button></div>
   </div>
 </header>
 
@@ -83,7 +83,7 @@
           <span>解码</span><span>识别</span><span>起音</span><span>拍点</span><span>量化</span><span>定调</span><span>排版</span>
         </div>
 
-        <div class="enginerow">
+        <div class="enginerow" id="engineRow">
           <label class="ctl">
             <span>识别引擎</span>
             <select id="engineSel">
@@ -136,6 +136,19 @@
             </select>
           </label>
           <div class="perfnote" id="hwPerfNote">正在读取性能设置…</div>
+        </div>
+
+        <!-- v0.68.2 离线 / 手机本机复音识别：高精度 hFT（WebGPU）优先，长曲或弱设备自动快速模型 -->
+        <div class="enginerow polyrow" id="polyRow">
+          <label class="ctl">
+            <span title="不开电脑后端时，手机 / 本机用哪个复音模型识别音频">离线识别（本机推理）</span>
+            <select id="polySel" title="自动：WebGPU 可用且不超过 90 秒时用 hFT 高精度模型，长曲用 Basic Pitch 快速模型；也可以手动强制">
+              <option value="auto">自动（90 秒内 hFT 高精度，长曲快速）</option>
+              <option value="hft">强制高精度 hFT（需要 WebGPU，长曲很慢）</option>
+              <option value="fast">只用快速 Basic Pitch</option>
+            </select>
+          </label>
+          <div class="perfnote" id="polyNote">离线时优先用开源钢琴专用 <b>hFT-Transformer</b>（WebGPU 本地推理，和弦/复调更准）；设备不支持 WebGPU 或音频超过 90 秒时自动改用 <b>Basic Pitch</b> 快速模型。识别全程在本机完成，音频不上传，可随时取消。</div>
         </div>
 
         <div class="note">
@@ -513,7 +526,7 @@
   </section>
 
   <div class="wrap foot">
-    <span>拾谱 PICKSCORE · v0.68.1</span>
+    <span>拾谱 PICKSCORE · v0.68.2</span>
     <span>Transkun 转录（音符 F1 0.988）· 自研简谱渲染 · 双手大谱表与踏板</span>
   </div>
 </main>
@@ -667,9 +680,9 @@
   </div>
 </div>
 
-<script src="./vendor/abcjs-basic-min.js?v=0.68.1"></script>
-<script src="./vendor/qrcode.min.js?v=0.68.1"></script>
-<script src="./hw.js?v=0.68.1"></script>
-<script src="./app.js?v=0.68.1"></script>
+<script src="./vendor/abcjs-basic-min.js?v=0.68.2"></script>
+<script src="./vendor/qrcode.min.js?v=0.68.2"></script>
+<script src="./hw.js?v=0.68.2"></script>
+<script src="./app.js?v=0.68.2"></script>
 </body>
 </html>
