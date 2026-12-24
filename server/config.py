@@ -61,6 +61,7 @@ DEFAULTS = {
     "max_url_download_mb": 200,# 链接下载上限，防一个链接把硬盘灌满
     "allow_private_hosts": False,  # 允许解析到内网/本机地址（默认关，防 SSRF）
     "single_job": False,       # 兼容旧配置：true = 强制单任务（等价 processes=1）；false = 自动
+    "lan_enabled": False,      # v0.74.0：默认拒绝局域网直连；电脑端「手机连接」里显式开启（写回 settings.json）
     "cors_origins": "https://jsy114514.github.io,https://localhost,capacitor://localhost,http://localhost:8000,http://127.0.0.1:8000,http://localhost:5173,http://127.0.0.1:5173",  # v0.72.0：明确白名单（不再用 *），只放行官方 PWA / App / 本地开发端口
     "tmp_keep_days": 2,        # 启动时清理 tmp 里超过 N 天的残留目录
 }
@@ -120,6 +121,23 @@ def load():
                           "cappedThreads": False, "cappedProcesses": False,
                           "reason": "硬件探测失败，保守值"}
     return cfg
+
+
+def save_setting(key: str, value) -> None:
+    """更新 settings.json 里的单个键，保留其他配置（用于界面开关，如 lan_enabled）。"""
+    data = {}
+    if SETTINGS_PATH.exists():
+        try:
+            old = json.loads(SETTINGS_PATH.read_text(encoding="utf-8"))
+            if isinstance(old, dict):
+                data = old
+        except Exception:
+            data = {}
+    data[str(key)] = value
+    tmp = SETTINGS_PATH.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(SETTINGS_PATH)
+    CFG[str(key)] = value
 
 
 def save_runtime_overrides(threads: int, processes: int) -> None:

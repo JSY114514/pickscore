@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-谱刻后端 v0.73.0
+谱刻后端 v0.74.0
 两条引擎，自动选路：
   piano  —— Transkun v2（半 CRF 事件级钢琴转录，MAESTRO v3 onset+offset F1 0.983）
   basic  —— basic-pitch（通用单声部 / 轻复音，兜底）
@@ -32,7 +32,7 @@ TMP = BASE_DIR / "tmp"
 TMP.mkdir(exist_ok=True)
 CACHE_DIR = BASE_DIR / "cache"          # 同一份音频 + 同一套参数，第二次直接秒出
 CACHE_DIR.mkdir(exist_ok=True)
-CACHE_VERSION = "0.73.0"           # 0.11.0：MusicXML 改为按格自建，旧缓存里的谱面时间轴是错的，必须重算
+CACHE_VERSION = "0.74.0"           # 0.11.0：MusicXML 改为按格自建，旧缓存里的谱面时间轴是错的，必须重算
 
 
 def _code_stamp() -> str:
@@ -209,7 +209,7 @@ SEG_HOP = CFG["seg_hop"]                # 每段前进步长，8→12 可省 1/3
 SEP_MODEL = CFG["sep_model"]            # 人声/伴奏分离，2-stem，CPU 可跑
 DEMUCS_MODEL = CFG["demucs_model"]      # 6-stem，能单独把钢琴轨拿出来的就是它
 
-app = FastAPI(title="谱刻 API", version="0.73.0")
+app = FastAPI(title="谱刻 API", version="0.74.0")
 
 REMOTE = REM_MOD.RemoteAccess(BASE_DIR)
 
@@ -361,15 +361,26 @@ def _sec_error(status: int, detail: str, remote: bool = False, auth: bool = Fals
     return JSONResponse(status_code=status, content={"ok": False, "detail": detail, "remoteAuth": bool(auth)}, headers=h)
 
 
+def _is_local_client(request: Request) -> bool:
+    """请求是否来自本机回环客户端（v0.74.0 局域网默认关闭判据）。"""
+    try:
+        client = (request.client.host if request.client else "") or ""
+        if client in ("127.0.0.1", "::1", "localhost", "testclient"):
+            return True
+        return ipaddress.ip_address(client.split("%")[0]).is_loopback
+    except Exception:
+        return False
+
+
 @app.middleware("http")
 async def _remote_security_gate(request: Request, call_next):
     path = request.url.path or "/"
     method = request.method.upper()
-    # 1) 远程开关接口：只允许本机桌面页面（Origin + X-PS-Control + 回环，全部满足）
-    if path.startswith("/api/remote"):
+    # 1) 远程 / 局域网开关接口：只允许本机桌面页面（Origin + X-PS-Control + 回环，全部满足）
+    if path.startswith("/api/remote") or path.startswith("/api/lan"):
         if not _is_local_control(request):
             _rctx = (not _host_is_local(_host_only(request.headers.get("host")))) or any(request.headers.get(k) for k in _PROXY_HEADERS)
-            return _sec_error(403, "远程连接只允许在本机电脑操作", remote=_rctx)
+            return _sec_error(403, "连接开关只允许在本机电脑操作", remote=_rctx)
         resp = await call_next(request)
         _apply_security_headers(resp, path, remote=False)
         return resp
@@ -395,7 +406,10 @@ async def _remote_security_gate(request: Request, call_next):
         _apply_security_headers(resp, path, remote=True)
         return resp
 
-    # 3) 本机 / 局域网直连：写操作仍校验 Origin，防止恶意网页借浏览器 CSRF 本机后端。
+    # 3) 本机 / 局域网直连：v0.74.0 默认只允许本机回环；局域网（手机 Wi-Fi 直连）
+    #    必须在电脑端「手机连接」里显式开启并持久化，关闭后下一次请求立即 403。
+    if not _is_local_client(request) and not bool(CFG.get("lan_enabled")):
+        return _sec_error(403, "局域网访问已关闭：请在电脑端「手机连接」里开启")
     if path.startswith("/api/") and method != "OPTIONS" and not _origin_allowed(request):
         return _sec_error(403, "请求来源不被允许")
     resp = await call_next(request)
@@ -781,7 +795,7 @@ def _cleanup_old_tmp(days=None):
 
 @app.on_event("startup")
 def _on_start():
-    _LOG.info("谱刻后端 0.73.0 启动，tmp=%s", TMP)
+    _LOG.info("谱刻后端 0.74.0 启动，tmp=%s", TMP)
     try:
         import hardware as HWMOD
         hw, rt = CFG.get("hardware") or {}, CFG.get("runtime") or {}
@@ -1079,11 +1093,16 @@ def merge_runs(base, extra, tol=0.05):
 # ============================================================
 def transcribe_basic(wav_path: pathlib.Path, cancel=None):
     from basic_pitch.inference import predict
+    from basic_pitch import FilenameSuffix, build_icassp_2022_model_path
 
     if cancel is not None and cancel():
         raise JobCancelled()
     t0 = time.time()
-    _, midi_data, _ = predict(str(wav_path))
+    # v0.74.0：固定走随包的 nmp.onnx + onnxruntime，不依赖 TensorFlow/Keras。
+    # basic-pitch 0.4.0 在 Windows 会声明安装 tensorflow 2.15，但那条路径在 NumPy 2 下不可用，
+    # 而且 TF/Keras 2.15 带来大量模型加载类 CVE；显式指定 ONNX 模型后可直接移除 TF 运行时。
+    model_path = build_icassp_2022_model_path(FilenameSuffix.onnx)
+    _, midi_data, _ = predict(str(wav_path), model_or_model_path=model_path)
     cost = time.time() - t0
     if cancel is not None and cancel():
         raise JobCancelled()
@@ -3034,6 +3053,29 @@ def api_remote_stop(request: Request):
         raise HTTPException(status_code=403, detail="远程连接只允许在本机电脑操作")
     return {"ok": True, **REMOTE.stop()}
 
+# ---------------- v0.74.0 局域网直连开关（默认关闭，仅本机桌面端可操作） ----------------
+@app.get("/api/lan/status")
+def api_lan_status(request: Request):
+    if not _is_local_control(request):
+        raise HTTPException(status_code=403, detail="局域网开关只允许在本机电脑操作")
+    return {"ok": True, "enabled": bool(CFG.get("lan_enabled")), "lanUrls": _lan_urls(request)}
+
+@app.post("/api/lan/start")
+def api_lan_start(request: Request):
+    if not _is_local_control(request):
+        raise HTTPException(status_code=403, detail="局域网开关只允许在本机电脑操作")
+    CFGMOD.save_setting("lan_enabled", True)
+    _LOG.info("局域网直连已开启（仅当前 Wi-Fi / 私有网络，关闭后立即拒绝）")
+    return {"ok": True, "enabled": True, "lanUrls": _lan_urls(request)}
+
+@app.post("/api/lan/stop")
+def api_lan_stop(request: Request):
+    if not _is_local_control(request):
+        raise HTTPException(status_code=403, detail="局域网开关只允许在本机电脑操作")
+    CFGMOD.save_setting("lan_enabled", False)
+    _LOG.info("局域网直连已关闭")
+    return {"ok": True, "enabled": False, "lanUrls": _lan_urls(request)}
+
 @app.get("/api/health")
 def health(request: Request = None):
     import importlib.util as _iu
@@ -3043,8 +3085,9 @@ def health(request: Request = None):
         active = len(_JOB_ACTIVE)
         busy_sec = round(time.time() - _JOB_START[0], 1) if _JOB_START[0] else 0
     return {
-        "ok": True, "name": "pickscore", "version": "0.73.0",
+        "ok": True, "name": "pickscore", "version": "0.74.0",
         "lanUrls": _lan_urls(request),
+        "lanEnabled": bool(CFG.get("lan_enabled")),
         "engines": ["auto", "piano", "basic"],
         "modes": ["fast", "refine"],
         "separators": {

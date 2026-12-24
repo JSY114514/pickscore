@@ -5,14 +5,14 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#070A12">
 <title>谱刻 · 把声音变成谱子</title>
-<link rel="manifest" href="./manifest.webmanifest?v=0.73.0">
+<link rel="manifest" href="./manifest.webmanifest?v=0.74.0">
 <link rel="icon" type="image/png" href="./icons/icon-192.png">
 <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="谱刻">
 <meta name="mobile-web-app-capable" content="yes">
-<link rel="stylesheet" href="./style.css?v=0.73.0">
+<link rel="stylesheet" href="./style.css?v=0.74.0">
 <link rel="preload" href="./fonts/DMSerifDisplay-Italic.ttf" as="font" type="font/ttf" crossorigin>
 <style id="psSplashCss">
 @font-face{font-family:"PS DM Serif Display";src:url("./fonts/DMSerifDisplay-Italic.ttf") format("truetype");font-style:italic;font-weight:400;font-display:swap}
@@ -143,7 +143,7 @@ html.ps-splashing,html.ps-splashing body{overflow:hidden}
 <header class="nav">
   <div class="wrap nav-in">
     <div class="brand"><span class="dot"></span>谱刻 <em>PICKSCORE</em></div>
-    <div class="nav-links"><span>把声音变成谱子</span><span id="verTag">v0.73.0</span><button id="btnServer" class="btn-install btn-srv" type="button" title="手机连接电脑后端，解锁全部电脑端功能">手机连接</button><button id="btnInstall" class="btn-install" type="button" hidden>安装 App</button></div>
+    <div class="nav-links"><span>把声音变成谱子</span><span id="verTag">v0.74.0</span><button id="btnServer" class="btn-install btn-srv" type="button" title="手机连接电脑后端，解锁全部电脑端功能">手机连接</button><button id="btnInstall" class="btn-install" type="button" hidden>安装 App</button></div>
   </div>
 </header>
 
@@ -473,7 +473,7 @@ html.ps-splashing,html.ps-splashing body{overflow:hidden}
             <div class="mp-item"><span>连接</span><b id="mpState">未连接</b></div>
             <div class="mp-item"><span>设备</span><b id="mpDevice">--</b></div>
             <div class="mp-item"><span>键盘电量</span><b id="mpBattery">--</b></div>
-            <div class="mp-item" title="浏览器音频上下文 baseLatency + outputLatency 的估算值，不含系统蓝牙与键盘本身延迟"><span>音频输出</span><b id="mpAudio">--</b></div>
+            <div class="mp-item" title="即时试音音频上下文的 baseLatency + outputLatency 估算值（v0.74.0 起 MIDI / 屏幕琴键走独立 interactive 低延迟上下文），不含系统蓝牙与键盘本身延迟"><span>音频输出</span><b id="mpAudio">--</b></div>
             <div class="mp-item" title="从收到蓝牙包到解析、更新按键与高亮的页面处理耗时（不含蓝牙空口与系统调度）"><span>处理耗时</span><b id="mpProc">待按键</b></div>
             <div class="mp-item" title="连续按键时相邻蓝牙包间隔的变化幅度，越小越稳；连续弹几个音后才有数据"><span>到达抖动</span><b id="mpJitter">待测</b></div>
             <div class="mp-item"><span>本次接收</span><b id="mpCount">0 包 · 0 消息</b></div>
@@ -662,7 +662,7 @@ html.ps-splashing,html.ps-splashing body{overflow:hidden}
   </section>
 
   <div class="wrap foot">
-    <span>谱刻 PICKSCORE · v0.73.0</span>
+    <span>谱刻 PICKSCORE · v0.74.0</span>
     <span>Transkun 转录（音符 F1 0.988）· 自研简谱渲染 · 双手大谱表与踏板</span>
   </div>
 </main>
@@ -779,6 +779,15 @@ html.ps-splashing,html.ps-splashing body{overflow:hidden}
         <button class="btn" id="srvTest" type="button">测试并连接</button>
       </div>
       <div class="share-tip" id="srvTip"></div>
+      <!-- v0.74.0：局域网默认关闭，必须在本机电脑上显式开启；关闭后局域网请求立即 403 -->
+      <div class="srv-lan" id="srvLanSwitchBox" hidden>
+        <div class="share-lab">局域网直连（同一 Wi-Fi 下手机访问这台电脑，默认关闭）</div>
+        <div class="srv-remote-state" id="srvLanState">未开启。开启后同一 Wi-Fi 下的手机才能通过局域网地址访问电脑算力；不在家里时建议保持关闭。</div>
+        <div class="share-linkrow srv-remote-btns">
+          <button class="btn primary" id="srvLanStart" type="button">开启局域网连接</button>
+          <button class="btn ghost" id="srvLanStop" type="button" hidden>关闭局域网连接</button>
+        </div>
+      </div>
       <div class="srv-lan" id="srvLanBox" hidden>
         <div class="share-lab">同一 Wi-Fi 下手机直接打开这个地址（完整电脑版功能）</div>
         <div class="srv-lanrow">
@@ -788,7 +797,7 @@ html.ps-splashing,html.ps-splashing body{overflow:hidden}
         <div class="srv-qr" id="srvQr"></div>
         <div class="srv-lan-hint">手机 App 点「扫码连接电脑」对准这里即可；也可用手机相机 / 微信扫一扫，或在手机浏览器输入上面的地址；首次启动若 Windows 防火墙弹窗，请允许「专用网络」。</div>
       </div>
-      <!-- v0.73.0：出门没 Wi-Fi 时用流量远程连接（一次性令牌 + 加密隧道，仅本机可开启） -->
+      <!-- v0.74.0：出门没 Wi-Fi 时用流量远程连接（一次性令牌 + 加密隧道，仅本机可开启） -->
       <div class="srv-lan srv-remote" id="srvRemoteBox" hidden>
         <div class="share-lab">出门没 Wi-Fi？开启远程连接，用手机流量也能连这台电脑</div>
         <div class="srv-remote-state" id="srvRemoteState">未开启。开启后会生成临时 HTTPS 地址和一次性访问令牌，手机 App 扫码即可远程使用电脑算力。</div>
@@ -848,9 +857,9 @@ html.ps-splashing,html.ps-splashing body{overflow:hidden}
   <div class="ps-scan-hint" id="psScanHint">对准电脑端「手机连接」里的二维码</div>
 </div>
 
-<script src="./vendor/abcjs-basic-min.js?v=0.73.0"></script>
-<script src="./vendor/qrcode.min.js?v=0.73.0"></script>
-<script src="./hw.js?v=0.73.0"></script>
-<script src="./app.js?v=0.73.0"></script>
+<script src="./vendor/abcjs-basic-min.js?v=0.74.0"></script>
+<script src="./vendor/qrcode.min.js?v=0.74.0"></script>
+<script src="./hw.js?v=0.74.0"></script>
+<script src="./app.js?v=0.74.0"></script>
 </body>
 </html>

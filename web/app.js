@@ -3184,6 +3184,117 @@ function _jppDrawItem(it, y, ink, drawUnder, accent){
   return p;
 }
 
+/* v0.74.0：手机离线版补齐后端简谱的扩展版式 —— 和弦标记、歌词、反复线 / 跳房子 / D.S.·Coda。
+   与 server/jianpu.py 的 _norm_marks / _parse_lyrics / _assign_lyrics 保持同一口径，
+   本地条目里只要有 state.chords / state.lyrics / state.marks 就能离线排出来。 */
+function _jppNormMarks(m, nb){
+  var out = { repS: {}, repE: {}, voltas: [], jumps: [] };
+  if (!m || typeof m !== 'object' || !(nb > 0)) return out;
+  function toInt(v){ var x = parseInt(v, 10); return isNaN(x) ? null : x; }
+  (m.repeat || []).slice(0, 64).forEach(function(r){
+    var a, b;
+    if (r && r.length >= 2){ a = toInt(r[0]); b = toInt(r[1]); }
+    else if (r && typeof r === 'object'){ a = toInt(r.start != null ? r.start : r.from); b = toInt(r.end != null ? r.end : r.to); }
+    if (a === null || b === null) return;
+    a = Math.max(0, Math.min(nb - 1, a)); b = Math.max(0, Math.min(nb - 1, b));
+    if (b < a){ var t = a; a = b; b = t; }
+    out.repS[a] = 1; out.repE[b] = 1;
+  });
+  (m.volta || []).slice(0, 32).forEach(function(v, k){
+    if (!v || typeof v !== 'object') return;
+    var a = toInt(v.start != null ? v.start : v.from), b = toInt(v.end != null ? v.end : v.to);
+    if (a === null || b === null) return;
+    a = Math.max(0, Math.min(nb - 1, a)); b = Math.max(0, Math.min(nb - 1, b));
+    if (b < a){ var t = a; a = b; b = t; }
+    out.voltas.push({ start: a, end: b, label: String(v.label || '').trim().slice(0, 6) || (k + 1) + '.' });
+  });
+  out.voltas.sort(function(x, y){ return x.start - y.start || x.end - y.end });
+  var jt = { segno: '', coda: '', toCoda: 'To Coda', ds: 'D.S.', dsCoda: 'D.S. al Coda',
+             dc: 'D.C.', dcFine: 'D.C. al Fine', fine: 'Fine', text: '' };
+  (m.jumps || []).slice(0, 64).forEach(function(j){
+    if (!j || typeof j !== 'object') return;
+    var bar = toInt(j.bar); if (bar === null || bar < 0 || bar >= nb) return;
+    var kind = String(j.kind || j.type || 'text').trim();
+    if (!Object.prototype.hasOwnProperty.call(jt, kind)) kind = 'text';
+    var txt = String(j.text || '').trim().slice(0, 24);
+    if (kind === 'text' && !txt) return;
+    out.jumps.push({ bar: bar, kind: kind, text: txt || jt[kind] });
+  });
+  out.jumps.sort(function(x, y){ return x.bar - y.bar || (x.kind < y.kind ? -1 : x.kind > y.kind ? 1 : 0) });
+  return out;
+}
+function _jppParseLyrics(s){
+  var toks = [];
+  var cjk = '\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af';
+  var re = new RegExp('[' + cjk + ']|[^\\s' + cjk + ']+', 'g');
+  String(s || '').replace(/\u3000/g, ' ').split(/\s+/).forEach(function(raw){
+    if (!raw) return;
+    if (raw === '_' || raw === '-' || raw === '—' || raw === '–' || raw === '－'){ toks.push(raw === '_' ? '_' : '-'); return; }
+    if (raw === '|' || raw === '/'){ toks.push('|'); return; }
+    var parts = raw.match(re) || [];
+    parts.forEach(function(part){
+      if (part.length === 1 || /[\u2e80-\uffff]/.test(part)) toks.push(part);
+      else if (part.indexOf('-') > 0 && part.indexOf('-') < part.length - 1) part.split('-').forEach(function(x){ if (x) toks.push(x) });
+      else toks.push(part);
+    });
+  });
+  return toks;
+}
+function _jppAssignLyrics(bars, tokens){
+  var ti = 0;
+  if (!tokens.length) return;
+  for (var bi = 0; bi < bars.length; bi++){
+    var cols = (bars[bi] || []).filter(function(it){ return !it.rest && (it.voice || 0) === 0 });
+    var j = 0;
+    while (j < cols.length){
+      if (ti < tokens.length && tokens[ti] === '|'){ ti++; if (j > 0) break; continue; }
+      if (ti >= tokens.length) return;
+      var t = tokens[ti++];
+      if (t !== '_') cols[j].lyric = (t === '-') ? '—' : t;
+      j++;
+    }
+  }
+}
+function _jppLyricW(s, fs){
+  var w = 0; s = String(s || '');
+  for (var i = 0; i < s.length; i++){
+    var c = s.charAt(i), o = c.charCodeAt(0);
+    if (o >= 0x2E80) w += 1.0;
+    else if ("ilI.,:;'!| ".indexOf(c) >= 0) w += 0.3;
+    else if ('mwMW'.indexOf(c) >= 0) w += 0.85;
+    else w += 0.56;
+  }
+  return w * (fs || 13.5);
+}
+function _jppRepeatSign(buf, x, kind, ink, sysTop, sysBot, centers){
+  var thickX, thinX, dotX;
+  if (kind === 'start'){ thickX = x - 5.0; thinX = x - 0.4; dotX = x + 5.0; }
+  else { dotX = x - 5.0; thinX = x + 0.4; thickX = x + 5.0; }
+  buf.push('<line x1="' + _jppR1(thickX) + '" y1="' + _jppR1(sysTop) + '" x2="' + _jppR1(thickX) + '" y2="' + _jppR1(sysBot) + '" stroke="' + ink + '" stroke-width="3.4"/>');
+  buf.push('<line x1="' + _jppR1(thinX) + '" y1="' + _jppR1(sysTop) + '" x2="' + _jppR1(thinX) + '" y2="' + _jppR1(sysBot) + '" stroke="' + ink + '" stroke-width="1.1"/>');
+  centers.forEach(function(cy){
+    [-3.6, 3.6].forEach(function(dy){
+      buf.push('<circle cx="' + _jppR1(dotX) + '" cy="' + _jppR1(cy + dy) + '" r="1.8" fill="' + ink + '"/>');
+    });
+  });
+}
+function _jppSegno(buf, cx, cy, ink){
+  var p = 'M' + _jppR1(cx + 3.2) + ' ' + _jppR1(cy - 4.6) + ' C' + _jppR1(cx - 2.6) + ' ' + _jppR1(cy - 7.2) + ' ' +
+          _jppR1(cx - 4.4) + ' ' + _jppR1(cy - 1.8) + ' ' + _jppR1(cx) + ' ' + _jppR1(cy) +
+          ' C' + _jppR1(cx + 4.4) + ' ' + _jppR1(cy + 1.8) + ' ' + _jppR1(cx + 2.6) + ' ' + _jppR1(cy + 7.2) + ' ' +
+          _jppR1(cx - 3.2) + ' ' + _jppR1(cy + 4.6);
+  buf.push('<path d="' + p + '" fill="none" stroke="' + ink + '" stroke-width="1.5" stroke-linecap="round"/>');
+  buf.push('<line x1="' + _jppR1(cx + 5.2) + '" y1="' + _jppR1(cy - 7.4) + '" x2="' + _jppR1(cx - 5.2) + '" y2="' + _jppR1(cy + 7.4) + '" stroke="' + ink + '" stroke-width="1.2"/>');
+  [[-4.6, -5.2], [4.6, 5.2]].forEach(function(d){
+    buf.push('<circle cx="' + _jppR1(cx + d[0]) + '" cy="' + _jppR1(cy + d[1]) + '" r="1.25" fill="' + ink + '"/>');
+  });
+}
+function _jppCodaSym(buf, cx, cy, ink){
+  buf.push('<circle cx="' + _jppR1(cx) + '" cy="' + _jppR1(cy) + '" r="4.4" fill="none" stroke="' + ink + '" stroke-width="1.4"/>');
+  buf.push('<line x1="' + _jppR1(cx - 7.2) + '" y1="' + _jppR1(cy) + '" x2="' + _jppR1(cx + 7.2) + '" y2="' + _jppR1(cy) + '" stroke="' + ink + '" stroke-width="1.3"/>');
+  buf.push('<line x1="' + _jppR1(cx) + '" y1="' + _jppR1(cy - 7.2) + '" x2="' + _jppR1(cx) + '" y2="' + _jppR1(cy + 7.2) + '" stroke="' + ink + '" stroke-width="1.3"/>');
+}
+
 /* 返回整段 <svg>；参数默认从 state 读取 */
 function renderJianpuProLocal(opts){
   opts = opts || {};
@@ -3243,6 +3354,26 @@ function renderJianpuProLocal(opts){
   // 补齐长度，避免后面越界
   while (mR.length < nb) mR.push([]);
   while (twoStaff && mL.length < nb) mL.push([]);
+  // v0.74.0：扩展版式数据（与后端同口径规整；空数据不占任何高度）
+  var marksJ = _jppNormMarks(state.marks, nb);
+  var chordJ = [];
+  (state.chords || []).forEach(function(c){
+    if (!c || !c.label) return;
+    var cs = parseFloat(c.start || 0);
+    var cb = Math.floor(cs / upb);
+    if (cb >= 0 && cb < nb) chordJ.push({ bar: cb, start: cs, label: String(c.label) });
+  });
+  chordJ.sort(function(a, b){ return a.bar - b.bar || a.start - b.start });
+  var lyrToks = state.lyrics ? _jppParseLyrics(state.lyrics) : [];
+  var lyrBars = null;
+  if (lyrToks.length){
+    lyrBars = mR.some(function(br){ return (br || []).some(function(it){ return !it.rest }) }) ? mR : mL;
+    _jppAssignLyrics(lyrBars, lyrToks);
+  }
+  var hasLyrics = false;
+  if (lyrBars) lyrBars.forEach(function(br){ (br || []).forEach(function(it){ if (it.lyric != null && !it.rest) hasLyrics = true }) });
+  var padTop = (chordJ.length ? 16 : 0) + (marksJ.voltas.length ? 20 : 0) + (marksJ.jumps.length ? 22 : 0);
+  var padBot = hasLyrics ? 24 : 0;
   var W = 1120, ml = 58, mr = 46, avail = W - ml - mr, i, j;
   var minWs = [];
   for (i = 0; i < nb; i++) minWs.push(Math.max(_jppBarMinW(mR[i]), twoStaff ? _jppBarMinW(mL[i]) : 0.0));
@@ -3297,10 +3428,10 @@ function renderJianpuProLocal(opts){
     var rv = _jppVoiceOffsets(rItems), lv = _jppVoiceOffsets(lItems);
     var hasR = rItems.some(function(z){ return !z.rest });
     var hasL = lItems.some(function(z){ return !z.rest });
-    var top = 8.0 + (hasR ? rv.up : lv.up) + 8;
+    var top = 8.0 + (hasR ? rv.up : lv.up) + 8 + padTop;
     var gap = (twoStaff && hasL) ? (rv.dn + lv.up + 18) : 0;
     var bot = (twoStaff && hasL) ? lv.dn : (hasR ? rv.dn : (hasL ? lv.dn : 0.0));
-    var lh = top + gap + bot + (gap > 0 ? 26 : 20);
+    var lh = top + gap + bot + (gap > 0 ? 26 : 20) + padBot;
     layoutLines.push({ a: a0, b: b0, rItems: rItems, lItems: lItems, rv: rv, lv: lv,
                        hasR: hasR, hasL: hasL, top: top, gap: gap, bot: bot, lh: lh });
   }
@@ -3338,15 +3469,23 @@ function renderJianpuProLocal(opts){
     }
     buf.push('<text x="' + (ml - 28) + '" y="' + _jppR1(sysTop + 12) + '" font-size="10.5" fill="' + faint +
              '" text-anchor="end">(' + (a + 1) + ')</text>');
-    buf.push('<line x1="' + _jppR1(ml - 1) + '" y1="' + _jppR1(sysTop) + '" x2="' + _jppR1(ml - 1) + '" y2="' + _jppR1(sysBot) +
+    var rowsCenter = [];
+    if (hasR) rowsCenter.push(yr - 6.0);
+    if (hasL) rowsCenter.push(yl - 6.0);
+    if (marksJ.repS[a]) _jppRepeatSign(buf, ml, 'start', ink, sysTop, sysBot, rowsCenter);
+    else buf.push('<line x1="' + _jppR1(ml - 1) + '" y1="' + _jppR1(sysTop) + '" x2="' + _jppR1(ml - 1) + '" y2="' + _jppR1(sysBot) +
              '" stroke="' + ink + '" stroke-width="1.1" opacity=".85"/>');
     for (var mi2 = a; mi2 < b; mi2++){
       var bg = barGeo[mi2], rx = bg.x + bg.w;
-      if (mi2 === nb - 1){
+      if (mi2 === nb - 1 && !marksJ.repE[mi2]){
         buf.push('<line x1="' + _jppR1(rx - 7) + '" y1="' + _jppR1(sysTop) + '" x2="' + _jppR1(rx - 7) + '" y2="' + _jppR1(sysBot) +
                  '" stroke="' + ink + '" stroke-width="1.1"/>');
         buf.push('<line x1="' + _jppR1(rx - 2) + '" y1="' + _jppR1(sysTop) + '" x2="' + _jppR1(rx - 2) + '" y2="' + _jppR1(sysBot) +
                  '" stroke="' + ink + '" stroke-width="3.2"/>');
+      } else if (marksJ.repE[mi2]){
+        _jppRepeatSign(buf, rx, 'end', ink, sysTop, sysBot, rowsCenter);
+      } else if (marksJ.repS[mi2 + 1]){
+        _jppRepeatSign(buf, rx, 'start', ink, sysTop, sysBot, rowsCenter);
       } else if (secStart[mi2 + 1]){
         [0.0, 4.5].forEach(function(dx){
           buf.push('<line x1="' + _jppR1(rx - dx) + '" y1="' + _jppR1(sysTop) + '" x2="' + _jppR1(rx - dx) + '" y2="' + _jppR1(sysBot) +
@@ -3356,6 +3495,48 @@ function renderJianpuProLocal(opts){
         buf.push('<line x1="' + _jppR1(rx) + '" y1="' + _jppR1(sysTop) + '" x2="' + _jppR1(rx) + '" y2="' + _jppR1(sysBot) +
                  '" stroke="' + ink + '" stroke-width="1.1" opacity=".85"/>');
       }
+    }
+    // v0.74.0：系统上方三层（和弦 / 跳房子 / 跳转记号），自系统顶向上叠，互不覆盖
+    var laneOff = 8.0;
+    if (chordJ.length){
+      var chordY = sysTop - laneOff, chordRight = -1e9;
+      for (var cbi = a; cbi < b; cbi++){
+        for (var ci0 = 0; ci0 < chordJ.length; ci0++){
+          if (chordJ[ci0].bar !== cbi) continue;
+          var cl = chordJ[ci0], cw = _jppLyricW(cl.label, 12.5);
+          var ccx = barGeo[cbi].x + 2 + cw / 2;
+          if (ccx - cw / 2 < chordRight + 6) ccx = chordRight + 6 + cw / 2;
+          chordRight = ccx + cw / 2;
+          buf.push('<text x="' + _jppR1(ccx) + '" y="' + _jppR1(chordY) + '" font-size="12.5" font-weight="700" fill="' + accent +
+                   '" text-anchor="middle">' + _svgEsc(cl.label) + '</text>');
+        }
+      }
+      laneOff += 16.0;
+    }
+    if (marksJ.voltas.length){
+      var vLineY = sysTop - laneOff - 6.0, vTxtY = vLineY - 3.0;
+      marksJ.voltas.forEach(function(v){
+        var s0 = Math.max(v.start, a), e0 = Math.min(v.end, b - 1);
+        if (s0 > e0) return;
+        var x1 = barGeo[s0].x + 1.5, x2 = barGeo[e0].x + barGeo[e0].w - 1.5;
+        buf.push('<path d="M' + _jppR1(x1) + ' ' + _jppR1(vLineY + 7) + ' L' + _jppR1(x1) + ' ' + _jppR1(vLineY) +
+                 ' L' + _jppR1(x2) + ' ' + _jppR1(vLineY) + ' L' + _jppR1(x2) + ' ' + _jppR1(vLineY + 7) +
+                 '" fill="none" stroke="' + ink + '" stroke-width="1.15"/>');
+        if (v.start >= a) buf.push('<text x="' + _jppR1(x1 + 4) + '" y="' + _jppR1(vTxtY) + '" font-size="12" font-weight="700" fill="' + ink +
+                 '">' + _svgEsc(v.label) + '</text>');
+      });
+      laneOff += 20.0;
+    }
+    if (marksJ.jumps.length){
+      var jumpY = sysTop - laneOff - 8.0;
+      marksJ.jumps.forEach(function(jm){
+        if (jm.bar < a || jm.bar >= b) return;
+        var jx = barGeo[jm.bar].x + 6.0, tx = jx, kind = jm.kind;
+        if (kind === 'segno'){ _jppSegno(buf, jx + 6.0, jumpY - 3.8, ink); tx = jx + 16.0; }
+        else if (kind === 'coda' || kind === 'toCoda'){ _jppCodaSym(buf, jx + 6.0, jumpY - 3.8, ink); tx = jx + 16.0; }
+        if (jm.text) buf.push('<text x="' + _jppR1(tx) + '" y="' + _jppR1(jumpY) + '" font-size="11" font-weight="700" font-style="italic" fill="' + ink +
+                 '" fill-opacity=".9">' + _svgEsc(jm.text) + '</text>');
+      });
     }
     var rows = [];
     if (hasR) rows.push({ ms: mR, yy: yr, voff: L.rv.offs, rk: 'r' });
@@ -3473,6 +3654,25 @@ function renderJianpuProLocal(opts){
         carry[ck] = null;
       });
       tieCarry[rk] = carry;
+    }
+    // v0.74.0：歌词（系统下方一行，居中贴住旋律列；相邻字自动避让，与后端 jianpu.py 同规则）
+    if (hasLyrics && lyrBars){
+      var lyrArr = [];
+      for (var lmi = a; lmi < Math.min(b, lyrBars.length); lmi++){
+        (lyrBars[lmi] || []).forEach(function(it){ if (it.lyric != null && !it.rest) lyrArr.push(it) });
+      }
+      lyrArr.sort(function(x1, x2){ return _jppCenter(x1) - _jppCenter(x2) });
+      var lyrBase = sysBot + 14.0, edgeR = W - mr + 6.0, placedRight = -1e9;
+      lyrArr.forEach(function(it){
+        var txt = String(it.lyric), w = _jppLyricW(txt, 13.5), cx = _jppCenter(it);
+        var left = cx - w / 2.0;
+        if (left < placedRight) left = placedRight;
+        if (left + w > edgeR) left = edgeR - w;
+        placedRight = left + w;
+        cx = left + w / 2.0;
+        buf.push('<text x="' + _jppR1(cx) + '" y="' + _jppR1(lyrBase) + '" font-size="13.5" font-weight="500" fill="' + ink +
+                 '" fill-opacity="' + (txt === '—' ? '.60' : '.86') + '" text-anchor="middle">' + _svgEsc(txt) + '</text>');
+      });
     }
     y += L.lh;
   }
@@ -3657,7 +3857,8 @@ function renderJianpuView(force){
                       + '|' + (q0.tb || '') + '|' + (q0.tpos || '') + '|' + (q0.fixHand || '')
                       + '|' + (q0.orn || '') + '|' + ((q0.gr || []).join('+'));
     }
-    var key0 = parts.join(';');
+    var key0 = parts.join(';') + '|' + JSON.stringify(state.chords || []) + '|' + (state.lyrics || '') +
+               '|' + JSON.stringify(state.marks || null) + '|' + JSON.stringify(state.tempoMarks || null);
     var svg0;
     if (renderJianpu._memoPro && renderJianpu._memoPro.key === key0){
       svg0 = renderJianpu._memoPro.svg;
@@ -5754,7 +5955,7 @@ function exportMidi(){
 var audioCtx = null;
 var bank = {};                 // "音色|采样率|midi" -> AudioBuffer
 var bankSig = "";
-var tapCtx = null;             /* v0.68.6：试听暂停时的琴键试音专用上下文（不唤醒挂着排程的主上下文） */
+var tapCtx = null;             /* v0.68.6：琴键试音专用上下文；v0.74.0 起所有即时试音固定走低延迟 interactive 上下文 */
 
 var PIANO_SPEC = [1,.62,.34,.22,.14,.095,.065,.045,.032,.022];
 var TIMBRES = {
@@ -5987,6 +6188,19 @@ function warmReal(){
   loadRealFor(audioCtx, synth.timbre, mids, null);
 }
 
+/* v0.74.0：连接 MIDI 时就把当前音色 / 谱面用到的真实采样预热到低延迟上下文，
+   第一下按键不再等 fetch + decode，避免「刚连上第一声慢半拍」的假高延迟。 */
+function warmTapSamples(){
+  var ctx = previewTapCtx();
+  if (!ctx || !REAL_ON || isRealOff(synth.timbre) || typeof fetch !== 'function') return Promise.resolve(0);
+  var mids = [], seen = {}, i, m;
+  if (state.notes && state.notes.length){
+    for (i = 0; i < state.notes.length; i++){ m = state.notes[i].midi; if (m != null && !seen[m]){ seen[m] = 1; mids.push(m) } }
+  }
+  if (!mids.length) mids = [48, 60, 72];
+  return loadRealFor(ctx, synth.timbre, mids, null).catch(function(){ return 0 });
+}
+
 /* 一个音该用哪段采样：真实样本优先，否则合成，再按 12 平均律变调 */
 function pickSample(ctx, T, timbre, midi){
   var a = anchorMidi(midi), k = timbre + '|' + a;
@@ -6111,18 +6325,21 @@ function ensureCtx(){
   return audioCtx;
 }
 
-/* v0.68.6：暂停期间点屏幕琴键 / MIDI 键盘试音走独立轻量上下文，主试听保持冻结在暂停点。 */
+/* v0.74.0：实体键盘 / 屏幕琴键的即时试音固定走独立的 interactive 音频上下文。
+   主试听在移动端用 latencyHint:'playback' 换取长音频稳定，但那是几十到上百毫秒的输出缓冲，
+   直接拿来弹 MIDI 会明显跟手慢；这里独立建低延迟上下文（与主上下文同采样率，复用同一份采样），
+   主试听暂停 / 播放都不影响即时弹奏的响应。 */
 function previewTapCtx(){
-  if (typeof synth !== 'undefined' && synth && synth.playing && synth.paused){
-    var AC = window.AudioContext || window.webkitAudioContext;
-    if (!AC) return null;
-    if (!tapCtx || tapCtx.state === 'closed'){
-      try { tapCtx = new AC({ latencyHint: 'interactive' }); } catch(e){ tapCtx = new AC(); }
-    }
-    if (tapCtx && tapCtx.state === 'suspended'){ try { tapCtx.resume() } catch(e){} }
-    return tapCtx;
+  var AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) return null;
+  if (!tapCtx || tapCtx.state === 'closed'){
+    var opts = { latencyHint: 'interactive' };
+    /* v0.74.0：不再强制写 sampleRate——让新上下文直接走设备默认采样率，Chromium 才走低延迟输出通路；沿用旧值会在部分环境把 currentTime 冻住。 */
+    try { tapCtx = new AC(opts); }
+    catch(e){ try { tapCtx = new AC({ latencyHint: 'interactive' }); } catch(e2){ tapCtx = new AC(); } }
   }
-  return ensureCtx();
+  if (tapCtx && tapCtx.state === 'suspended'){ try { tapCtx.resume() } catch(e){} }
+  return tapCtx;
 }
 
 function stopAudio(){
@@ -8740,7 +8957,9 @@ function bleMidiConnect(){
   ble.connecting = true; ble.stage = 'pick'; ble.autoResume = true;
   ble.stats = bleMidiStatsFresh(); ble.battery = null;
   midiRender();
-  try { var ac0 = ensureCtx(); if (ac0 && ac0.state === 'suspended' && !(synth.playing && synth.paused)) ac0.resume() } catch(e0){}
+  try { var lc0 = previewTapCtx(); if (lc0 && lc0.state === 'suspended') lc0.resume() } catch(e0){}
+  try { var ac0 = ensureCtx(); if (ac0 && ac0.state === 'suspended' && !(synth.playing && synth.paused)) ac0.resume() } catch(e0){}   /* 主试听上下文仍按原逻辑解锁；即时弹奏实际走上面的 tapCtx */
+  try { warmTapSamples(); } catch(eW){}   /* v0.74.0：连接即预热真实采样，第一声不等待解码 */
   var req;
   try {
     req = navigator.bluetooth.requestDevice({
@@ -9015,7 +9234,9 @@ function bleMidiPanelRenderStats(){
   _bleSetText('mpBattery', bat);
   var audioTxt = '--';
   try {
-    var ac = (typeof audioCtx !== 'undefined') ? audioCtx : null;
+    /* v0.74.0：优先显示实际弹奏用的低延迟试音上下文；还没弹过时回退主上下文 */
+    var ac = (typeof tapCtx !== 'undefined' && tapCtx && tapCtx.state !== 'closed') ? tapCtx
+           : ((typeof audioCtx !== 'undefined') ? audioCtx : null);
     if (ac){
       var bl = (typeof ac.baseLatency === 'number') ? ac.baseLatency : NaN;
       var ol = (typeof ac.outputLatency === 'number') ? ac.outputLatency : NaN;
@@ -9541,7 +9762,9 @@ function midiConnect(){
   if (!midiIsSupported() || !midiIsSecure()){ midi.error = ''; midiRender(); return; }
   if (midi.access){ midiBindInputs(); return; }
   midi.connecting = true; midi.error = ''; midiRender();
+  try { var lc0 = previewTapCtx(); if (lc0 && lc0.state === 'suspended') lc0.resume() } catch(e0){}
   try { var ac0 = ensureCtx(); if (ac0 && ac0.state === 'suspended' && !(synth.playing && synth.paused)) ac0.resume() } catch(e0){}   /* v0.55.0：点击连接仍在用户手势内，顺手解锁音频上下文 */
+  try { warmTapSamples(); } catch(eW){}   /* v0.74.0：连接即预热真实采样，第一声不等待解码 */
   var p;
   try { p = navigator.requestMIDIAccess({ sysex: false }); }
   catch(e){
@@ -9643,10 +9866,14 @@ function midiNoteOn(note, vel){
   midi.vels[note] = vel;
   midi.lastNote = note;
   midi.lastVel = vel;
-  midiPaintHeld();
-  midiRenderActivity();
+  function flushVisual(){
+    /* v0.74.0：先出声、再刷新按键高亮 / 徽章，避免 DOM 查询挡在起音前面 */
+    midiPaintHeld();
+    midiRenderActivity();
+  }
   if (typeof practice !== 'undefined' && practice && practice.on && practice.cal && practice.cal.active){
     practiceCalTap();
+    flushVisual();
     return;
   }
   var d = document.getElementById('noteEdit');
@@ -9655,7 +9882,7 @@ function midiNoteOn(note, vel){
     if (typeof vkbTapFlash === 'function'){ var els = vkb.el && vkb.el[note]; if (els) for (var i = 0; i < els.length; i++) vkbTapFlash(els[i]) }
     midiVoiceRestrike(note);
     midiVoiceStart(note, vel);
-    if (!BACKEND_OK){ toastEdit('改谱要电脑后端在跑：点右上角「连接电脑」，或在电脑端启动谱刻'); return }
+    if (!BACKEND_OK){ toastEdit('改谱要电脑后端在跑：点右上角「连接电脑」，或在电脑端启动谱刻'); flushVisual(); return }
     var curIdx = selIdx(), curN = state.notes[curIdx];
     if (midi.advance && selIdxs().length === 1 && curN && curN.midi === note){
       /* 按的是当前已经正确的音高：也算确认；正在合并重排时由 setPitchTo 的计时器统一跳转 */
@@ -9663,15 +9890,18 @@ function midiNoteOn(note, vel){
     } else {
       setPitchTo(note, true);                         /* 合并 150ms 再重排，连续按键只打一次 /api/rebuild */
     }
+    flushVisual();
     return;
   }
   if (typeof practice !== 'undefined' && practice && practice.on){
     practiceKeyDown(note, vel);                     /* MIDI 用实际音高直接评分，不受电脑键盘八度影响 */
+    flushVisual();
     return;
   }
   if (typeof vkbTapFlash === 'function'){ var el2 = vkb.el && vkb.el[note]; if (el2) for (var j = 0; j < el2.length; j++) vkbTapFlash(el2[j]) }
   midiVoiceRestrike(note);
   midiVoiceStart(note, vel);
+  flushVisual();
 }
 function midiNoteOff(note){
   if (!(note >= 21 && note <= 108)) return;
@@ -11275,6 +11505,62 @@ function _remoteStop(){
     .then(function(st){ _remoteRender(st); })
     .catch(function(){});
 }
+/* ---------- v0.74.0 局域网直连开关（默认关闭，仅本机电脑页面显示/操作） ---------- */
+var _LAN_STATE = null;
+function _lanRender(st){
+  _LAN_STATE = st || null;
+  var box = document.getElementById('srvLanSwitchBox');
+  if (!box) return;
+  if (!_remoteEligible()){ box.hidden = true; return; }
+  box.hidden = false;
+  var enabled = !!(st && st.enabled);
+  var msg = document.getElementById('srvLanState');
+  var start = document.getElementById('srvLanStart');
+  var stop = document.getElementById('srvLanStop');
+  if (msg){
+    msg.textContent = enabled
+      ? '已开启：同一 Wi-Fi 下的手机可以访问局域网地址。关闭后，手机下一次请求会立即被拒绝（403）。'
+      : '未开启。开启后同一 Wi-Fi 下的手机才能通过局域网地址访问电脑算力；不在家里时建议保持关闭。';
+  }
+  if (start) start.hidden = enabled;
+  if (stop) stop.hidden = !enabled;
+  var lanBox = document.getElementById('srvLanBox');
+  var urls = (st && st.lanUrls) || (_LAST_HEALTH && _LAST_HEALTH.lanUrls) || [];
+  if (lanBox){
+    if (enabled && urls.length){
+      lanBox.hidden = false;
+      lanBox.dataset.url = urls[0];
+      var code = document.getElementById('srvLanUrl');
+      if (code) code.textContent = urls[0];
+      _drawServerQr(urls[0]);
+    } else {
+      lanBox.hidden = true;
+    }
+  }
+  if (_LAST_HEALTH) _LAST_HEALTH.lanEnabled = enabled;
+}
+function _lanStatus(){
+  if (!_remoteEligible()){ _lanRender(null); return Promise.resolve(null); }
+  return fetch('api/lan/status', { cache: 'no-store', headers: { 'X-PS-Control': 'local' } })
+    .then(function(r){ if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+    .then(function(st){ _lanRender(st); return st; })
+    .catch(function(){ _lanRender({ enabled: !!(_LAST_HEALTH && _LAST_HEALTH.lanEnabled), lanUrls: (_LAST_HEALTH && _LAST_HEALTH.lanUrls) || [] }); return null; });
+}
+function _lanToggle(on){
+  var btn = document.getElementById(on ? 'srvLanStart' : 'srvLanStop');
+  if (btn) btn.disabled = true;
+  fetch(on ? 'api/lan/start' : 'api/lan/stop', { method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/json', 'X-PS-Control': 'local' }, body: '{}' })
+    .then(function(r){ if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+    .then(function(st){ _lanRender(st); if (btn) btn.disabled = false; toastEdit && toastEdit(st.enabled ? '局域网连接已开启' : '局域网连接已关闭'); })
+    .catch(function(){ if (btn) btn.disabled = false; toastEdit && toastEdit('操作失败：请确认电脑端谱刻版本为 v0.74.0 及以上'); });
+}
+function _lanInit(){
+  var box = document.getElementById('srvLanSwitchBox');
+  if (!box) return;
+  if (!_remoteEligible()){ box.hidden = true; return; }
+  box.hidden = false;
+  _lanStatus();
+}
 function _remoteInit(){
   var box = document.getElementById('srvRemoteBox');
   if (!box) return;
@@ -11585,7 +11871,8 @@ function openServerModal(){
     if (!urls.length && /^http:\/\/(?!localhost|127\.)/i.test(cur)) urls.push(cur);
   }
   if (box){
-    if (BACKEND_OK === true && urls.length){
+    var _lanOn0 = !!(_LAST_HEALTH && _LAST_HEALTH.lanEnabled !== false);
+    if (BACKEND_OK === true && urls.length && _lanOn0){
       box.hidden = false;
       box.dataset.url = urls[0];
       var code = document.getElementById('srvLanUrl');
@@ -11600,6 +11887,7 @@ function openServerModal(){
   var tl = document.getElementById('srvTip');
   if (tl && !BACKEND_OK && !_isNativeApp()) tl.innerHTML += '<br><b>提示：</b>如果当前页面是 HTTPS（如 GitHub Pages 安装的 PWA），浏览器会拦截 HTTP 局域网地址；此时填进地址点连接后，按提示点「在浏览器打开局域网版」即可。';
   _remoteInit();
+  _lanInit();
 }
 function closeServerModal(){
   _remoteStopPoll();
@@ -11666,6 +11954,10 @@ function initServerUI(){
   if (rStart) rStart.addEventListener('click', _remoteStart);
   var rStop = document.getElementById('srvRemoteStop');
   if (rStop) rStop.addEventListener('click', _remoteStop);
+  var lStart = document.getElementById('srvLanStart');
+  if (lStart) lStart.addEventListener('click', function(){ _lanToggle(true) });
+  var lStop = document.getElementById('srvLanStop');
+  if (lStop) lStop.addEventListener('click', function(){ _lanToggle(false) });
   var rCopy = document.getElementById('srvRemoteCopy');
   if (rCopy) rCopy.addEventListener('click', function(){
     var st = _REMOTE_STATE;
@@ -13189,10 +13481,6 @@ function _jpPubClearLists(){
 function openJpPub(){
   var mask = document.getElementById('jpPubMask');
   if (!mask) return;
-  if (BACKEND_OK === false){
-    toastEdit && toastEdit('歌词 / 反复记号要电脑后端在跑：点右上角「连接电脑」，或在电脑端启动谱刻');
-    return;
-  }
   var ta = document.getElementById('jpLyrics');
   if (ta) ta.value = state.lyrics || '';
   _jpPubClearLists();
@@ -13255,8 +13543,21 @@ function applyJpPub(){
     toastEdit && toastEdit('还没有曲谱：先识别或打开一首，再套用歌词 / 记号');
     return;
   }
+  if (BACKEND_OK === false && (state.scoreId || '').indexOf('loc') !== 0){
+    toastEdit && toastEdit('请先保存到本地曲库，再改歌词 / 曲式记号');
+    return;
+  }
   var wasPlaying = synth.playing || synth.pending, b0 = follow.bar;
   if (wasPlaying) stopAudio();
+  if (BACKEND_OK === false){
+    state.jianpuSvg = null;
+    renderJianpuView(true);
+    localSaveCurrent().then(function(id){
+      if (id) toastEdit && toastEdit('已应用到本地简谱并保存');
+      if (wasPlaying && id) playNoteSequence({ fromBar: b0 });
+    });
+    return;
+  }
   toastEdit && toastEdit('正在重排简谱（歌词 / 曲式记号）…');
   rebuildScore(null, true, false, function(){
     toastEdit && toastEdit('已应用到简谱');
