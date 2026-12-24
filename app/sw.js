@@ -1,24 +1,24 @@
 /* 拾谱 PICKSCORE · v0.69.0 手机 PWA Service Worker
    静态资源：先用缓存秒开，同时后台拉新；断网也能看谱 / 本地复音识别 / 真实音色试听 / 跟弹。
    后端接口与分享页一律不拦截（有后端时仍走实时接口）。 */
-const CACHE_NAME = 'pickscore-pwa-v0.70.1';
+const CACHE_NAME = 'pickscore-pwa-v0.70.2';
 const SCOPE = new URL('./', self.location.href).href;
 const ASSETS = [
   SCOPE,
   SCOPE + 'index.html',
-  SCOPE + 'style.css?v=0.70.1',
-  SCOPE + 'hw.js?v=0.70.1',
+  SCOPE + 'style.css?v=0.70.2',
+  SCOPE + 'hw.js?v=0.70.2',
   SCOPE + 'detect-worker.js',
   SCOPE + 'bp-worker.js',
   SCOPE + 'hft-worker.js',
-  SCOPE + 'app.js?v=0.70.1',
+  SCOPE + 'app.js?v=0.70.2',
   SCOPE + 'manifest.webmanifest',
-  SCOPE + 'vendor/abcjs-basic-min.js?v=0.70.1',
+  SCOPE + 'vendor/abcjs-basic-min.js?v=0.70.2',
   /* v0.68.2：verovio（7.4 MB）也预缓存，离线本地识别 / MIDI 都能直接看专业谱面 */
   SCOPE + 'vendor/verovio-toolkit-wasm.js',
-  SCOPE + 'vendor/qrcode.min.js?v=0.70.1',
+  SCOPE + 'vendor/qrcode.min.js?v=0.70.2',
   /* v0.68.0：本地复音识别（onnxruntime-web WASM + Basic Pitch 模型）离线可用 */
-  SCOPE + 'vendor/ort/ort.wasm.min.js?v=0.70.1',
+  SCOPE + 'vendor/ort/ort.wasm.min.js?v=0.70.2',
   SCOPE + 'vendor/ort/ort-wasm-simd.wasm',
   SCOPE + 'vendor/bp/nmp.onnx',
   /* v0.68.2：本地高精度复音识别（Sony hFT-Transformer int4 + onnxruntime-web WebGPU） */
