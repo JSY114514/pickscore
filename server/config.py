@@ -61,7 +61,7 @@ DEFAULTS = {
     "max_url_download_mb": 200,# 链接下载上限，防一个链接把硬盘灌满
     "allow_private_hosts": False,  # 允许解析到内网/本机地址（默认关，防 SSRF）
     "single_job": False,       # 兼容旧配置：true = 强制单任务（等价 processes=1）；false = 自动
-    "cors_origins": "*",       # 允许网页跨域调用本地后端；只在本机 127.0.0.1 监听
+    "cors_origins": "https://jsy114514.github.io,https://localhost,capacitor://localhost,http://localhost:8000,http://127.0.0.1:8000,http://localhost:5173,http://127.0.0.1:5173",  # v0.72.0：明确白名单（不再用 *），只放行官方 PWA / App / 本地开发端口
     "tmp_keep_days": 2,        # 启动时清理 tmp 里超过 N 天的残留目录
 }
 

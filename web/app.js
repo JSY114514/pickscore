@@ -11,7 +11,56 @@
    API_BASE 为空表示同源（由 FastAPI 托管本页 / 局域网完整版）；
    纯静态 PWA 可在「连接电脑」里填电脑后端地址（局域网或 HTTPS 隧道），所有接口都走 apiUrl()。 */
 var API_BASE = '';
+var API_TOKEN = '';                       /* v0.72.0：远程连接访问令牌（只存本机，不进日志 / 不发第三方） */
 var PS_BACKEND_LS = 'ps_backend_url';
+var PS_BACKEND_TOKEN_LS = 'ps_backend_token';
+
+/* v0.72.0：令牌只走请求头 X-PS-Token；本机/局域网直连没有令牌时保持原样。
+   公开音色样本 /api/sample/* 不校验令牌（不含隐私），<audio>/<img> 可直接加载。 */
+function _tokenHeaders(extra){
+  var h = {};
+  if (extra){ try { for (var k in extra) h[k] = extra[k]; } catch (e) {} }
+  if (API_TOKEN) h['X-PS-Token'] = API_TOKEN;
+  return h;
+}
+function _extractBackendToken(raw){
+  var s = String(raw == null ? '' : raw);
+  var m = /[#?&](?:ps|token|ps_token)=([A-Za-z0-9_-]{16,200})/.exec(s);
+  return m ? m[1] : '';
+}
+function _stripBackendToken(raw){
+  var s = String(raw == null ? '' : raw);
+  return s.replace(/([?#&])(?:ps|token|ps_token)=[A-Za-z0-9_-]{16,200}(?=&|$)/g, '$1').replace(/[?&]$/, '').replace(/#$/, '');
+}
+function _saveBackendToken(tok){
+  try { if (tok) localStorage.setItem(PS_BACKEND_TOKEN_LS, tok); else localStorage.removeItem(PS_BACKEND_TOKEN_LS); } catch (e) {}
+}
+(function(){
+  var urlTok = '';
+  try {
+    var h = location.hash || '';
+    var hm = /#(?:ps|token|ps_token)=([A-Za-z0-9_-]{16,200})/.exec(h);
+    if (hm){
+      urlTok = hm[1];
+    } else {
+      var qm = /[?&](?:ps_token|token)=([A-Za-z0-9_-]{16,200})/.exec(location.search || '');
+      if (qm) urlTok = qm[1];
+    }
+    /* v0.72.0：令牌读到后立刻从地址栏/历史里抹掉，避免截图、历史记录、Referer 泄露。
+       即使是 ?ps_token= 这种兼容参数也一并删除，只留在本机 localStorage + 请求头里。 */
+    if (urlTok){
+      try {
+        var usp = new URLSearchParams(location.search || '');
+        usp.delete('ps'); usp.delete('token'); usp.delete('ps_token');
+        var qs = usp.toString();
+        var cleanHash = (location.hash || '').replace(/#(?:ps|token|ps_token)=[A-Za-z0-9_-]{16,200}/g, '');
+        history.replaceState(null, '', location.pathname + (qs ? ('?' + qs) : '') + cleanHash);
+      } catch (e) {}
+    }
+  } catch (e) {}
+  if (urlTok){ API_TOKEN = urlTok; _saveBackendToken(urlTok); }
+  else { try { API_TOKEN = localStorage.getItem(PS_BACKEND_TOKEN_LS) || ''; } catch (e) { API_TOKEN = ''; } }
+})();
 
 function _normBackendUrl(raw){
   var s = String(raw == null ? '' : raw).trim();
@@ -55,6 +104,7 @@ function apiFetch(path, opts, timeoutMs){
     opt.signal = ctl.signal;
   }
   var url = apiUrl(path);
+  opt.headers = _tokenHeaders(opt.headers);
   var p = fetch(url, opt);
   return new Promise(function(resolve, reject){
     var done = false;
@@ -9546,6 +9596,7 @@ function postForm(url, fd, onUp, ctl){
     var xhr = new XMLHttpRequest();
     if (ctl) ctl.xhr = xhr;
     xhr.open('POST', url);
+    try { if (API_TOKEN) xhr.setRequestHeader('X-PS-Token', API_TOKEN); } catch (e) {}
     xhr.upload.onprogress = function(e){
       if (onUp && e.lengthComputable && e.total) onUp(e.loaded / e.total);
     };
@@ -10003,14 +10054,26 @@ function _backendMixedBlocked(u){
   return true;
 }
 
-function _probeHealthAt(base, timeoutMs){
+function _probeHealthAt(base, timeoutMs, token){
   var url = base ? (base.replace(/\/+$/, '') + '/api/health') : 'api/health';
   var ctl = null, timer = 0;
   try { if (typeof AbortController !== 'undefined') ctl = new AbortController(); } catch (e) {}
-  var opt = { cache: 'no-store' };
+  var opt = { cache: 'no-store', headers: {} };
+  var tk = (token !== undefined) ? token : API_TOKEN;
+  if (tk) opt.headers['X-PS-Token'] = tk;
   if (ctl) opt.signal = ctl.signal;
-  var p = fetch(url, opt).then(function(r){ return r.ok ? r.json() : null })
-    .then(function(j){ return (j && j.ok) ? j : null; })
+  var p = fetch(url, opt).then(function(r){
+    if (r.status === 401 || r.status === 429){
+      return r.json().catch(function(){ return {}; }).then(function(j){
+        return { __authError: (j && j.detail) || ('访问被拒绝（' + r.status + '）'), __status: r.status };
+      });
+    }
+    return r.ok ? r.json() : null;
+  })
+    .then(function(j){
+      if (j && j.__authError) return j;
+      return (j && j.ok) ? j : null;
+    })
     .catch(function(){ return null; });
   return new Promise(function(resolve){
     var done = false;
@@ -10065,13 +10128,20 @@ function probeBackend(force){
   if (!saved && BACKEND_OK === false){ saved = _savedBackendUrl(); }
   var run;
   if (saved){
-    run = _probeHealthAt(saved, 1800).then(function(j){
+    run = _probeHealthAt(saved, 6000).then(function(j){
+      if (j && j.__authError){
+        /* 令牌过期 / 远程隧道已关闭：断开远程后端，回到本机离线版 */
+        try { localStorage.removeItem(PS_BACKEND_LS); localStorage.removeItem(PS_BACKEND_TOKEN_LS); } catch (e) {}
+        API_BASE = ''; API_TOKEN = ''; BACKEND_OK = false;
+        _applyBackendUI(false, null);
+        return false;
+      }
       if (j){
         _LAST_HEALTH = j; API_BASE = saved; BACKEND_OK = true;
         _applyBackendUI(true, j);
         return true;
       }
-      return _probeHealthAt('', 900).then(function(j2){
+      return _probeHealthAt('', 4000).then(function(j2){
         if (j2){
           try { localStorage.removeItem(PS_BACKEND_LS); } catch (e) {}
           API_BASE = ''; _LAST_HEALTH = j2; BACKEND_OK = true;
@@ -10084,7 +10154,7 @@ function probeBackend(force){
       });
     });
   } else {
-    run = _probeHealthAt('', 900).then(function(j){
+    run = _probeHealthAt('', 6000).then(function(j){
       if (j){
         _LAST_HEALTH = j; BACKEND_OK = true;
         _applyBackendUI(true, j);
@@ -10110,23 +10180,30 @@ function probeBackend(force){
 
 // 用户点「测试并连接」：连上后保存地址并立刻解锁全部后端功能
 function connectBackend(raw){
-  var n = _normBackendUrl(raw);
+  var n = _normBackendUrl(_stripBackendToken(raw));
+  var newTok = _extractBackendToken(raw);
   if (!n) return Promise.resolve({ ok: false, error: '地址格式不对，请填 http://电脑IP:8000 或 https://隧道地址' });
   if (_backendMixedBlocked(n)){
     return Promise.resolve({ ok: false, mixed: true, url: n,
       error: '当前页面是 HTTPS，浏览器禁止直接连 HTTP 局域网地址。请点下方「在浏览器打开局域网版」，或改填 HTTPS 隧道地址。' });
   }
   var effective = (location.protocol !== 'file:' && n === location.origin) ? '' : n;
-  var prevBase = API_BASE, prevOk = BACKEND_OK, prevHealth = _LAST_HEALTH;
-  return _probeHealthAt(effective, 6000).then(function(j){
-    if (!j){
-      API_BASE = prevBase; BACKEND_OK = prevOk; _LAST_HEALTH = prevHealth;
+  var prevBase = API_BASE, prevOk = BACKEND_OK, prevHealth = _LAST_HEALTH, prevTok = API_TOKEN;
+  var tryTok = newTok || API_TOKEN || '';
+  return _probeHealthAt(effective, 9000, tryTok).then(function(j){
+    if (!j || j.__authError){
+      API_BASE = prevBase; API_TOKEN = prevTok; BACKEND_OK = prevOk; _LAST_HEALTH = prevHealth;
       _applyBackendUI(BACKEND_OK === true, _LAST_HEALTH);
-      return { ok: false, error: '连不上这个地址：请确认电脑端谱刻已启动、手机与电脑在同一 Wi-Fi，且地址和端口正确' };
+      if (j && j.__authError){
+        return { ok: false, auth: true, error: (j.__authError || '访问令牌无效或已过期') + '：请在电脑端重新开启远程连接并重新扫码' };
+      }
+      return { ok: false, error: newTok ? '连不上远程地址：请确认电脑端谱刻已启动、远程连接已开启，且手机网络正常' : '连不上这个地址：请确认电脑端谱刻已启动、手机与电脑在同一 Wi-Fi，且地址和端口正确' };
     }
+    API_TOKEN = tryTok;
     try {
       if (effective) localStorage.setItem(PS_BACKEND_LS, effective);
       else localStorage.removeItem(PS_BACKEND_LS);
+      _saveBackendToken(API_TOKEN);
     } catch (e) {}
     API_BASE = effective; BACKEND_OK = true; _LAST_HEALTH = j;
     _applyBackendUI(true, j);
@@ -10141,6 +10218,8 @@ function disconnectBackend(){
     API_BASE = '';
     try { localStorage.removeItem(PS_BACKEND_LS); } catch (e) {}
   }
+  API_TOKEN = '';
+  _saveBackendToken('');
   BACKEND_OK = null; _LAST_HEALTH = null;
   return probeBackend(true).then(function(ok){
     if (!ok && typeof _perfUpdateNote === 'function'){ try { _perfUpdateNote(); } catch (e) {} }
@@ -10164,8 +10243,7 @@ function _updateServerModalStatus(ok, msg, isErr){
   var off = document.getElementById('srvOff');
   if (off) off.hidden = !API_BASE;
 }
-function _drawServerQr(url){
-  var box = document.getElementById('srvQr');
+function _drawQrInto(box, url){
   if (!box) return;
   if (typeof qrcode !== 'function'){ box.innerHTML = ''; return; }
   try {
@@ -10180,6 +10258,93 @@ function _drawServerQr(url){
       svg.style.display = 'block';
     }
   } catch (e) { box.innerHTML = ''; }
+}
+function _drawServerQr(url){ _drawQrInto(document.getElementById('srvQr'), url); }
+
+/* ---------- v0.72.0 远程连接（电脑端显示二维码；手机端扫码或打开带令牌链接） ---------- */
+var _REMOTE_TIMER = 0;
+var _REMOTE_STATE = null;
+function _remoteEligible(){
+  if (_isNativeApp() || API_BASE) return false;
+  try {
+    var h = (location.hostname || '').toLowerCase();
+    return (h === '127.0.0.1' || h === 'localhost') && (location.protocol === 'http:' || location.protocol === 'https:');
+  } catch (e) { return false; }
+}
+function _remoteRender(st){
+  _REMOTE_STATE = st || null;
+  var box = document.getElementById('srvRemoteBox');
+  if (!box) return;
+  if (!_remoteEligible()){ box.hidden = true; return; }
+  box.hidden = false;
+  var msg = document.getElementById('srvRemoteState');
+  var start = document.getElementById('srvRemoteStart');
+  var stop = document.getElementById('srvRemoteStop');
+  var run = document.getElementById('srvRemoteRun');
+  var code = document.getElementById('srvRemoteUrl');
+  var qr = document.getElementById('srvRemoteQr');
+  var state = (st && st.state) || 'idle';
+  if (msg){
+    if (state === 'starting') msg.textContent = (st && st.message) || '正在建立加密隧道…';
+    else if (state === 'running') msg.textContent = '已开启（' + ((st && st.providerLabel) || '加密隧道') + '）· 仅带本次一次性令牌的设备可访问；关闭远程连接或退出电脑端后立即失效。';
+    else if (state === 'error') msg.textContent = (st && st.message) || '远程连接建立失败，请检查网络后重试';
+    else msg.textContent = '未开启。开启后会生成临时 HTTPS 地址和一次性访问令牌，手机 App 扫码即可远程使用电脑算力。';
+    msg.classList.toggle('err', state === 'error');
+  }
+  if (start){ start.hidden = state === 'running' || state === 'starting'; start.disabled = state === 'starting'; }
+  if (stop){ stop.hidden = !(state === 'running' || state === 'starting' || state === 'error'); stop.disabled = false; }
+  if (run) run.hidden = !(state === 'running' && st && st.pairUrl);
+  if (state === 'running' && st && st.pairUrl){
+    if (code) code.textContent = st.url || '';
+    _drawQrInto(qr, st.pairUrl);
+  } else {
+    if (code) code.textContent = '';
+    if (qr) qr.innerHTML = '';
+  }
+}
+function _remoteStatus(){
+  if (!_remoteEligible()){ _remoteRender(null); return Promise.resolve(null); }
+  return fetch('api/remote/status', { cache: 'no-store', headers: { 'X-PS-Control': 'local' } }).then(function(r){ return r.ok ? r.json() : null; })
+    .then(function(st){ _remoteRender(st); return st; }).catch(function(){ return null; });
+}
+function _remoteStopPoll(){ if (_REMOTE_TIMER){ clearTimeout(_REMOTE_TIMER); _REMOTE_TIMER = 0; } }
+function _remotePoll(limit){
+  _remoteStopPoll();
+  var n = 0;
+  function tick(){
+    _remoteStatus().then(function(st){
+      var state = st && st.state;
+      if (state === 'running' || state === 'error' || state === 'idle'){ _REMOTE_TIMER = 0; return; }
+      if (state === 'starting' && ++n < (limit || 120)){ _REMOTE_TIMER = setTimeout(tick, 1000); }
+      else { _REMOTE_TIMER = 0; }
+    });
+  }
+  _REMOTE_TIMER = setTimeout(tick, 700);
+}
+function _remoteStart(){
+  if (!_remoteEligible()) return;
+  var btn = document.getElementById('srvRemoteStart');
+  if (btn){ btn.disabled = true; }
+  _remoteRender({ state: 'starting', message: '正在建立加密隧道（首次使用会下载 ~54 MB 隧道组件）…' });
+  fetch('api/remote/start', { method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/json', 'X-PS-Control': 'local' }, body: JSON.stringify({ port: parseInt(location.port || '8000', 10) || 8000 }) })
+    .then(function(r){ return r.json(); })
+    .then(function(st){ _remoteRender(st); _remotePoll(150); })
+    .catch(function(){ _remoteRender({ state: 'error', message: '无法调用远程连接接口，请确认电脑端谱刻版本为 v0.72.0 及以上' }); });
+}
+function _remoteStop(){
+  _remoteStopPoll();
+  fetch('api/remote/stop', { method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/json', 'X-PS-Control': 'local' }, body: '{}' })
+    .then(function(r){ return r.json(); })
+    .then(function(st){ _remoteRender(st); })
+    .catch(function(){});
+}
+function _remoteInit(){
+  var box = document.getElementById('srvRemoteBox');
+  if (!box) return;
+  if (!_remoteEligible()){ box.hidden = true; return; }
+  box.hidden = false;
+  _remoteRender({ state: 'idle' });
+  _remoteStatus().then(function(st){ if (st && st.state === 'starting') _remotePoll(150); });
 }
 /* ---------- 9.7 扫码连接电脑（原生 App 内直接扫电脑端二维码） ---------- */
 var _SCAN_PLUGIN = null;
@@ -10205,9 +10370,20 @@ function _scanPlugin(){
   return null;
 }
 
+function _nativeQrPlugin(){
+  /* v0.72.0：谱刻自带的原生全屏扫码（CameraX + ML Kit），不依赖 WebView 透明层，权限在原生 Activity 内处理 */
+  try {
+    var c = window.Capacitor;
+    if (!c || !_isNativeApp()) return null;
+    if (c.Plugins && c.Plugins.NativeQrScanner) return c.Plugins.NativeQrScanner;
+    if (typeof c.registerPlugin === 'function') return c.registerPlugin('NativeQrScanner');
+  } catch (e) {}
+  return null;
+}
+
 function _scanAvailable(){
   if (!_isNativeApp()) return false;
-  return !!_scanPlugin();
+  return !!(_nativeQrPlugin() || _scanPlugin());
 }
 
 /* 只接受 http(s) 地址或「IP:端口」这种电脑局域网地址；兼容 pickscore://connect?url=... 与 JSON 包装 */
@@ -10230,7 +10406,10 @@ function _parseScanUrl(raw){
   var isHttp = /^https?:\/\//i.test(s);
   var isHostPort = /^(?:(?:\d{1,3}\.){3}\d{1,3}|localhost)(?::\d{1,5})?(?:\/.*)?$/i.test(s);
   if (!isHttp && !isHostPort) return '';
-  return _normBackendUrl(s);
+  var tk = _extractBackendToken(s);
+  var base = _normBackendUrl(_stripBackendToken(s));
+  if (!base) return '';
+  return tk ? (base + '/#ps=' + tk) : base;
 }
 
 function _scanSetHint(text){
@@ -10289,6 +10468,37 @@ function _ensureScanPermission(){
 
 function _startServerScan(){
   if (_SCAN_STARTING || _SCAN_ACTIVE) return;
+  var nq = _nativeQrPlugin();
+  if (nq && typeof nq.scan === 'function'){
+    var nbtn = document.getElementById('srvScan');
+    var nseq = ++_SCAN_SEQ;
+    _SCAN_STARTING = true;
+    if (nbtn){ nbtn.disabled = true; nbtn.textContent = '正在打开相机…'; }
+    _updateServerModalStatus(false, '正在打开相机，请对准电脑端二维码…');
+    Promise.resolve(nq.scan()).then(function(res){
+      if (nseq !== _SCAN_SEQ) return;
+      _SCAN_STARTING = false;
+      if (nbtn){ nbtn.disabled = false; nbtn.textContent = '扫码连接电脑'; }
+      var raw = (res && (res.rawValue || res.value || res.text)) || '';
+      var n = _parseScanUrl(raw);
+      if (!n){
+        _updateServerModalStatus(false, '这不是谱刻电脑端二维码，请对准「手机连接」弹窗里的二维码重试', true);
+        return;
+      }
+      _connectScannedUrl(n);
+    }).catch(function(err){
+      if (nseq !== _SCAN_SEQ) return;
+      _SCAN_STARTING = false;
+      if (nbtn){ nbtn.disabled = false; nbtn.textContent = '扫码连接电脑'; }
+      var msg = (err && (err.message || err.errorMessage)) || '';
+      if (/取消|cancel|abort/i.test(msg)){
+        _updateServerModalStatus(false, '已取消扫码');
+      } else {
+        _updateServerModalStatus(false, '扫码启动失败' + (msg ? '：' + msg : '') + '，请检查系统设置里谱刻的相机权限，或手动输入电脑地址', true);
+      }
+    });
+    return;
+  }
   var p = _scanPlugin();
   if (!p){
     _updateServerModalStatus(false, '当前安装包不支持扫码，请手动输入电脑地址', true);
@@ -10363,17 +10573,11 @@ function _onScanBarcodes(ev){
   }
 }
 
-function _finishScanAndConnect(url){
-  if (!_SCAN_ACTIVE || _SCAN_HANDLING) return;
-  _SCAN_HANDLING = true;
+function _connectScannedUrl(url){
   var inp = document.getElementById('srvUrl');
   if (inp) inp.value = url;
-  var stopP = _stopServerScan();
   _updateServerModalStatus(false, '已扫描到电脑地址，正在连接…');
-  stopP.then(function(){
-    return connectBackend(url);
-  }).then(function(res){
-    _SCAN_HANDLING = false;
+  return connectBackend(url).then(function(res){
     if (res && res.ok){
       _updateServerModalStatus(true);
       toastEdit && toastEdit('已连接电脑后端，全部功能已解锁');
@@ -10382,8 +10586,16 @@ function _finishScanAndConnect(url){
       _updateServerModalStatus(false, (res && res.error) || '连接失败，请确认电脑端谱刻已启动且手机与电脑在同一 Wi-Fi', true);
     }
   }).catch(function(){
-    _SCAN_HANDLING = false;
     _updateServerModalStatus(false, '连接失败，请检查电脑端谱刻是否启动、手机与电脑是否在同一 Wi-Fi', true);
+  });
+}
+
+function _finishScanAndConnect(url){
+  if (!_SCAN_ACTIVE || _SCAN_HANDLING) return;
+  _SCAN_HANDLING = true;
+  var stopP = _stopServerScan();
+  stopP.then(function(){
+    return _connectScannedUrl(url).then(function(){ _SCAN_HANDLING = false; });
   });
 }
 
@@ -10450,8 +10662,10 @@ function openServerModal(){
   if (op){ op.hidden = true; op.dataset.url = ''; }
   var tl = document.getElementById('srvTip');
   if (tl && !BACKEND_OK && !_isNativeApp()) tl.innerHTML += '<br><b>提示：</b>如果当前页面是 HTTPS（如 GitHub Pages 安装的 PWA），浏览器会拦截 HTTP 局域网地址；此时填进地址点连接后，按提示点「在浏览器打开局域网版」即可。';
+  _remoteInit();
 }
 function closeServerModal(){
+  _remoteStopPoll();
   if (_SCAN_ACTIVE || _SCAN_STARTING) _stopServerScan();
   var mask = document.getElementById('srvMask');
   if (mask) mask.hidden = true;
@@ -10465,7 +10679,7 @@ function _serverTestClick(){
     if (inp) try { inp.focus(); } catch (e) {}
     return;
   }
-  var n = _normBackendUrl(val);
+  var n = _normBackendUrl(_stripBackendToken(val));
   if (!n){
     _updateServerModalStatus(false, '地址格式不对，请填 http://电脑IP:8000 或 https://隧道地址', true);
     return;
@@ -10479,10 +10693,10 @@ function _serverTestClick(){
   _updateServerModalStatus(false, '正在测试连接 ' + n + ' …');
   var btn = document.getElementById('srvTest');
   if (btn){ btn.disabled = true; btn.textContent = '连接中…'; }
-  connectBackend(n).then(function(res){
+  connectBackend(val).then(function(res){
     if (btn){ btn.disabled = false; btn.textContent = '测试并连接'; }
     if (res && res.ok){
-      if (inp) inp.value = API_BASE || '';
+      if (inp) inp.value = API_BASE || (location.origin !== 'null' ? location.origin : '');
       _updateServerModalStatus(true);
       toastEdit && toastEdit('已连接电脑后端，全部功能已解锁');
       setTimeout(closeServerModal, 420);
@@ -10511,6 +10725,22 @@ function initServerUI(){
   });
   var scanTorch = document.getElementById('psScanTorch');
   if (scanTorch) scanTorch.addEventListener('click', _toggleScanTorch);
+  var rStart = document.getElementById('srvRemoteStart');
+  if (rStart) rStart.addEventListener('click', _remoteStart);
+  var rStop = document.getElementById('srvRemoteStop');
+  if (rStop) rStop.addEventListener('click', _remoteStop);
+  var rCopy = document.getElementById('srvRemoteCopy');
+  if (rCopy) rCopy.addEventListener('click', function(){
+    var st = _REMOTE_STATE;
+    var u = st && st.pairUrl ? st.pairUrl : '';
+    if (!u) return;
+    function done(){ rCopy.textContent = '已复制'; setTimeout(function(){ rCopy.textContent = '复制'; }, 1300); }
+    if (navigator.clipboard && navigator.clipboard.writeText){
+      navigator.clipboard.writeText(u).then(done).catch(function(){});
+    } else {
+      try { var ta = document.createElement('textarea'); ta.value = u; document.body.appendChild(ta); ta.select(); document.execCommand('copy'); document.body.removeChild(ta); done(); } catch (e) {}
+    }
+  });
   window.addEventListener('pagehide', function(){ if (_SCAN_ACTIVE || _SCAN_STARTING) _stopServerScan(); });
   var off = document.getElementById('srvOff');
   if (off) off.addEventListener('click', function(){
@@ -11727,7 +11957,26 @@ function openShareModal(sid, token, title, pubUrl, pubErr, pending){
          '发给别人请用下面的「下载离线分享页」，或配置 server/.gh_token 后重新点分享生成公网链接。');
   }
   var dl = document.getElementById('shareDl');
-  if (dl) dl.href = API_BASE + '/s/' + encodeURIComponent(token) + '?dl=1';
+  if (dl){
+    dl.href = API_BASE + '/s/' + encodeURIComponent(token) + '?dl=1';
+    /* v0.72.0：远程隧道下 /s/ 也需要令牌；普通 <a> 带不了请求头，改为带令牌 fetch 成 Blob 下载。 */
+    dl.onclick = function(ev){
+      if (!API_TOKEN) return;
+      try {
+        ev.preventDefault();
+        fetch(dl.href, { cache: 'no-store', headers: _tokenHeaders() }).then(function(r){
+          if (!r.ok) throw new Error('HTTP ' + r.status);
+          return r.blob();
+        }).then(function(b){
+          var u = URL.createObjectURL(b);
+          var a = document.createElement('a');
+          a.href = u; a.download = (title || '谱刻分享') + '.html';
+          document.body.appendChild(a); a.click();
+          setTimeout(function(){ try { a.remove(); URL.revokeObjectURL(u); } catch (e) {} }, 2000);
+        }).catch(function(){ alert('下载失败：远程连接可能已关闭，请在电脑端重新开启后扫码'); });
+      } catch (e) {}
+    };
+  }
   var op = document.getElementById('shareOpen');
   if (op) op.onclick = function(){ window.open(url, '_blank', 'noopener'); };
   var st = document.getElementById('shareState');
@@ -12324,7 +12573,7 @@ function initUI(){
       var dyMode = (document.getElementById('refineChk') || {}).value || 'fast';
       var rsp = await fetch(apiUrl('api/from-url?job=' + encodeURIComponent(dyJob)), {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: _tokenHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ url: v, engine: dyEng, separate: dySep, mode: dyMode }),
         signal: dyAC ? dyAC.signal : undefined
       });

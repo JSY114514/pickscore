@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-谱刻后端 v0.71.0
+谱刻后端 v0.72.0
 两条引擎，自动选路：
   piano  —— Transkun v2（半 CRF 事件级钢琴转录，MAESTRO v3 onset+offset F1 0.983）
   basic  —— basic-pitch（通用单声部 / 轻复音，兜底）
@@ -24,6 +24,7 @@ from pydantic import BaseModel
 
 import hands as HM                    # 左右手判据：全站唯一一份（ABC / MusicXML / 简谱 / 分谱）
 import gh_pages as GHP                # v0.42.0：分享页发布到 GitHub Pages（公网可看）
+import remote as REM_MOD              # v0.72.0：远程连接（加密隧道 + 令牌鉴权）
 
 BASE_DIR = pathlib.Path(__file__).resolve().parent
 PROJECT_DIR = BASE_DIR.parent
@@ -31,7 +32,7 @@ TMP = BASE_DIR / "tmp"
 TMP.mkdir(exist_ok=True)
 CACHE_DIR = BASE_DIR / "cache"          # 同一份音频 + 同一套参数，第二次直接秒出
 CACHE_DIR.mkdir(exist_ok=True)
-CACHE_VERSION = "0.71.0"           # 0.11.0：MusicXML 改为按格自建，旧缓存里的谱面时间轴是错的，必须重算
+CACHE_VERSION = "0.72.0"           # 0.11.0：MusicXML 改为按格自建，旧缓存里的谱面时间轴是错的，必须重算
 
 
 def _code_stamp() -> str:
@@ -208,15 +209,207 @@ SEG_HOP = CFG["seg_hop"]                # 每段前进步长，8→12 可省 1/3
 SEP_MODEL = CFG["sep_model"]            # 人声/伴奏分离，2-stem，CPU 可跑
 DEMUCS_MODEL = CFG["demucs_model"]      # 6-stem，能单独把钢琴轨拿出来的就是它
 
-app = FastAPI(title="谱刻 API", version="0.71.0")
+app = FastAPI(title="谱刻 API", version="0.72.0")
 
-# 网页版（豆包托管 / 本地 html）要能跨域调本机后端；v0.64.0 起默认监听 0.0.0.0 供同一 Wi-Fi 的手机连接
+REMOTE = REM_MOD.RemoteAccess(BASE_DIR)
+
+# v0.72.0：远程连接安全闸门 + 通用安全响应头（默认拒绝 / fail-closed）。
+# 安全模型（向 Apple 级看齐）：
+#   1) 本机回环 + 同源页面 + X-PS-Control 才能操作远程开关；任何外部网页（含 CORS 白名单站点）都不行。
+#   2) 远端判定不是只看当前隧道域名：只要 Host 不是本机/局域网、或带任何反代头，就一律要求令牌；
+#      隧道进程异常残留 / 后端重启后无活动令牌 => 403，不会出现「孤儿隧道裸奔」。
+#   3) 所有 /api/* 写操作校验 Origin 白名单，拦住恶意网页对 127.0.0.1 的 CSRF；CORS 不再使用通配符。
+#   4) 远程请求额外带 HSTS、no-store；所有响应带 nosniff / 禁 iframe / no-referrer / Permissions-Policy。
+# 必须放在 CORSMiddleware 之前注册，让 401/429 也带 CORS 头，手机端能读到明确错误。
+_SECURITY_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "X-Frame-Options": "DENY",
+    "Content-Security-Policy": "frame-ancestors 'none'",
+    "Cross-Origin-Opener-Policy": "same-origin-allow-popups",
+    "X-Permitted-Cross-Domain-Policies": "none",
+    "Permissions-Policy": "camera=(self), microphone=(self), geolocation=(), payment=(), usb=(), serial=()",
+}
+
+# 允许跨域调用本机后端的站点：官方 PWA + Capacitor App + 本地开发端口。
+# 配置文件里即使写了 "*" 也绝不放开通配符，统一回落到这份白名单。
+_SAFE_CORS_ORIGINS = [
+    "https://jsy114514.github.io",
+    "https://localhost",
+    "capacitor://localhost",
+    "http://localhost:8000",
+    "http://127.0.0.1:8000",
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+]
+def _cors_allowlist():
+    raw = str(CFG.get("cors_origins") or "").strip()
+    if not raw or raw == "*":
+        return list(_SAFE_CORS_ORIGINS)
+    vals = []
+    for x in raw.split(","):
+        x = x.strip().rstrip("/")
+        if x and x != "*" and x not in vals:
+            vals.append(x)
+    return vals or list(_SAFE_CORS_ORIGINS)
+_CORS_ORIGINS = _cors_allowlist()
+_PROXY_HEADERS = ("cf-connecting-ip", "cf-ray", "cf-visitor", "x-forwarded-for",
+                  "x-forwarded-host", "x-forwarded-proto", "x-real-ip", "forwarded",
+                  "true-client-ip", "via")
+_LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
+
+
+def _host_only(v) -> str:
+    h = (v or "").strip().lower()
+    if h.startswith("["):
+        i = h.find("]")
+        return h[1:i] if i > 0 else h
+    return h.split(":")[0]
+
+
+def _host_is_local(host: str) -> bool:
+    h = (host or "").strip().strip("[]").lower()
+    if not h:
+        return False
+    if h in _LOOPBACK_HOSTS:
+        return True
+    try:
+        ip = ipaddress.ip_address(h)
+        if ip.is_loopback or ip.is_private or ip.is_link_local:
+            return True
+    except ValueError:
+        pass
+    try:
+        if h in _lan_ipv4s():
+            return True
+    except Exception:
+        pass
+    try:
+        hn = socket.gethostname().lower()
+        if h == hn or h == hn + ".local":
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def _origin_allowed(request: Request) -> bool:
+    """浏览器请求来源校验：同源 / 白名单站点 / 当前隧道的 HTTPS 同源。"""
+    origin = (request.headers.get("origin") or "").strip().rstrip("/")
+    if not origin:
+        return True                      # 非浏览器客户端（curl / 原生）没有 Origin
+    try:
+        o = urlparse(origin)
+    except Exception:
+        return False
+    if not o.scheme or not o.netloc:
+        return False                     # file:// 的 Origin: null 一律拒绝
+    req_host = (request.headers.get("host") or "").strip().lower()
+    if o.scheme in ("http", "https") and o.netloc.lower() == req_host:
+        return True
+    if origin in _CORS_ORIGINS:
+        return True
+    th = REMOTE.host()
+    if th and o.scheme == "https" and (o.hostname or "").lower() == th:
+        return True
+    return False
+
+
+def _is_local_control(request: Request) -> bool:
+    """远程开关只允许本机回环页面调用：回环 Host + 回环客户端 + 无任何反代头 + 本机 Origin + 控制头。"""
+    try:
+        host = _host_only(request.headers.get("host"))
+        client = request.client.host if request.client else ""
+        if any(request.headers.get(k) for k in _PROXY_HEADERS):
+            return False
+        if host not in _LOOPBACK_HOSTS or client not in ("127.0.0.1", "::1"):
+            return False
+        # 浏览器自定义控制头：跨站表单无法附带，跨站 fetch 会先触发预检（且外部 Origin 不在白名单）。
+        if (request.headers.get("x-ps-control") or "").strip() != "local":
+            return False
+        sfs = (request.headers.get("sec-fetch-site") or "").strip().lower()
+        if sfs and sfs not in ("same-origin", "none"):
+            return False
+        origin = (request.headers.get("origin") or "").strip()
+        if origin:
+            o = urlparse(origin)
+            if o.scheme != "http" or (o.hostname or "").lower() not in ("127.0.0.1", "localhost"):
+                return False
+            req_port = request.url.port or 8000
+            if (o.port or 80) != int(req_port):
+                return False
+        return True
+    except Exception:
+        return False
+
+
+def _apply_security_headers(resp, path: str, remote: bool) -> None:
+    for k, v in _SECURITY_HEADERS.items():
+        resp.headers.setdefault(k, v)
+    if remote:
+        resp.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+    if path.startswith("/api/") and not path.startswith("/api/sample/"):
+        resp.headers["Cache-Control"] = "no-store"
+
+
+def _sec_error(status: int, detail: str, remote: bool = False, auth: bool = False) -> JSONResponse:
+    h = dict(_SECURITY_HEADERS)
+    if remote:
+        h["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+    if status == 401 or auth:
+        h["WWW-Authenticate"] = "Bearer"
+    return JSONResponse(status_code=status, content={"ok": False, "detail": detail, "remoteAuth": bool(auth)}, headers=h)
+
+
+@app.middleware("http")
+async def _remote_security_gate(request: Request, call_next):
+    path = request.url.path or "/"
+    method = request.method.upper()
+    # 1) 远程开关接口：只允许本机桌面页面（Origin + X-PS-Control + 回环，全部满足）
+    if path.startswith("/api/remote"):
+        if not _is_local_control(request):
+            _rctx = (not _host_is_local(_host_only(request.headers.get("host")))) or any(request.headers.get(k) for k in _PROXY_HEADERS)
+            return _sec_error(403, "远程连接只允许在本机电脑操作", remote=_rctx)
+        resp = await call_next(request)
+        _apply_security_headers(resp, path, remote=False)
+        return resp
+
+    # 2) 远端通道判定：fail-closed。Host 非本机/局域网，或带任何反代头，都视为外网请求。
+    req_host = _host_only(request.headers.get("host"))
+    thost = REMOTE.host()
+    proxy_hdr = any(request.headers.get(k) for k in _PROXY_HEADERS)
+    is_remote = (not _host_is_local(req_host)) or proxy_hdr or (bool(thost) and req_host == thost)
+    if is_remote:
+        if method != "OPTIONS":
+            # 远程隧道不开放远程开关、接口文档 / OpenAPI
+            if path in ("/openapi.json", "/docs", "/redoc") or path.startswith("/docs/") or path.startswith("/redoc/"):
+                return _sec_error(403, "远程访问不开放接口文档", remote=True)
+            protected = (path.startswith("/api/") and not path.startswith("/api/sample/")) or path.startswith("/s/")
+            if protected:
+                if path.startswith("/api/") and not _origin_allowed(request):
+                    return _sec_error(403, "请求来源不被允许", remote=True)
+                ok, reason, code = REMOTE.verify(request)
+                if not ok:
+                    return _sec_error(code, reason, remote=True, auth=True)
+        resp = await call_next(request)
+        _apply_security_headers(resp, path, remote=True)
+        return resp
+
+    # 3) 本机 / 局域网直连：写操作仍校验 Origin，防止恶意网页借浏览器 CSRF 本机后端。
+    if path.startswith("/api/") and method != "OPTIONS" and not _origin_allowed(request):
+        return _sec_error(403, "请求来源不被允许")
+    resp = await call_next(request)
+    _apply_security_headers(resp, path, remote=False)
+    return resp
+
+# v0.72.0：CORS 明确白名单（禁止通配符），只放行官方 PWA / Capacitor App / 本地开发端口。
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"] if str(CFG.get("cors_origins", "*")) == "*" else str(CFG.get("cors_origins")).split(","),
+    allow_origins=_CORS_ORIGINS,
     allow_credentials=False,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS", "HEAD"],
+    allow_headers=["Content-Type", "X-PS-Token", "X-PS-Control", "Authorization", "Range"],
+    expose_headers=["Content-Disposition", "Content-Range", "Accept-Ranges", "Content-Length"],
 )
 # 谱库 JSON 单条约 1–2 MB（五线谱 + 简谱 SVG + MusicXML 全在里面），压缩后浏览器 /
 # 手机加载快一个数量级；小于 1 KB 的进度 / 健康接口不压缩。
@@ -254,8 +447,9 @@ async def _static_cache_headers(request: Request, call_next):
 @app.middleware("http")
 async def _private_network_cors(request: Request, call_next):
     resp = await call_next(request)
-    if request.headers.get("access-control-request-private-network"):
+    if request.headers.get("access-control-request-private-network") and _origin_allowed(request):
         resp.headers.setdefault("Access-Control-Allow-Private-Network", "true")
+        resp.headers.setdefault("Vary", "Access-Control-Request-Private-Network")
     return resp
 
 # v0.64.0：本机局域网 IPv4 地址（手机同一 Wi-Fi 直接打开完整电脑版）
@@ -587,7 +781,7 @@ def _cleanup_old_tmp(days=None):
 
 @app.on_event("startup")
 def _on_start():
-    _LOG.info("谱刻后端 0.71.0 启动，tmp=%s", TMP)
+    _LOG.info("谱刻后端 0.72.0 启动，tmp=%s", TMP)
     try:
         import hardware as HWMOD
         hw, rt = CFG.get("hardware") or {}, CFG.get("runtime") or {}
@@ -2817,6 +3011,29 @@ def api_runtime_set(body: RuntimeIn):
     return snap
 
 
+# ---------------- v0.72.0 远程连接（仅本机桌面端可操作） ----------------
+class RemoteStartIn(BaseModel):
+    port: int = 8000
+
+@app.get("/api/remote/status")
+def api_remote_status(request: Request):
+    if not _is_local_control(request):
+        raise HTTPException(status_code=403, detail="远程连接只允许在本机电脑操作")
+    return {"ok": True, **REMOTE.status(local=True)}
+
+@app.post("/api/remote/start")
+def api_remote_start(request: Request, body: RemoteStartIn = None):
+    if not _is_local_control(request):
+        raise HTTPException(status_code=403, detail="远程连接只允许在本机电脑操作")
+    port = int((body.port if body else 0) or request.url.port or 8000)
+    return {"ok": True, **REMOTE.start_async(port)}
+
+@app.post("/api/remote/stop")
+def api_remote_stop(request: Request):
+    if not _is_local_control(request):
+        raise HTTPException(status_code=403, detail="远程连接只允许在本机电脑操作")
+    return {"ok": True, **REMOTE.stop()}
+
 @app.get("/api/health")
 def health(request: Request = None):
     import importlib.util as _iu
@@ -2826,7 +3043,7 @@ def health(request: Request = None):
         active = len(_JOB_ACTIVE)
         busy_sec = round(time.time() - _JOB_START[0], 1) if _JOB_START[0] else 0
     return {
-        "ok": True, "name": "pickscore", "version": "0.71.0",
+        "ok": True, "name": "pickscore", "version": "0.72.0",
         "lanUrls": _lan_urls(request),
         "engines": ["auto", "piano", "basic"],
         "modes": ["fast", "refine"],
