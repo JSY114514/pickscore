@@ -4785,8 +4785,16 @@ var bank = {};                 // "音色|采样率|midi" -> AudioBuffer
 var bankSig = "";
 var tapCtx = null;             /* v0.68.6：试听暂停时的琴键试音专用上下文（不唤醒挂着排程的主上下文） */
 
+var PIANO_SPEC = [1,.62,.34,.22,.14,.095,.065,.045,.032,.022];
 var TIMBRES = {
-  piano:    { label:'钢琴',   spec:[1,.62,.34,.22,.14,.095,.065,.045,.032,.022], attack:.003, decay:.38, sustain:.22, release:.42, bright:9,   brightEnd:2.4, hammer:.55, oct:0,  detune:3 },
+  piano:    { label:'钢琴',   spec:PIANO_SPEC, attack:.003, decay:.38, sustain:.22, release:.42, bright:9,   brightEnd:2.4, hammer:.55, oct:0,  detune:3 },
+  /* v0.69.0：6 种真实钢琴（CC0 / CC-BY 实录），合成参数只做无样本时的兜底，按琴型听感略作区分 */
+  steinway:     { label:'施坦威 B 型三角', spec:PIANO_SPEC, attack:.003, decay:.41, sustain:.20, release:.47, bright:8.4,  brightEnd:2.7, hammer:.58, oct:0, detune:3 },
+  kawai_grand:  { label:'卡瓦依三角',     spec:PIANO_SPEC, attack:.003, decay:.41, sustain:.21, release:.45, bright:9.2,  brightEnd:2.5, hammer:.55, oct:0, detune:3 },
+  yamaha_grand: { label:'雅马哈 C5 三角',  spec:PIANO_SPEC, attack:.003, decay:.40, sustain:.20, release:.46, bright:9.4,  brightEnd:2.5, hammer:.56, oct:0, detune:3 },
+  yamaha_hall:  { label:'雅马哈音乐厅三角', spec:PIANO_SPEC, attack:.003, decay:.44, sustain:.21, release:.50, bright:8.8, brightEnd:2.8, hammer:.54, oct:0, detune:3 },
+  kawai:        { label:'卡瓦依立式',     spec:PIANO_SPEC, attack:.003, decay:.37, sustain:.19, release:.42, bright:8.8,  brightEnd:2.5, hammer:.52, oct:0, detune:3 },
+  knight:       { label:'奈特立式',       spec:PIANO_SPEC, attack:.003, decay:.35, sustain:.18, release:.40, bright:9.6,  brightEnd:2.3, hammer:.58, oct:0, detune:3 },
   epiano:   { label:'电钢琴', spec:[1,.34,.14,.07,.04,.02,.012],                   attack:.004, decay:.88, sustain:.34, release:.60, bright:7,   brightEnd:3.2, hammer:.14, oct:0,  detune:5 },
   strings:  { label:'弦乐',   spec:[1,.55,.38,.26,.18,.12,.08,.05,.03],            attack:.10,  decay:.28, sustain:.76, release:.90, bright:4.6, brightEnd:3.6, hammer:0,   oct:0,  detune:9 },
   guzheng:  { label:'古筝',   spec:[1,.50,.42,.24,.16,.10,.06,.04],                attack:.002, decay:.50, sustain:.14, release:.45, bright:11,  brightEnd:3.0, hammer:.45, oct:0,  detune:2 },
@@ -4807,7 +4815,14 @@ var synth = {
    中间的音用 playbackRate 变调，最多偏 1 个半音）；
    其余音色走 MIDI.js 的 GM 音色库。任何一个取不到就静默退回合成。 */
 var SAMPLER = {
-  piano:    { engine:'salamander' },
+  piano:        { engine:'salamander' },
+  /* v0.69.0：6 种真实钢琴走本地离线采样；本地缺失时回退到后端 / Salamander 三角钢琴 */
+  steinway:     { engine:'salamander' },
+  kawai_grand:  { engine:'salamander' },
+  yamaha_grand: { engine:'salamander' },
+  yamaha_hall:  { engine:'salamander' },
+  kawai:        { engine:'salamander' },
+  knight:       { engine:'salamander' },
   epiano:   { engine:'midi', inst:'electric_piano_1' },
   strings:  { engine:'midi', inst:'string_ensemble_1' },
   guzheng:  { engine:'midi', inst:'koto' },
@@ -10021,8 +10036,8 @@ function _applyBackendUI(ok, health){
     v = mv ? mv[0].slice(1) : '';
   }
   if (t){
-    if (ok) t.textContent = 'v' + (v || '0.68.6') + (API_BASE ? ' · 已连接电脑' : ' · 本地后端');
-    else t.textContent = 'v' + (v || '0.68.6') + ' · 手机离线版';
+    if (ok) t.textContent = 'v' + (v || '0.69.0') + (API_BASE ? ' · 已连接电脑' : ' · 本地后端');
+    else t.textContent = 'v' + (v || '0.69.0') + ' · 手机离线版';
     t.title = ok ? ('后端：' + (API_BASE || location.origin)) : '未连接电脑后端，仅本地功能';
   }
   var row = document.getElementById('engineRow');
