@@ -12,14 +12,138 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="拾谱">
 <meta name="mobile-web-app-capable" content="yes">
-<link rel="stylesheet" href="./style.css?v=0.69.0">
+<link rel="stylesheet" href="./style.css?v=0.70.0">
+<link rel="preload" href="./fonts/DMSerifDisplay-Italic.ttf" as="font" type="font/ttf" crossorigin>
+<style id="psSplashCss">
+@font-face{font-family:"PS DM Serif Display";src:url("./fonts/DMSerifDisplay-Italic.ttf") format("truetype");font-style:italic;font-weight:400;font-display:swap}
+html.ps-splashing,html.ps-splashing body{overflow:hidden}
+#psSplash{position:fixed;inset:0;z-index:2147483000;overflow:hidden;user-select:none;-webkit-user-select:none;touch-action:none;
+  background:radial-gradient(120% 72% at 50% 39%,#FFFFFF 0%,rgba(255,255,255,0) 62%),linear-gradient(180deg,#F9FBFF 0%,#F3F8FF 54%,#E9F2FF 100%);
+  transition:opacity .26s ease;will-change:opacity}
+#psSplash::before{content:"";position:absolute;inset:0;pointer-events:none;background:radial-gradient(46% 26% at 50% 48%,rgba(47,107,255,.055),transparent 72%)}
+#psSplash .ps-lockup{position:absolute;left:0;right:0;top:50%;transform:translateY(-50%);display:flex;flex-direction:column;align-items:center;pointer-events:none}
+#psSplash .ps-icon-wrap{width:108px;height:108px;border-radius:26px;overflow:hidden;transform-origin:50% 50%;will-change:transform,opacity;
+  box-shadow:0 22px 40px -18px rgba(47,107,255,.40),0 6px 16px rgba(42,82,168,.09),0 1px 0 rgba(255,255,255,.65) inset}
+#psSplash .ps-icon-wrap img{display:block;width:100%;height:100%;object-fit:cover;pointer-events:none}
+#psSplash .ps-wordmark{position:relative;left:5px;transform-origin:50% 50%;margin-top:40px;
+  font-family:"PS DM Serif Display","DM Serif Display",Didot,"Bodoni 72",Georgia,serif;font-style:italic;font-weight:400;
+  font-size:30px;line-height:1.12;letter-spacing:.17em;padding-left:.17em;color:transparent;
+  background:linear-gradient(180deg,#6A9BFF 0%,#2F6BFF 48%,#1B4ED6 100%);-webkit-background-clip:text;background-clip:text;
+  filter:drop-shadow(0 2px 2px rgba(23,58,150,.22));white-space:nowrap;will-change:transform,opacity,filter}
+@media(max-width:640px){
+  #psSplash .ps-icon-wrap{width:104px;height:104px;border-radius:25px}
+  #psSplash .ps-wordmark{font-size:29px;margin-top:38px}
+}
+</style>
 </head>
 
 <body>
+<!-- v0.70.0 · 开屏动画（与定稿预览 / Android / Windows 启动窗同一套时间轴；原生壳与 ?nosplash=1 自动跳过） -->
+<div id="psSplash" aria-hidden="true">
+  <div class="ps-lockup">
+    <div class="ps-icon-wrap" id="psIconWrap"><img src="./icons/icon-512.png" alt=""></div>
+    <div class="ps-wordmark" id="psWordmark">PICKSCORE</div>
+  </div>
+</div>
+<script id="psSplashJs">
+(function(){
+  var el = document.getElementById('psSplash');
+  if (!el) return;
+  var q = '';
+  try { q = location.search || ''; } catch (e) {}
+  var navType = '';
+  try { navType = (performance.getEntriesByType('navigation')[0] || {}).type || ''; } catch (e) {}
+  var nativeShell = !!(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform());
+  // 原生 Android 启动 Activity 已播过动画；Windows 启动器打开 ?nosplash=1；刷新不重播
+  if (nativeShell || /[?&](nosplash|capture)=1\b/.test(q) || navType === 'reload') {
+    el.parentNode && el.parentNode.removeChild(el);
+    return;
+  }
+  document.documentElement.classList.add('ps-splashing');
+  var iconWrap = document.getElementById('psIconWrap');
+  var wordmark = document.getElementById('psWordmark');
+  var T_ICON_IN = 980, T_WORD_DELAY = 220, T_WORD_IN = 1320;
+  var T_HOLD_END = T_WORD_IN + 1050;
+  var T_ICON_OUT = 840, T_WORD_OUT_DELAY = 150, T_WORD_OUT = 860;
+  var T_OUT_END = T_HOLD_END + T_WORD_OUT_DELAY + T_WORD_OUT;
+  function clamp01(v){ return v < 0 ? 0 : (v > 1 ? 1 : v); }
+  function easeOutQuad(p){ p = clamp01(p); return 1 - (1 - p) * (1 - p); }
+  function easeOutCubic(p){ p = clamp01(p); return 1 - Math.pow(1 - p, 3); }
+  function easeInOutSine(p){ p = clamp01(p); return -(Math.cos(Math.PI * p) - 1) / 2; }
+  function lerp(a, b, p){ return a + (b - a) * p; }
+  function geometry(){
+    var H = el.clientHeight || window.innerHeight;
+    var mt = parseFloat(getComputedStyle(wordmark).marginTop) || 22;
+    var groupH = iconWrap.offsetHeight + mt + wordmark.offsetHeight;
+    var centerY = H / 2;
+    return { startY: H + 34 - (centerY - groupH / 2), outY: -(34 + centerY + groupH / 2) };
+  }
+  function applyTime(t){
+    var g = geometry();
+    var iconY = g.startY, wordY = g.startY + 28, iconScale = .93, iconOp = 0, wordOp = 0;
+    var wordScale = 1, wordBlur = 0, wordTrack = .17;
+    if (t <= T_WORD_IN) {
+      var pi = easeOutQuad(clamp01(t / T_ICON_IN));
+      iconY = lerp(g.startY, 0, pi);
+      iconScale = lerp(.93, 1, pi);
+      iconOp = easeOutQuad(clamp01(t / 680));
+      var wp = clamp01((t - T_WORD_DELAY) / (T_WORD_IN - T_WORD_DELAY));
+      var pw = easeOutCubic(wp);
+      wordY = lerp(g.startY + 30, 0, pw);
+      wordScale = lerp(.955, 1, pw);
+      wordBlur = 4.5 * (1 - pw);
+      wordTrack = lerp(.12, .17, pw);
+      wordOp = easeOutQuad(clamp01((t - T_WORD_DELAY) / 820));
+    } else if (t <= T_HOLD_END) {
+      iconY = 0; wordY = 0; iconOp = 1; wordOp = 1; iconScale = 1;
+    } else if (t <= T_OUT_END) {
+      var pIcon = clamp01((t - T_HOLD_END) / T_ICON_OUT);
+      var piOut = easeInOutSine(pIcon);
+      iconY = lerp(0, g.outY, piOut);
+      iconScale = lerp(1, .97, piOut);
+      iconOp = 1 - Math.pow(pIcon, 1.15);
+      var pWord = clamp01((t - T_HOLD_END - T_WORD_OUT_DELAY) / T_WORD_OUT);
+      var pwOut = easeInOutSine(pWord);
+      wordY = lerp(0, g.outY, pwOut);
+      wordOp = 1 - Math.pow(pWord, 1.15);
+    } else {
+      iconY = g.outY; wordY = g.outY; iconScale = .97; iconOp = 0; wordOp = 0;
+    }
+    iconWrap.style.transform = 'translate3d(0,' + iconY.toFixed(2) + 'px,0) scale(' + iconScale.toFixed(4) + ')';
+    iconWrap.style.opacity = iconOp.toFixed(3);
+    wordmark.style.transform = 'translate3d(0,' + wordY.toFixed(2) + 'px,0) scale(' + wordScale.toFixed(4) + ')';
+    wordmark.style.letterSpacing = wordTrack.toFixed(3) + 'em';
+    wordmark.style.paddingLeft = wordTrack.toFixed(3) + 'em';
+    wordmark.style.opacity = wordOp.toFixed(3);
+    wordmark.style.filter = 'blur(' + wordBlur.toFixed(2) + 'px) drop-shadow(0 2px 2px rgba(23,58,150,.22))';
+  }
+  window.__psSplash = { setTime: applyTime };
+  var t0 = 0, raf = 0, leaving = false;
+  function finish(){
+    if (leaving) return; leaving = true;
+    el.style.opacity = '0';
+    document.documentElement.classList.remove('ps-splashing');
+    setTimeout(function(){ el.parentNode && el.parentNode.removeChild(el); }, 300);
+  }
+  applyTime(0);
+  function tick(now){
+    if (!t0) t0 = now;
+    var t = now - t0;
+    if (t >= T_OUT_END + 120) { applyTime(T_OUT_END + 120); finish(); return; }
+    applyTime(t);
+    raf = requestAnimationFrame(tick);
+  }
+  raf = requestAnimationFrame(tick);
+  // 字体到位后重绘首帧，避免回退字体跳变
+  try {
+    if (document.fonts && document.fonts.load) document.fonts.load('italic 30px "PS DM Serif Display"').then(function(){ if (!t0) applyTime(0); }).catch(function(){});
+  } catch (e) {}
+})();
+</script>
 <header class="nav">
   <div class="wrap nav-in">
     <div class="brand"><span class="dot"></span>拾谱 <em>PICKSCORE</em></div>
-    <div class="nav-links"><span>把声音变成谱子</span><span id="verTag">v0.69.0</span><button id="btnServer" class="btn-install btn-srv" type="button" title="手机连接电脑后端，解锁全部电脑端功能">手机连接</button><button id="btnInstall" class="btn-install" type="button" hidden>安装 App</button></div>
+    <div class="nav-links"><span>把声音变成谱子</span><span id="verTag">v0.70.0</span><button id="btnServer" class="btn-install btn-srv" type="button" title="手机连接电脑后端，解锁全部电脑端功能">手机连接</button><button id="btnInstall" class="btn-install" type="button" hidden>安装 App</button></div>
   </div>
 </header>
 
@@ -538,7 +662,7 @@
   </section>
 
   <div class="wrap foot">
-    <span>拾谱 PICKSCORE · v0.69.0</span>
+    <span>拾谱 PICKSCORE · v0.70.0</span>
     <span>Transkun 转录（音符 F1 0.988）· 自研简谱渲染 · 双手大谱表与踏板</span>
   </div>
 </main>
@@ -692,9 +816,9 @@
   </div>
 </div>
 
-<script src="./vendor/abcjs-basic-min.js?v=0.69.0"></script>
-<script src="./vendor/qrcode.min.js?v=0.69.0"></script>
-<script src="./hw.js?v=0.69.0"></script>
-<script src="./app.js?v=0.69.0"></script>
+<script src="./vendor/abcjs-basic-min.js?v=0.70.0"></script>
+<script src="./vendor/qrcode.min.js?v=0.70.0"></script>
+<script src="./hw.js?v=0.70.0"></script>
+<script src="./app.js?v=0.70.0"></script>
 </body>
 </html>

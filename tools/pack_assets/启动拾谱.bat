@@ -3,6 +3,7 @@ chcp 65001 >nul
 setlocal
 cd /d "%~dp0server"
 set "PY=%~dp0python\python.exe"
+set "LAUNCHER=%~dp0拾谱启动器.exe"
 set "PYTHONUTF8=1"
 set "PYTHONIOENCODING=utf-8"
 
@@ -13,16 +14,26 @@ if not exist "%PY%" (
   exit /b 1
 )
 
-rem 已经在运行就直接打开页面
+rem 检查后端是否已在运行（200 则 errorlevel 0）
 powershell -NoProfile -Command "try { $r=Invoke-WebRequest -UseBasicParsing 'http://127.0.0.1:8000/api/health' -TimeoutSec 1; if($r.StatusCode -eq 200){ exit 0 } } catch {}; exit 1"
+
+rem 已经在运行：先播原生开屏动画，再打开主界面（?nosplash=1 避免网页首屏再播一遍）
 if not errorlevel 1 (
   echo 拾谱后端已经在运行，直接打开页面……
-  start "" "http://127.0.0.1:8000/"
+  if exist "%LAUNCHER%" (
+    start "" "%LAUNCHER%" --url "http://127.0.0.1:8000/?nosplash=1"
+  ) else (
+    start "" "http://127.0.0.1:8000/"
+  )
   exit /b 0
 )
 
-rem 后台等后端就绪后自动打开浏览器（最多 90 秒）
-start "" /b powershell -NoProfile -WindowStyle Hidden -Command "for($i=0;$i -lt 180;$i++){ try { $r=Invoke-WebRequest -UseBasicParsing 'http://127.0.0.1:8000/api/health' -TimeoutSec 1; if($r.StatusCode -eq 200){ Start-Process 'http://127.0.0.1:8000/'; break } } catch {}; Start-Sleep -Milliseconds 500 }"
+rem v0.70.0：原生启动窗先播开屏动画；后台等后端就绪后自动打开浏览器（最多 90 秒）
+if exist "%LAUNCHER%" (
+  start "" "%LAUNCHER%" --url "http://127.0.0.1:8000/?nosplash=1" --wait-health
+) else (
+  start "" /b powershell -NoProfile -WindowStyle Hidden -Command "for($i=0;$i -lt 180;$i++){ try { $r=Invoke-WebRequest -UseBasicParsing 'http://127.0.0.1:8000/api/health' -TimeoutSec 1; if($r.StatusCode -eq 200){ Start-Process 'http://127.0.0.1:8000/'; break } } catch {}; Start-Sleep -Milliseconds 500 }"
+)
 
 echo.
 echo  ================================================

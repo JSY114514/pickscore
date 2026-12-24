@@ -3,4 +3,8 @@
     <color name="colorPrimary">#070A12</color>
     <color name="colorPrimaryDark">#070A12</color>
     <color name="colorAccent">#59D8B4</color>
+    <!-- v0.70.0：开屏偏蓝纸白（与 PWA / Windows 启动窗同色） -->
+    <color name="splashBg">#F3F8FF</color>
+    <color name="splashTop">#F9FBFF</color>
+    <color name="splashBottom">#E9F2FF</color>
 </resources>
