@@ -77,8 +77,8 @@ function _savedBackendUrl(){
    必须在脚本解析阶段立刻接住，否则变成「只能手动添加到主屏幕的快捷方式」。 */
 var _pwaDeferredPrompt = null;
 /* v0.67.0：安卓手机不再走 PWA / 添加到主屏幕，改为直接下载真正的安卓安装包（APK）。
-   稳定地址由 tools/release.py 在每次发布时同步到 gh-pages /app/download/pickscore-android.apk。 */
-var PS_APK_URL = 'https://jsy114514.github.io/pickscore/app/download/pickscore-android.apk';
+   稳定地址为 GitHub Release 的固定名资源 pickscore-android.apk（releases/latest/download）。 */
+var PS_APK_URL = 'https://github.com/JSY114514/pickscore/releases/latest/download/pickscore-android.apk';
 function _isAndroidPhone(){
   var ua = navigator.userAgent || '';
   return /Android/i.test(ua) && !/iPad|iPhone|iPod/i.test(ua);
@@ -12538,7 +12538,7 @@ function initNativeShell(){
 }
 
 /* v0.67.0 手机安装：
-   · 安卓手机：直接下载真正的安卓安装包（APK，稳定地址 gh-pages /app/download/pickscore-android.apk），
+   · 安卓手机：直接下载真正的安卓安装包（APK，稳定地址 GitHub releases/latest/download/pickscore-android.apk），
      不再走 PWA / 添加到主屏幕；
    · 微信 / QQ 等内置浏览器：提示先用外部浏览器打开再下载；
    · iPhone / iPad：Safari 分享 → 添加到主屏幕（暂无 ipa）；
