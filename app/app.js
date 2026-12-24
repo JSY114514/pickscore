@@ -1,5 +1,5 @@
 /* =====================================================================
-   拾谱 v0.10.0 —— 前端（五线谱 / 简谱 / 专业谱面 / 试听 / 跟播 / 在线改谱）
+   谱刻 v0.10.0 —— 前端（五线谱 / 简谱 / 专业谱面 / 试听 / 跟播 / 在线改谱）
    模块：0 工具 / 1 载入 abcjs / 2 MIDI 解析 / 3 音频识别
         / 4 音符→ABC / 5 渲染 / 6 导出 / 7 试听 / 8 界面
         / 9 跟播（当前小节高亮 + 播放头 + 自动翻页 + 点谱跳转）
@@ -129,7 +129,7 @@ window.addEventListener('beforeinstallprompt', function(e){
       /* 安卓手机：按钮永远是「下载 APK」，系统 PWA 安装提示不接管 */
       b.textContent = '下载 APK'; b.title = '下载安卓安装包（APK，约 6.5 MB）';
     } else {
-      b.classList.add('ready'); b.title = '安装拾谱 App 到手机桌面';
+      b.classList.add('ready'); b.title = '安装谱刻 App 到手机桌面';
     }
   }
 });
@@ -589,7 +589,7 @@ function switchFinger(on){
   if (on === state.finger) return;
   if (BACKEND_OK === false){
     setFinger(state.finger, false);              // 静态模式没有排版后端，还原勾选框
-    toastEdit && toastEdit('指法标注要电脑后端在跑：点右上角「连接电脑」，或在电脑端启动拾谱');
+    toastEdit && toastEdit('指法标注要电脑后端在跑：点右上角「连接电脑」，或在电脑端启动谱刻');
     return;
   }
   setFinger(on, true);
@@ -626,7 +626,7 @@ function switchJpBars(v){
   if (v === (state.barsPerLine || 0)) return;
   setJpBars(v, true);
   if (BACKEND_OK === false){
-    toastEdit && toastEdit('简谱分行要电脑后端在跑：点右上角「连接电脑」，或在电脑端启动拾谱');
+    toastEdit && toastEdit('简谱分行要电脑后端在跑：点右上角「连接电脑」，或在电脑端启动谱刻');
     return;
   }
   if (!state.notes || !state.notes.length) return;
@@ -1037,7 +1037,7 @@ function parseMidi(buffer){
     throw new Error('这个 MIDI 里没有音符');
   }
   if (drumCount){
-    console.warn('[拾谱] 已剔除通道 10 打击乐轨的 ' + drumCount + ' 个音符');
+    console.warn('[谱刻] 已剔除通道 10 打击乐轨的 ' + drumCount + ' 个音符');
   }
 
   return { raw: raw, division: division, tempos: tempos,
@@ -2150,7 +2150,7 @@ async function detectAudio(audioBuffer, onProgress, isCancelled){
     } catch (e){
       if (e && e.cancelled) throw e;
       if (isCancelled && isCancelled()){ var ch1 = new Error('已取消'); ch1.cancelled = true; throw ch1; }
-      console.warn('[拾谱] 本地高精度模型不可用，改用快速复音识别：', e);
+      console.warn('[谱刻] 本地高精度模型不可用，改用快速复音识别：', e);
       if (onProgress) onProgress(0.15, '高精度模型不可用，改用快速复音识别…');
     }
   } else if (onProgress && mode !== 'fast'){
@@ -2168,7 +2168,7 @@ async function detectAudio(audioBuffer, onProgress, isCancelled){
   } catch (e){
     if (e && e.cancelled) throw e;
     if (isCancelled && isCancelled()){ var ce1 = new Error('已取消'); ce1.cancelled = true; throw ce1; }
-    console.warn('[拾谱] 本地复音识别不可用，回退单声部：', e);
+    console.warn('[谱刻] 本地复音识别不可用，回退单声部：', e);
     if (onProgress) onProgress(0.15, '复音模型不可用，回退单声部识别…');
     var r = await detectAudioMono(audioBuffer, onProgress);
     r.engine = 'mono';
@@ -4248,7 +4248,7 @@ function doEdit(op){
     } else if (typeof midiConnect === 'function') midiConnect();
     return;
   }   /* v0.51.0：面板内直接连 MIDI 键盘，离线也能先连；v0.55.0 顺手解锁音频 */
-  if (!BACKEND_OK){ toastEdit('改谱要电脑后端在跑：点右上角「连接电脑」，或在电脑端启动拾谱'); return }
+  if (!BACKEND_OK){ toastEdit('改谱要电脑后端在跑：点右上角「连接电脑」，或在电脑端启动谱刻'); return }
   if (op === 'kbd-'){ kbdLo = Math.max(24, kbdLo - 12); drawKbd(); return }
   if (op === 'kbd+'){ kbdLo = Math.min(84, kbdLo + 12); drawKbd(); return }
   /* 拍号 / 调号不属于「某个音」，不用选中音符：直接改 state 再重排。
@@ -4475,7 +4475,7 @@ function printPro(){
   }
   var win = window.open('', '_blank');
   if (!win){ alert('浏览器把新窗口拦了，允许弹出窗口后再试。'); return }
-  var title = (state.title || '拾谱') + ' · 专业谱面';
+  var title = (state.title || '谱刻') + ' · 专业谱面';
   var css = '@page{size:A4;margin:9mm}body{margin:0;background:#fff}' +
             '.pg{page-break-after:always;text-align:center}.pg svg{width:100%;height:auto}' +
             '.pg:last-child{page-break-after:auto}';
@@ -4495,7 +4495,7 @@ function printJianpu(){
     return;
   }
   if (!BACKEND_OK){
-    alert('打印用的是电脑后端的专业排版：点右上角「连接电脑」，或在电脑端启动拾谱后再试。');
+    alert('打印用的是电脑后端的专业排版：点右上角「连接电脑」，或在电脑端启动谱刻后再试。');
     return;
   }
   var btn = document.getElementById('btnPrint');
@@ -4601,7 +4601,7 @@ function buildSimpleJianpuSvg(){
   svg.push('<rect x="0" y="0" width="' + W + '" height="8" fill="#6FE3C4"/>');
   svg.push('<text x="' + (W / 2) + '" y="66" text-anchor="middle" font-family="Noto Serif SC, Songti SC, serif" font-size="30" font-weight="700" fill="#1B1E26">' + _svgEsc(title) + '</text>');
   var meta = '1=' + keyLabelText(keyName) + '  ·  ' + (ts.beats || 4) + '/' + (ts.unit || 4) +
-             '  ·  ♩=' + (state.bpm || 100) + '  ·  拾谱 PICKSCORE';
+             '  ·  ♩=' + (state.bpm || 100) + '  ·  谱刻 PICKSCORE';
   svg.push('<text x="' + (W / 2) + '" y="96" text-anchor="middle" font-family="' + FONT + '" font-size="13" fill="#7A7160">' + _svgEsc(meta) + '</text>');
   rowGeom.forEach(function(rg){
     var ry = rg.y, rh = rg.h;
@@ -4650,7 +4650,7 @@ function buildSimpleJianpuSvg(){
     });
   });
   svg.push('<line x1="' + PAD + '" y1="' + (y + 2) + '" x2="' + (W - PAD) + '" y2="' + (y + 2) + '" stroke="#E7E1D5" stroke-width="1"/>');
-  svg.push('<text x="' + (W - PAD) + '" y="' + (H - 22) + '" text-anchor="end" font-family="' + FONT + '" font-size="11" fill="#A39A88">拾谱 PICKSCORE · 手机离线简谱长图</text>');
+  svg.push('<text x="' + (W - PAD) + '" y="' + (H - 22) + '" text-anchor="end" font-family="' + FONT + '" font-size="11" fill="#A39A88">谱刻 PICKSCORE · 手机离线简谱长图</text>');
   svg.push('</svg>');
   return { svg: svg.join(''), w: W, h: H };
 }
@@ -8684,7 +8684,7 @@ function midiNoteOn(note, vel){
     if (typeof vkbTapFlash === 'function'){ var els = vkb.el && vkb.el[note]; if (els) for (var i = 0; i < els.length; i++) vkbTapFlash(els[i]) }
     midiVoiceRestrike(note);
     midiVoiceStart(note, vel);
-    if (!BACKEND_OK){ toastEdit('改谱要电脑后端在跑：点右上角「连接电脑」，或在电脑端启动拾谱'); return }
+    if (!BACKEND_OK){ toastEdit('改谱要电脑后端在跑：点右上角「连接电脑」，或在电脑端启动谱刻'); return }
     var curIdx = selIdx(), curN = state.notes[curIdx];
     if (midi.advance && selIdxs().length === 1 && curN && curN.midi === note){
       /* 按的是当前已经正确的音高：也算确认；正在合并重排时由 setPitchTo 的计时器统一跳转 */
@@ -9557,7 +9557,7 @@ function postForm(url, fd, onUp, ctl){
       var detail = (body && body.detail) ? body.detail : '';
       reject(new Error('后端返回 ' + xhr.status + (detail ? '：' + detail : '')));
     };
-    xhr.onerror = function(){ if (ctl) ctl.xhr = null; reject(new Error('连不上电脑后端（' + (API_BASE || location.origin) + '）：请确认电脑端拾谱正在运行、手机与电脑在同一 Wi-Fi，或在「连接电脑」里检查地址')) };
+    xhr.onerror = function(){ if (ctl) ctl.xhr = null; reject(new Error('连不上电脑后端（' + (API_BASE || location.origin) + '）：请确认电脑端谱刻正在运行、手机与电脑在同一 Wi-Fi，或在「连接电脑」里检查地址')) };
     /* v0.24.2：取消 / 拖新文件时 abort() 走的是 onabort（不是 onerror） */
     xhr.onabort = function(){
       if (ctl) ctl.xhr = null;
@@ -9826,7 +9826,7 @@ function buildMusicXml(notes, opt){
     '<!DOCTYPE score-partwise PUBLIC "-//Recordare//DTD MusicXML 4.0 Partwise//EN" "http://www.musicxml.org/dtds/partwise.dtd">\n' +
     '<score-partwise version="4.0">' +
     '<work><work-title>' + _xmlEsc(opt.title || '未命名') + '</work-title></work>' +
-    '<identification><encoding><software>拾谱 PICKSCORE</software></encoding></identification>' +
+    '<identification><encoding><software>谱刻 PICKSCORE</software></encoding></identification>' +
     '<part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list>' +
     '<part id="P1">';
   for (var b = 0; b < bars; b++){
@@ -9872,7 +9872,7 @@ function _rebuildLocalScore(){
       fifths: state.keyFifths, keyFlat: state.keyFlat, hand: state.handMode || 'both',
       handSpan: state.handSpan || 12
     });
-  } catch (e) { console.warn('[拾谱] 本地 MusicXML 重排失败：', e); }
+  } catch (e) { console.warn('[谱刻] 本地 MusicXML 重排失败：', e); }
   renderScore(abc);
   renderJianpuView();
   if (state.view === 'pro') renderPro();
@@ -9970,7 +9970,7 @@ function finish(notes, opt){
       handSpan: state.handSpan || 12
     });
   } catch (e) {
-    console.warn('[拾谱] 本地 MusicXML 生成失败：', e);
+    console.warn('[谱刻] 本地 MusicXML 生成失败：', e);
     state.musicxml = null;
   }
   var tsEl0 = document.getElementById('mTimeSig');
@@ -10122,7 +10122,7 @@ function connectBackend(raw){
     if (!j){
       API_BASE = prevBase; BACKEND_OK = prevOk; _LAST_HEALTH = prevHealth;
       _applyBackendUI(BACKEND_OK === true, _LAST_HEALTH);
-      return { ok: false, error: '连不上这个地址：请确认电脑端拾谱已启动、手机与电脑在同一 Wi-Fi，且地址和端口正确' };
+      return { ok: false, error: '连不上这个地址：请确认电脑端谱刻已启动、手机与电脑在同一 Wi-Fi，且地址和端口正确' };
     }
     try {
       if (effective) localStorage.setItem(PS_BACKEND_LS, effective);
@@ -10304,7 +10304,7 @@ function _startServerScan(){
     if (!granted){
       _SCAN_STARTING = false;
       if (btn){ btn.disabled = false; btn.textContent = '扫码连接电脑'; }
-      _updateServerModalStatus(false, '没有相机权限：请在系统设置里允许拾谱使用相机，或手动输入电脑地址', true);
+      _updateServerModalStatus(false, '没有相机权限：请在系统设置里允许谱刻使用相机，或手动输入电脑地址', true);
       return;
     }
     var p0 = document.getElementById('psScanOverlay');
@@ -10354,7 +10354,7 @@ function _onScanBarcodes(ev){
     if (!n){
       if (raw !== _SCAN_BAD_RAW){
         _SCAN_BAD_RAW = raw;
-        _scanSetHint('这不是拾谱电脑端二维码，请对准「手机连接」弹窗里的二维码');
+        _scanSetHint('这不是谱刻电脑端二维码，请对准「手机连接」弹窗里的二维码');
       }
       continue;
     }
@@ -10379,11 +10379,11 @@ function _finishScanAndConnect(url){
       toastEdit && toastEdit('已连接电脑后端，全部功能已解锁');
       setTimeout(closeServerModal, 520);
     } else {
-      _updateServerModalStatus(false, (res && res.error) || '连接失败，请确认电脑端拾谱已启动且手机与电脑在同一 Wi-Fi', true);
+      _updateServerModalStatus(false, (res && res.error) || '连接失败，请确认电脑端谱刻已启动且手机与电脑在同一 Wi-Fi', true);
     }
   }).catch(function(){
     _SCAN_HANDLING = false;
-    _updateServerModalStatus(false, '连接失败，请检查电脑端拾谱是否启动、手机与电脑是否在同一 Wi-Fi', true);
+    _updateServerModalStatus(false, '连接失败，请检查电脑端谱刻是否启动、手机与电脑是否在同一 Wi-Fi', true);
   });
 }
 
@@ -10421,9 +10421,9 @@ function openServerModal(){
   var tip = document.getElementById('srvTip');
   if (tip){
     if (_isNativeApp()){
-      tip.innerHTML = '<b>原生 App：</b>电脑端启动拾谱后点「手机连接」，手机 App 点上面的「扫码连接电脑」，对准弹窗里的二维码就能自动连接；也可以手动填局域网地址（例如 http://192.168.1.23:8000）。连上后手机就能用电脑算力转谱、改谱、指法、分谱、专业谱面和分享；连过一次后会自动记住，电脑关机时 App 自动回到离线模式。<br><b>注意：</b>手机和电脑要在同一个 Wi-Fi 下，电脑防火墙需允许 8000 端口。';
+      tip.innerHTML = '<b>原生 App：</b>电脑端启动谱刻后点「手机连接」，手机 App 点上面的「扫码连接电脑」，对准弹窗里的二维码就能自动连接；也可以手动填局域网地址（例如 http://192.168.1.23:8000）。连上后手机就能用电脑算力转谱、改谱、指法、分谱、专业谱面和分享；连过一次后会自动记住，电脑关机时 App 自动回到离线模式。<br><b>注意：</b>手机和电脑要在同一个 Wi-Fi 下，电脑防火墙需允许 8000 端口。';
     } else {
-      tip.innerHTML = '<b>同一 Wi-Fi：</b>电脑端启动拾谱后点「手机连接」，会显示局域网地址和二维码；手机浏览器直接打开该地址，就等于电脑完整版。<br>' +
+      tip.innerHTML = '<b>同一 Wi-Fi：</b>电脑端启动谱刻后点「手机连接」，会显示局域网地址和二维码；手机浏览器直接打开该地址，就等于电脑完整版。<br>' +
         '<b>已装 PWA：</b>在上面填局域网地址或 HTTPS 隧道地址，连上后改谱 / 指法 / 分谱 / 专业谱面 / 分享 / 高质量转谱全部解锁。';
     }
   }
@@ -11838,7 +11838,7 @@ function shareOfflineJpPng(){
       toastEdit && toastEdit('已保存简谱长图，可发到微信 / 朋友圈');
     }
     if (canShareFiles){
-      navigator.share({ files: [file], title: (state.title || '拾谱简谱') + ' · 简谱长图' })
+      navigator.share({ files: [file], title: (state.title || '谱刻简谱') + ' · 简谱长图' })
         .then(function(){ toastEdit && toastEdit('已调起系统分享'); })
         .catch(function(e){
           if (e && e.name === 'AbortError') return;       /* 用户自己取消分享，不打扰 */
@@ -11992,7 +11992,7 @@ function openJpPub(){
   var mask = document.getElementById('jpPubMask');
   if (!mask) return;
   if (BACKEND_OK === false){
-    toastEdit && toastEdit('歌词 / 反复记号要电脑后端在跑：点右上角「连接电脑」，或在电脑端启动拾谱');
+    toastEdit && toastEdit('歌词 / 反复记号要电脑后端在跑：点右上角「连接电脑」，或在电脑端启动谱刻');
     return;
   }
   var ta = document.getElementById('jpLyrics');
@@ -12303,7 +12303,7 @@ function initUI(){
     box.style.color = '#C6D6F2';
 
     if (!(await probeBackend())){
-      box.innerHTML = '要解析链接得先连接电脑后端：点右上角「连接电脑」，或在电脑端启动拾谱后用局域网完整版打开。下载视频、抽音轨、音高识别都在电脑端完成，手机连上后直接可用。';
+      box.innerHTML = '要解析链接得先连接电脑后端：点右上角「连接电脑」，或在电脑端启动谱刻后用局域网完整版打开。下载视频、抽音轨、音高识别都在电脑端完成，手机连上后直接可用。';
       return;
     }
 
@@ -12631,7 +12631,7 @@ function initPwa(){
     window.PickScoreHW.detect().then(function(p){
       CLIENT_HW_AUTO = p;
       _perfApplyClient();
-      try { console.info('[拾谱] 硬件自动匹配：' + window.PickScoreHW.describe(CLIENT_HW) + '；' + (p.reason || '')); } catch (e) {}
+      try { console.info('[谱刻] 硬件自动匹配：' + window.PickScoreHW.describe(CLIENT_HW) + '；' + (p.reason || '')); } catch (e) {}
     }).catch(function(){});
   }
   initPerfSettings();
