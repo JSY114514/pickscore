@@ -1,12 +1,18 @@
 {
- "version": "0.68.0",
+ "version": "0.69.0",
  "bitrateKbps": 96,
  "timbre": [
   "piano",
   "epiano",
   "strings",
   "guzheng",
-  "musicbox"
+  "musicbox",
+  "steinway",
+  "kawai_grand",
+  "yamaha_grand",
+  "yamaha_hall",
+  "kawai",
+  "knight"
  ],
  "anchors": [
   21,
