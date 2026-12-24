@@ -1,7 +1,7 @@
-#define MyAppName "拾谱 PICKSCORE"
+#define MyAppName "谱刻 PICKSCORE"
 #define MyAppVersion "{{VERSION}}"
 #define MyAppPublisher "PICKSCORE"
-#define MyAppExeName "启动拾谱.bat"
+#define MyAppExeName "启动谱刻.bat"
 
 [Setup]
 AppId={{8F3A2F4E-7C6B-4D31-9A6E-2B5C1D9E7A46}
@@ -15,8 +15,8 @@ DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 OutputDir=D:\拾谱\dist
 OutputBaseFilename={{OUTBASE}}
-SetupIconFile=D:\拾谱\dist\_build\拾谱PICKSCORE\拾谱.ico
-UninstallDisplayIcon={app}\拾谱.ico
+SetupIconFile=D:\拾谱\dist\_build\谱刻PICKSCORE\谱刻.ico
+UninstallDisplayIcon={app}\谱刻.ico
 Compression=none
 SolidCompression=no
 WizardStyle=modern
@@ -25,8 +25,8 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 ShowLanguageDialog=no
 VersionInfoVersion={{VERSION}}.0
-VersionInfoDescription=拾谱 PICKSCORE v{{VERSION}} 安装程序
-VersionInfoProductName=拾谱 PICKSCORE
+VersionInfoDescription=谱刻 PICKSCORE v{{VERSION}} 安装程序
+VersionInfoProductName=谱刻 PICKSCORE
 VersionInfoProductVersion={{VERSION}}.0
 
 [Languages]
@@ -40,34 +40,34 @@ Source: "D:\拾谱\dist\_build\PICKSCORE.7z"; DestDir: "{tmp}"; DestName: "PICKS
 Source: "D:\拾谱\dist\_tools\7Zip\7z.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall
 Source: "D:\拾谱\dist\_tools\7Zip\7zG.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall
 Source: "D:\拾谱\dist\_tools\7Zip\7z.dll"; DestDir: "{tmp}"; Flags: deleteafterinstall
-Source: "D:\拾谱\dist\_build\拾谱PICKSCORE\拾谱.ico"; DestDir: "{app}"; Flags: ignoreversion
+Source: "D:\拾谱\dist\_build\谱刻PICKSCORE\谱刻.ico"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"; IconFilename: "{app}\拾谱.ico"; Comment: "把声音变成谱子"
+Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"; IconFilename: "{app}\谱刻.ico"; Comment: "把声音变成谱子"
 Name: "{group}\使用说明"; Filename: "{app}\使用说明.txt"
-Name: "{group}\卸载 {#MyAppName}"; Filename: "{uninstallexe}"; IconFilename: "{app}\拾谱.ico"
-Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"; IconFilename: "{app}\拾谱.ico"; Tasks: desktopicon
+Name: "{group}\卸载 {#MyAppName}"; Filename: "{uninstallexe}"; IconFilename: "{app}\谱刻.ico"
+Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"; IconFilename: "{app}\谱刻.ico"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"; Description: "立即启动 {#MyAppName}"; Flags: nowait postinstall skipifsilent shellexec
 
 ; v0.67.1：运行环境由 7z 在安装后解压，Inno 不记录这些文件，必须显式清理，否则卸载后残留约 1.3 GB。
-; 只删拾谱自己释放的文件/目录，不递归删除用户自选的已有目录里的其他内容。
+; 只删谱刻自己释放的文件/目录，不递归删除用户自选的已有目录里的其他内容。
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}\python"
 Type: filesandordirs; Name: "{app}\web"
 Type: filesandordirs; Name: "{app}\server"
-Type: files; Name: "{app}\启动拾谱.bat"
+Type: files; Name: "{app}\启动谱刻.bat"
 Type: files; Name: "{app}\创建桌面快捷方式.bat"
 Type: files; Name: "{app}\使用说明.txt"
-Type: files; Name: "{app}\拾谱.ico"
+Type: files; Name: "{app}\谱刻.ico"
 Type: dirifempty; Name: "{app}"
 
 [Code]
 function GetDefaultDir(Param: String): String;
 begin
   if DirExists('D:\') then
-    Result := 'D:\拾谱PICKSCORE'
+    Result := 'D:\谱刻PICKSCORE'
   else
     Result := ExpandConstant('{localappdata}\Programs\PICKSCORE');
 end;
@@ -115,7 +115,7 @@ begin
   if CurStep = ssPostInstall then
   begin
     AppDir := ExpandConstant('{app}');
-    WizardForm.StatusLabel.Caption := '正在解压拾谱运行环境（约 {{EXTRACT_GB}} GB），请稍候……';
+    WizardForm.StatusLabel.Caption := '正在解压谱刻运行环境（约 {{EXTRACT_GB}} GB），请稍候……';
     Params := 'x -y -o"' + AppDir + '" "' + ExpandConstant('{tmp}\PICKSCORE.7z') + '"';
     if WizardSilent then
     begin
@@ -132,7 +132,7 @@ begin
       if ResultCode = 255 then
         MsgBox('已取消解压，安装未完成。', mbInformation, MB_OK)
       else
-        MsgBox('拾谱运行环境解压失败（错误码 ' + IntToStr(ResultCode) + '）。' + #13#10 +
+        MsgBox('谱刻运行环境解压失败（错误码 ' + IntToStr(ResultCode) + '）。' + #13#10 +
                '请确认目标磁盘至少剩余 {{NEED_APP_MB}} MB 空间后重新安装。', mbError, MB_OK);
       RaiseException('7z extract failed');
     end;

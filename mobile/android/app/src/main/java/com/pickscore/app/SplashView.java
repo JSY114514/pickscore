@@ -21,7 +21,7 @@ import android.view.View;
 import androidx.core.content.res.ResourcesCompat;
 
 /**
- * 拾谱 PICKSCORE 原生开屏动画（v0.70.0 设计 / v0.70.1 硬件加速 / v0.70.2 全精灵位图渲染）
+ * 谱刻 PICKSCORE 原生开屏动画（v0.70.0 设计 / v0.70.1 硬件加速 / v0.70.2 全精灵位图渲染）
  *
  * 与定稿预览 / PWA / Windows 启动窗共用同一套时间轴（毫秒）：
  *   0–980    图标从底部滑入并淡入（淡入 680ms，scale 0.93→1）

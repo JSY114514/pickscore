@@ -554,7 +554,7 @@ def build_score_xml(notes, time_sig=(4, 4), fifths=0, bpm=148, pedals=None,
            '"http://www.musicxml.org/dtds/partwise.dtd">',
            '<score-partwise version="4.0">',
            '<work><work-title>%s</work-title></work>' % _esc(title or '未命名'),
-           '<identification><encoding><software>拾谱 PICKSCORE</software>'
+           '<identification><encoding><software>谱刻 PICKSCORE</software>'
            '</encoding></identification>',
            '<part-list><score-part id="P1"><part-name>Piano</part-name></score-part>'
            '</part-list>',

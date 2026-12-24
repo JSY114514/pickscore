@@ -4,15 +4,15 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#070A12">
-<title>拾谱 · 把声音变成谱子</title>
+<title>谱刻 · 把声音变成谱子</title>
 <link rel="manifest" href="./manifest.webmanifest">
 <link rel="icon" type="image/png" href="./icons/icon-192.png">
 <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<meta name="apple-mobile-web-app-title" content="拾谱">
+<meta name="apple-mobile-web-app-title" content="谱刻">
 <meta name="mobile-web-app-capable" content="yes">
-<link rel="stylesheet" href="./style.css?v=0.70.2">
+<link rel="stylesheet" href="./style.css?v=0.71.0">
 <link rel="preload" href="./fonts/DMSerifDisplay-Italic.ttf" as="font" type="font/ttf" crossorigin>
 <style id="psSplashCss">
 @font-face{font-family:"PS DM Serif Display";src:url("./fonts/DMSerifDisplay-Italic.ttf") format("truetype");font-style:italic;font-weight:400;font-display:swap}
@@ -142,8 +142,8 @@ html.ps-splashing,html.ps-splashing body{overflow:hidden}
 </script>
 <header class="nav">
   <div class="wrap nav-in">
-    <div class="brand"><span class="dot"></span>拾谱 <em>PICKSCORE</em></div>
-    <div class="nav-links"><span>把声音变成谱子</span><span id="verTag">v0.70.2</span><button id="btnServer" class="btn-install btn-srv" type="button" title="手机连接电脑后端，解锁全部电脑端功能">手机连接</button><button id="btnInstall" class="btn-install" type="button" hidden>安装 App</button></div>
+    <div class="brand"><span class="dot"></span>谱刻 <em>PICKSCORE</em></div>
+    <div class="nav-links"><span>把声音变成谱子</span><span id="verTag">v0.71.0</span><button id="btnServer" class="btn-install btn-srv" type="button" title="手机连接电脑后端，解锁全部电脑端功能">手机连接</button><button id="btnInstall" class="btn-install" type="button" hidden>安装 App</button></div>
   </div>
 </header>
 
@@ -662,7 +662,7 @@ html.ps-splashing,html.ps-splashing body{overflow:hidden}
   </section>
 
   <div class="wrap foot">
-    <span>拾谱 PICKSCORE · v0.70.2</span>
+    <span>谱刻 PICKSCORE · v0.71.0</span>
     <span>Transkun 转录（音符 F1 0.988）· 自研简谱渲染 · 双手大谱表与踏板</span>
   </div>
 </main>
@@ -808,7 +808,7 @@ html.ps-splashing,html.ps-splashing body{overflow:hidden}
         安装包是真正的安卓 App（约 6.5 MB，.apk 文件），不是浏览器快捷方式。<br>
         1. 等浏览器提示下载完成，在通知栏 / 「下载」里点开安装包；<br>
         2. 首次安装请允许「安装未知来源应用」（设置里允许浏览器安装应用即可）；<br>
-        3. 装好后从桌面打开「拾谱 PICKSCORE」，同一 Wi-Fi 下点「连接电脑」填电脑端「手机连接」的局域网地址，即可解锁电脑算力转谱 / 改谱 / 指法 / 分谱 / 专业谱面。
+        3. 装好后从桌面打开「谱刻 PICKSCORE」，同一 Wi-Fi 下点「连接电脑」填电脑端「手机连接」的局域网地址，即可解锁电脑算力转谱 / 改谱 / 指法 / 分谱 / 专业谱面。
       </div>
       <div class="share-linkrow">
         <a class="btn primary" id="apkRetry" href="https://github.com/JSY114514/pickscore/releases/latest/download/pickscore-android.apk" download="pickscore-android.apk">没开始下载？点这里重试</a>
@@ -818,7 +818,7 @@ html.ps-splashing,html.ps-splashing body{overflow:hidden}
   </div>
 </div>
 
-<!-- v0.70.2 扫码连接电脑（原生相机预览在 WebView 后方，页面只保留扫描框和按钮） -->
+<!-- v0.71.0 扫码连接电脑（原生相机预览在 WebView 后方，页面只保留扫描框和按钮） -->
 <div id="psScanOverlay" hidden aria-hidden="true">
   <div class="ps-scan-top">
     <button id="psScanCancel" type="button">取消</button>
@@ -831,9 +831,9 @@ html.ps-splashing,html.ps-splashing body{overflow:hidden}
   <div class="ps-scan-hint" id="psScanHint">对准电脑端「手机连接」里的二维码</div>
 </div>
 
-<script src="./vendor/abcjs-basic-min.js?v=0.70.2"></script>
-<script src="./vendor/qrcode.min.js?v=0.70.2"></script>
-<script src="./hw.js?v=0.70.2"></script>
-<script src="./app.js?v=0.70.2"></script>
+<script src="./vendor/abcjs-basic-min.js?v=0.71.0"></script>
+<script src="./vendor/qrcode.min.js?v=0.71.0"></script>
+<script src="./hw.js?v=0.71.0"></script>
+<script src="./app.js?v=0.71.0"></script>
 </body>
 </html>

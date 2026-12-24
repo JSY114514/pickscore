@@ -114,7 +114,7 @@ def build_share_html(payload: dict) -> str:
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#f4f1ea">
-<title>{_esc(title)} · 拾谱分享</title>
+<title>{_esc(title)} · 谱刻分享</title>
 <style>
   :root {{
     --ink:#1A1D23; --faint:#8C93A1; --accent:#2F5BD0; --paper:#FFFFFF;
@@ -214,7 +214,7 @@ def build_share_html(payload: dict) -> str:
 </head>
 <body>
   <header class="top">
-    <div class="brand">拾谱 <small>PICKSCORE</small></div>
+    <div class="brand">谱刻 <small>PICKSCORE</small></div>
     <span class="tag">只读分享谱</span>
   </header>
   <main>
@@ -233,7 +233,7 @@ def build_share_html(payload: dict) -> str:
         <div class="hint hide" id="staffMsg"></div>
       </div>
     </section>
-    <footer>由 拾谱 PICKSCORE 生成 · 只读分享页 · 看谱试听都在这儿，改谱请回原站</footer>
+    <footer>由 谱刻 PICKSCORE 生成 · 只读分享页 · 看谱试听都在这儿，改谱请回原站</footer>
   </main>
 {player_html}
 {abc_inline}<script>

@@ -69,18 +69,18 @@ def ensure_branch() -> bool:
             return True
         idx = ("<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'>"
                "<meta name='viewport' content='width=device-width,initial-scale=1'>"
-               "<title>拾谱 PICKSCORE · 分享页</title>"
+               "<title>谱刻 PICKSCORE · 分享页</title>"
                "<style>body{font-family:system-ui,sans-serif;background:#F4F1EA;color:#1A1D23;"
                "display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0}"
                "div{text-align:center;line-height:1.8}b{font-size:20px}small{color:#8C93A1}</style></head>"
-               "<body><div><b>拾谱 PICKSCORE</b><br><small>这里是曲谱只读分享页 · 请使用完整的分享链接打开</small></div></body></html>")
+               "<body><div><b>谱刻 PICKSCORE</b><br><small>这里是曲谱只读分享页 · 请使用完整的分享链接打开</small></div></body></html>")
         b = _api("POST", f"{API}/git/blobs",
                  json={"content": idx, "encoding": "utf-8"}).json().get("sha")
         t = _api("POST", f"{API}/git/trees",
                  json={"tree": [{"path": "index.html", "mode": "100644",
                                  "type": "blob", "sha": b}]}).json().get("sha")
         c = _api("POST", f"{API}/git/commits",
-                 json={"message": "init gh-pages for 拾谱 share pages", "tree": t}).json().get("sha")
+                 json={"message": "init gh-pages for 谱刻 share pages", "tree": t}).json().get("sha")
         r = _api("POST", f"{API}/git/refs", json={"ref": f"refs/heads/{BRANCH}", "sha": c})
         if r.status_code not in (200, 201, 422):
             return False

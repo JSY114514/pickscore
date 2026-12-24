@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""拾谱的可调参数与日志，全集中在这里。
+"""谱刻的可调参数与日志，全集中在这里。
 改参数不要去动 main.py：改 settings.json（不存在就用默认值），或者直接改下面的 DEFAULTS。
 """
 import json
@@ -9,8 +9,8 @@ import os
 import pathlib
 import sys
 
-BASE_DIR = pathlib.Path(__file__).resolve().parent      # ...\拾谱\server
-ROOT_DIR = BASE_DIR.parent                              # ...\拾谱
+BASE_DIR = pathlib.Path(__file__).resolve().parent      # ...\谱刻\server
+ROOT_DIR = BASE_DIR.parent                              # ...\谱刻
 TMP = BASE_DIR / "tmp"
 LOG_DIR = BASE_DIR / "logs"
 CACHE_DIR = BASE_DIR / "cache"                          # 所有模型权重都落这儿

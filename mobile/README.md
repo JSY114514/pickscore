@@ -1,6 +1,6 @@
-# 拾谱 PICKSCORE 原生 App（Android / iOS）
+# 谱刻 PICKSCORE 原生 App（Android / iOS）
 
-v0.66.0 起，拾谱在手机 PWA 之外增加了 **Capacitor 8 原生壳**：
+v0.66.0 起，谱刻在手机 PWA 之外增加了 **Capacitor 8 原生壳**：
 
 - **Android**：可直接构建签名的 APK，安装后是独立 App（不是浏览器快捷方式），内置完整离线版网页资源（五线谱 / 简谱 / 专业谱面 / 试听 / 跟弹 / 本地曲谱库 / 简谱长图导出）。
 - **iOS**：工程已生成（Swift Package Manager 版，`ios/App/App.xcodeproj`），需在 macOS + Xcode 上签名构建 ipa。
@@ -33,7 +33,7 @@ mobile/
 | Android SDK（platform 36 / build-tools 36.0.0 / platform-tools） | `D:\android-tools\sdk` |
 | Gradle 缓存 | `D:\android-tools\gradle-home` |
 
-一键构建（会先 `cap sync`，再打 Release 包，复制到 `dist\拾谱PICKSCORE-v<版本>-Android.apk`）：
+一键构建（会先 `cap sync`，再打 Release 包，复制到 `dist\谱刻PICKSCORE-v<版本>-Android.apk`）：
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File D:\拾谱\mobile\tools\build_android.ps1
@@ -82,7 +82,7 @@ npx cap open ios          # 或直接用 Xcode 打开 ios/App/App.xcodeproj
   - 「连接电脑」弹窗显示原生 App 专用说明；
   - `initNativeShell()` 监听 `@capacitor/app` 返回键：先关录音 / 分享 / 歌词反复 / 连接电脑 / MIDI 面板，没有可关面板再退出 App。
 - `AndroidManifest.xml`：`INTERNET`、`ACCESS_NETWORK_STATE`、`RECORD_AUDIO`、`MODIFY_AUDIO_SETTINGS`、`BLUETOOTH*`、`usesCleartextTraffic="true"`、`hardwareAccelerated`、`largeHeap`。
-- 主题与网站一致：背景 / 状态栏 / 导航栏 `#070A12`，强调色 `#59D8B4`；图标由 `web/icons/icon-512.png` 生成自适应图标，启动图为深色底 + 居中图标 + 「拾谱 PICKSCORE / 把声音变成谱子」。
+- 主题与网站一致：背景 / 状态栏 / 导航栏 `#070A12`，强调色 `#59D8B4`；图标由 `web/icons/icon-512.png` 生成自适应图标，启动图为深色底 + 居中图标 + 「谱刻 PICKSCORE / 把声音变成谱子」。
 
 ## 已知限制 / 下一步
 

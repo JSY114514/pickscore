@@ -1,7 +1,7 @@
-#define MyAppName "拾谱 PICKSCORE 便携版"
+#define MyAppName "谱刻 PICKSCORE 便携版"
 #define MyAppVersion "{{VERSION}}"
 #define MyAppPublisher "PICKSCORE"
-#define MyAppExeName "启动拾谱.bat"
+#define MyAppExeName "启动谱刻.bat"
 
 [Setup]
 AppId={{8F3A2F4E-7C6B-4D31-9A6E-2B5C1D9E7047}
@@ -17,7 +17,7 @@ CreateUninstallRegKey=no
 Uninstallable=no
 OutputDir=D:\拾谱\dist
 OutputBaseFilename={{OUTBASE}}
-SetupIconFile=D:\拾谱\dist\_build\拾谱PICKSCORE\拾谱.ico
+SetupIconFile=D:\拾谱\dist\_build\谱刻PICKSCORE\谱刻.ico
 Compression=none
 SolidCompression=no
 WizardStyle=modern
@@ -26,8 +26,8 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 ShowLanguageDialog=no
 VersionInfoVersion={{VERSION}}.0
-VersionInfoDescription=拾谱 PICKSCORE v{{VERSION}} 便携版
-VersionInfoProductName=拾谱 PICKSCORE
+VersionInfoDescription=谱刻 PICKSCORE v{{VERSION}} 便携版
+VersionInfoProductName=谱刻 PICKSCORE
 VersionInfoProductVersion={{VERSION}}.0
 
 [Languages]
@@ -38,7 +38,7 @@ Source: "D:\拾谱\dist\_build\PICKSCORE.7z"; DestDir: "{tmp}"; DestName: "PICKS
 Source: "D:\拾谱\dist\_tools\7Zip\7z.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall
 Source: "D:\拾谱\dist\_tools\7Zip\7zG.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall
 Source: "D:\拾谱\dist\_tools\7Zip\7z.dll"; DestDir: "{tmp}"; Flags: deleteafterinstall
-Source: "D:\拾谱\dist\_build\拾谱PICKSCORE\拾谱.ico"; DestDir: "{app}"; Flags: ignoreversion
+Source: "D:\拾谱\dist\_build\谱刻PICKSCORE\谱刻.ico"; DestDir: "{app}"; Flags: ignoreversion
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"; Description: "立即启动 {#MyAppName}"; Flags: nowait postinstall skipifsilent shellexec
@@ -47,7 +47,7 @@ Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"; Description: "立即启�
 function GetDefaultDir(Param: String): String;
 begin
   if DirExists('D:\') then
-    Result := 'D:\拾谱PICKSCORE便携版'
+    Result := 'D:\谱刻PICKSCORE便携版'
   else
     Result := ExpandConstant('{localappdata}\Programs\PICKSCORE-Portable');
 end;
@@ -95,7 +95,7 @@ begin
   if CurStep = ssPostInstall then
   begin
     AppDir := ExpandConstant('{app}');
-    WizardForm.StatusLabel.Caption := '正在解压拾谱便携版（约 {{EXTRACT_GB}} GB），请稍候……';
+    WizardForm.StatusLabel.Caption := '正在解压谱刻便携版（约 {{EXTRACT_GB}} GB），请稍候……';
     Params := 'x -y -o"' + AppDir + '" "' + ExpandConstant('{tmp}\PICKSCORE.7z') + '"';
     if WizardSilent then
     begin
@@ -112,7 +112,7 @@ begin
       if ResultCode = 255 then
         MsgBox('已取消解压，安装未完成。', mbInformation, MB_OK)
       else
-        MsgBox('拾谱运行环境解压失败（错误码 ' + IntToStr(ResultCode) + '）。' + #13#10 +
+        MsgBox('谱刻运行环境解压失败（错误码 ' + IntToStr(ResultCode) + '）。' + #13#10 +
                '请确认目标磁盘至少剩余 {{NEED_APP_MB}} MB 空间后重新安装。', mbError, MB_OK);
       RaiseException('7z extract failed');
     end;

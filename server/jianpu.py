@@ -1404,7 +1404,7 @@ def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
             buf.append(f'<text x="{ml}" y="{header_h-14}" font-size="13.5" fill="{ink}" fill-opacity=".72">'
                        f'{_esc(sig)}</text>')
             buf.append(f'<text x="{width-mr:.0f}" y="{header_h-14}" font-size="10.5" fill="{faint}" '
-                       f'text-anchor="end" letter-spacing="1">拾谱 PICKSCORE</text>')
+                       f'text-anchor="end" letter-spacing="1">谱刻 PICKSCORE</text>')
         else:
             buf.append(f'<text x="{ml}" y="24" font-size="12.5" fill="{faint}">{_esc(title or "")}（续）</text>')
         for li in idxs:

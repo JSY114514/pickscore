@@ -1,12 +1,12 @@
 # -*- coding: utf-8 -*-
-"""拾谱 PICKSCORE 产品图标生成器（v0.69.0）
+"""谱刻 PICKSCORE 产品图标生成器（v0.69.0）
 
-设计：与主按钮一致的 135° 薄荷绿 → 天蓝渐变底，单一白色「拾」字。
+设计：与主按钮一致的 135° 薄荷绿 → 天蓝渐变底，单一白色「刻」字。
 用法：python tools/gen_icons.py
 输出：
   web/icons/icon-512.png、icon-192.png、apple-touch-icon.png
-  tools/pack_assets/拾谱.ico（Windows 安装包 / 快捷方式）
-  dist/_build/拾谱PICKSCORE/拾谱.ico（若打包目录存在则同步）
+  tools/pack_assets/谱刻.ico（Windows 安装包 / 快捷方式）
+  dist/_build/谱刻PICKSCORE/谱刻.ico（若打包目录存在则同步）
 """
 import os
 import pathlib
@@ -15,7 +15,7 @@ from PIL import Image, ImageDraw, ImageFont, ImageFilter
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 WEB_ICONS = ROOT / "web" / "icons"
 PACK_ASSETS = ROOT / "tools" / "pack_assets"
-PACK_DIR = ROOT / "dist" / "_build" / "拾谱PICKSCORE"
+PACK_DIR = ROOT / "dist" / "_build" / "谱刻PICKSCORE"
 
 # 与 web/style.css 主按钮 .btn.primary 一致
 C1 = (111, 227, 196)   # --mint #6FE3C4
@@ -55,22 +55,22 @@ def gradient_bg(size, c1=C1, c2=C2):
 
 
 def draw_glyph(canvas, size, glyph_ratio=0.61, shadow=True, fill=TEXT):
-    """在 RGBA 画布中央绘制白色「拾」，带极轻阴影保证小尺寸可读。"""
+    """在 RGBA 画布中央绘制白色「刻」，带极轻阴影保证小尺寸可读。"""
     f = pick_font(int(size * glyph_ratio))
     tmp = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     d = ImageDraw.Draw(tmp)
-    bb = d.textbbox((0, 0), "拾", font=f)
+    bb = d.textbbox((0, 0), "刻", font=f)
     w, h = bb[2] - bb[0], bb[3] - bb[1]
     x = (size - w) // 2 - bb[0]
     y = (size - h) // 2 - bb[1]
     if shadow:
         sh = Image.new("RGBA", (size, size), (0, 0, 0, 0))
         sd = ImageDraw.Draw(sh)
-        sd.text((x, y + max(2, int(size * 0.010))), "拾", font=f, fill=(18, 45, 105, 105))
+        sd.text((x, y + max(2, int(size * 0.010))), "刻", font=f, fill=(18, 45, 105, 105))
         sh = sh.filter(ImageFilter.GaussianBlur(max(2, int(size * 0.017))))
         canvas.alpha_composite(sh)
     d2 = ImageDraw.Draw(canvas)
-    d2.text((x, y), "拾", font=f, fill=fill + (255,))
+    d2.text((x, y), "刻", font=f, fill=fill + (255,))
     return canvas
 
 
@@ -86,9 +86,9 @@ def main():
     master.resize((192, 192), Image.LANCZOS).save(WEB_ICONS / "icon-192.png", optimize=True)
     master.resize((180, 180), Image.LANCZOS).save(WEB_ICONS / "apple-touch-icon.png", optimize=True)
 
-    ico_paths = [PACK_ASSETS / "拾谱.ico"]
+    ico_paths = [PACK_ASSETS / "谱刻.ico"]
     if PACK_DIR.is_dir():
-        ico_paths.append(PACK_DIR / "拾谱.ico")
+        ico_paths.append(PACK_DIR / "谱刻.ico")
     for p in ico_paths:
         p.parent.mkdir(parents=True, exist_ok=True)
         master.save(p, format="ICO", sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])

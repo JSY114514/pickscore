@@ -1,4 +1,4 @@
-# 拾谱 · 自动检查版本并推送最新版到 GitHub
+﻿# 谱刻 · 自动检查版本并推送最新版到 GitHub
 # 双击「更新到GitHub.bat」即可：自动检查/同步版本号 → 按需打包 → 推 main → 同步 PWA → 发布 Release。
 # 只检查不改文件：pwsh -File 推送到GitHub.ps1 -Rest --check
 param(

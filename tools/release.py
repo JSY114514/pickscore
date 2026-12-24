@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""拾谱 PICKSCORE · 自动版本检查 + 自动发布最新版
+"""谱刻 PICKSCORE · 自动版本检查 + 自动发布最新版
 
 默认（无参数）：检查并自动修正版本号 → 按需自动构建 Windows 安装包/便携版
 → 推送 main → 同步手机 PWA 到 gh-pages → 建 tag/Release 并上传最新版安装包。
@@ -32,7 +32,7 @@ SERVER = ROOT / "server"
 WEB = ROOT / "web"
 DIST = ROOT / "dist"
 BUILD = DIST / "_build"
-PACK_DIR = BUILD / "拾谱PICKSCORE"
+PACK_DIR = BUILD / "谱刻PICKSCORE"
 TOOLS7Z = DIST / "_tools" / "7Zip" / "7z.exe"
 ISCC = DIST / "_tools" / "InnoSetup" / "ISCC.exe"
 
@@ -164,8 +164,8 @@ def _sub_once(text: str, pattern: str, repl: str, flags: int = 0) -> str:
 
 
 def artifact_stats(ver: str) -> dict | None:
-    setup = DIST / f"拾谱PICKSCORE-v{ver}-Windows安装包.exe"
-    portable = DIST / f"拾谱PICKSCORE-v{ver}-Windows便携版.exe"
+    setup = DIST / f"谱刻PICKSCORE-v{ver}-Windows安装包.exe"
+    portable = DIST / f"谱刻PICKSCORE-v{ver}-Windows便携版.exe"
     if not (setup.exists() and portable.exists()):
         return None
     mb = setup.stat().st_size / (1024 * 1024)
@@ -176,7 +176,7 @@ def artifact_stats(ver: str) -> dict | None:
             extract_gb = round(total / (1024 ** 3), 1)
     except Exception:
         pass
-    apk = DIST / f"拾谱PICKSCORE-v{ver}-Android.apk"
+    apk = DIST / f"谱刻PICKSCORE-v{ver}-Android.apk"
     apk_mb = round(apk.stat().st_size / (1024 * 1024), 1) if apk.exists() else 0
     return {"setup": setup, "portable": portable, "mb": mb, "gb": extract_gb,
             "apk": apk if apk.exists() else None, "apk_mb": apk_mb}
@@ -195,7 +195,7 @@ def check_versions(ver: str) -> list[str]:
     idx = (WEB / "index.html").read_text(encoding="utf-8")
     idx_vers = set(re.findall(r'\?v=([0-9]+\.[0-9]+\.[0-9]+)', idx))
     idx_vers |= set(re.findall(r'id="verTag"[^>]*>v?([0-9]+\.[0-9]+\.[0-9]+)', idx))
-    idx_vers |= set(re.findall(r'拾谱 PICKSCORE · v?([0-9]+\.[0-9]+\.[0-9]+)', idx))
+    idx_vers |= set(re.findall(r'谱刻 PICKSCORE · v?([0-9]+\.[0-9]+\.[0-9]+)', idx))
     if idx_vers and idx_vers != {ver}:
         issues.append(f"web/index.html 版本 = {sorted(idx_vers)}（应为 {ver}）")
     sw = (WEB / "sw.js").read_text(encoding="utf-8")
@@ -229,8 +229,8 @@ def sync_versions(ver: str, *, stats: dict | None = None, quiet: bool = False) -
     new = old
     new = re.sub(r'(FastAPI\([^\n]*?version=")[0-9]+\.[0-9]+\.[0-9]+(")', rf"\g<1>{ver}\g<2>", new)
     new = re.sub(r'("version"\s*:\s*")[0-9]+\.[0-9]+\.[0-9]+(")', rf"\g<1>{ver}\g<2>", new)
-    new = re.sub(r"(拾谱后端 v)[0-9]+\.[0-9]+\.[0-9]+", rf"\g<1>{ver}", new)
-    new = re.sub(r"(拾谱后端 )[0-9]+\.[0-9]+\.[0-9]+( 启动)", rf"\g<1>{ver}\g<2>", new)
+    new = re.sub(r"(谱刻后端 v)[0-9]+\.[0-9]+\.[0-9]+", rf"\g<1>{ver}", new)
+    new = re.sub(r"(谱刻后端 )[0-9]+\.[0-9]+\.[0-9]+( 启动)", rf"\g<1>{ver}\g<2>", new)
     save_if(rel, old, new)
 
     # web/index.html
@@ -239,7 +239,7 @@ def sync_versions(ver: str, *, stats: dict | None = None, quiet: bool = False) -
     new = old
     new = re.sub(r"(\?v=)[0-9]+\.[0-9]+\.[0-9]+", rf"\g<1>{ver}", new)
     new = re.sub(r'(id="verTag"[^>]*>v?)[0-9]+\.[0-9]+\.[0-9]+', rf"\g<1>{ver}", new)
-    new = re.sub(r"(拾谱 PICKSCORE · v?)[0-9]+\.[0-9]+\.[0-9]+", rf"\g<1>{ver}", new)
+    new = re.sub(r"(谱刻 PICKSCORE · v?)[0-9]+\.[0-9]+\.[0-9]+", rf"\g<1>{ver}", new)
     save_if(rel, old, new)
 
     # web/sw.js
@@ -275,7 +275,7 @@ def sync_versions(ver: str, *, stats: dict | None = None, quiet: bool = False) -
             new = re.sub(r"约 [0-9]+(?:\.[0-9]+)? GB", f"约 {stats['gb']:.1f} GB", new)
         if new != old:
             note.write_text(new, encoding="utf-8")
-            changed.append("dist/_build/拾谱PICKSCORE/使用说明.txt")
+            changed.append("dist/_build/谱刻PICKSCORE/使用说明.txt")
     if changed and not quiet:
         log("已自动同步版本信息：" + "、".join(changed))
     return changed
@@ -435,8 +435,8 @@ def publish_pwa(gh: GitHub, ver: str) -> None:
 # ---------------- 构建 Windows 安装包 / 便携版 ----------------
 
 def needs_build(ver: str, force: bool = False) -> tuple[bool, str]:
-    setup = DIST / f"拾谱PICKSCORE-v{ver}-Windows安装包.exe"
-    portable = DIST / f"拾谱PICKSCORE-v{ver}-Windows便携版.exe"
+    setup = DIST / f"谱刻PICKSCORE-v{ver}-Windows安装包.exe"
+    portable = DIST / f"谱刻PICKSCORE-v{ver}-Windows便携版.exe"
     if force:
         return True, "--rebuild"
     if not (setup.exists() and portable.exists()):
@@ -460,8 +460,8 @@ def needs_build(ver: str, force: bool = False) -> tuple[bool, str]:
 
 def render_iss(tpl_name: str, ver: str, stats_gb: float) -> pathlib.Path:
     tpl = (ROOT / "tools" / tpl_name).read_text(encoding="utf-8")
-    outbase = (f"拾谱PICKSCORE-v{ver}-Windows安装包" if "portable" not in tpl_name
-               else f"拾谱PICKSCORE-v{ver}-Windows便携版")
+    outbase = (f"谱刻PICKSCORE-v{ver}-Windows安装包" if "portable" not in tpl_name
+               else f"谱刻PICKSCORE-v{ver}-Windows便携版")
     repl = {
         "{{VERSION}}": ver,
         "{{OUTBASE}}": outbase,
@@ -479,7 +479,7 @@ def render_iss(tpl_name: str, ver: str, stats_gb: float) -> pathlib.Path:
 def build_windows(ver: str) -> dict:
     if not PACK_DIR.exists():
         raise SystemExit(
-            f"未找到打包目录 {PACK_DIR}。请先保留 dist/_build/拾谱PICKSCORE 运行环境后再自动构建。"
+            f"未找到打包目录 {PACK_DIR}。请先保留 dist/_build/谱刻PICKSCORE 运行环境后再自动构建。"
         )
     for exe in (TOOLS7Z, ISCC):
         if not exe.exists():
@@ -509,14 +509,18 @@ def build_windows(ver: str) -> dict:
             shutil.copy2(SERVER / extra, srv_dst / extra)
     # v0.67.1：使用说明与启动脚本以 tools/pack_assets 为源（修掉乱码与过时的手机端说明）
     pack_assets = ROOT / "tools" / "pack_assets"
+    for legacy in ("启动拾谱.bat", "拾谱.ico", "拾谱启动器.exe"):
+        q = PACK_DIR / legacy
+        if q.exists():
+            q.unlink()
     if pack_assets.is_dir():
-        for name in ("使用说明.txt", "启动拾谱.bat", "创建桌面快捷方式.bat", "拾谱.ico", "拾谱启动器.exe"):
+        for name in ("使用说明.txt", "启动谱刻.bat", "创建桌面快捷方式.bat", "谱刻.ico", "谱刻启动器.exe"):
             srcp = pack_assets / name
             if srcp.exists():
                 shutil.copy2(srcp, PACK_DIR / name)
     # v0.64.0：手机连接电脑后端需要监听局域网（0.0.0.0）。
     # 启动脚本是 GBK/UTF-8 混合历史文件，直接按字节替换 ASCII 参数最稳妥。
-    for bat in (PACK_DIR / "启动拾谱.bat", srv_dst / "启动.bat"):
+    for bat in (PACK_DIR / "启动谱刻.bat", srv_dst / "启动.bat"):
         if bat.exists():
             raw = bat.read_bytes()
             raw = raw.replace(b"--host 127.0.0.1", b"--host 0.0.0.0")
@@ -569,7 +573,7 @@ def build_windows(ver: str) -> dict:
                 [str(ISCC), str(iss)], cwd=str(BUILD),
                 stdout=logf, stderr=subprocess.STDOUT, check=True,
             )
-        exe = DIST / f"拾谱PICKSCORE-v{ver}-Windows{label}.exe"
+        exe = DIST / f"谱刻PICKSCORE-v{ver}-Windows{label}.exe"
         if not exe.exists():
             raise RuntimeError(f"编译后未找到 {exe}")
         results[label] = exe
@@ -584,7 +588,7 @@ def release_body(ver: str, stats: dict) -> str:
     gb = f"{stats['gb']:.1f}"
     apk_mb = stats.get("apk_mb") or 0
     apk_line = f"约 {apk_mb:.1f} MB" if apk_mb else "待构建"
-    return f"""## 拾谱 PICKSCORE v{ver}
+    return f"""## 谱刻 PICKSCORE v{ver}
 
 > 自动发布 · {time.strftime('%Y-%m-%d %H:%M')}（UTC+8）
 
@@ -765,7 +769,7 @@ def run_check(gh: GitHub | None, ver: str) -> int:
 # ---------------- 主流程 ----------------
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="拾谱 PICKSCORE 自动版本检查与发布")
+    ap = argparse.ArgumentParser(description="谱刻 PICKSCORE 自动版本检查与发布")
     ap.add_argument("--check", action="store_true", help="只检查，不修改/不推送")
     ap.add_argument("--no-upload", action="store_true", help="不向 Release 上传安装包")
     ap.add_argument("--rebuild", action="store_true", help="强制重新构建安装包")
@@ -786,7 +790,7 @@ def main() -> int:
         return run_check(gh, ver)
 
     gh = GitHub(read_token(args.token))
-    log(f"=== 拾谱自动发布 v{ver} ===")
+    log(f"=== 谱刻自动发布 v{ver} ===")
 
     # 1) 先同步代码里的版本号（不含体积）
     sync_versions(ver)

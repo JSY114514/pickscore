@@ -1,4 +1,4 @@
-/* 拾谱 PICKSCORE · v0.68.2 本地高精度复音识别 Worker
+/* 谱刻 PICKSCORE · v0.68.2 本地高精度复音识别 Worker
    开源模型：Sony hFT-Transformer（5.5M 参数，int4 ONNX 仅 3.7 MB）
    输入 16 kHz 单声道 PCM，输出与 bp-worker 相同的音符事件：
    [{ startSec, durSec, midi, amp }]

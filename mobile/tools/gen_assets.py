@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """从 web/icons/icon-512.png 生成 Android 启动图标与启动图（v0.69.0）。
 
-图标：与主按钮一致的渐变色底 + 白色「拾」；
-自适应图标（Android 8+）背景用渐变位图、前景只放「拾」字形，避免再次套一层圆角方块。
+图标：与主按钮一致的渐变色底 + 白色「刻」；
+自适应图标（Android 8+）背景用渐变位图、前景只放「刻」字形，避免再次套一层圆角方块。
 """
 import os
 from PIL import Image, ImageDraw, ImageFont, ImageFilter
@@ -47,22 +47,22 @@ def gradient_bg(size):
 
 
 def glyph_canvas(size, ratio=0.42, shadow=True):
-    """透明底 + 居中白色「拾」（自适应图标前景）。"""
+    """透明底 + 居中白色「刻」（自适应图标前景）。"""
     canvas = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     f = pick_font(int(size * ratio))
     tmp = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     d = ImageDraw.Draw(tmp)
-    bb = d.textbbox((0, 0), "拾", font=f)
+    bb = d.textbbox((0, 0), "刻", font=f)
     w, h = bb[2] - bb[0], bb[3] - bb[1]
     x = (size - w) // 2 - bb[0]
     y = (size - h) // 2 - bb[1]
     if shadow:
         sh = Image.new("RGBA", (size, size), (0, 0, 0, 0))
         sd = ImageDraw.Draw(sh)
-        sd.text((x, y + max(2, int(size * 0.010))), "拾", font=f, fill=(18, 45, 105, 100))
+        sd.text((x, y + max(2, int(size * 0.010))), "刻", font=f, fill=(18, 45, 105, 100))
         sh = sh.filter(ImageFilter.GaussianBlur(max(1, int(size * 0.014))))
         canvas.alpha_composite(sh)
-    ImageDraw.Draw(canvas).text((x, y), "拾", font=f, fill=(255, 255, 255, 255))
+    ImageDraw.Draw(canvas).text((x, y), "刻", font=f, fill=(255, 255, 255, 255))
     return canvas
 
 
@@ -81,7 +81,7 @@ for d, k in DENS.items():
     mask = mask.resize((px, px), Image.LANCZOS)
     rnd.paste(im, (0, 0), mask)
     rnd.save(os.path.join(folder, "ic_launcher_round.png"))
-    # 自适应图标 108dp：渐变背景 + 居中「拾」字形
+    # 自适应图标 108dp：渐变背景 + 居中「刻」字形
     canvas_px = int(108 * k)
     gradient_bg(canvas_px).save(os.path.join(folder, "ic_launcher_bg.png"))
     glyph_canvas(canvas_px).save(os.path.join(folder, "ic_launcher_foreground.png"))
@@ -117,7 +117,7 @@ for folder, (w, h) in SPLASH.items():
     x = (w - s) // 2
     y = int(h * 0.5 - s * 0.62)
     im.paste(ic, (x, y), ic)
-    title = "拾谱 PICKSCORE"
+    title = "谱刻 PICKSCORE"
     f1 = font(max(16, int(m * 0.052)), True)
     bb = dr.textbbox((0, 0), title, font=f1)
     dr.text(((w - (bb[2] - bb[0])) // 2, y + s + int(m * 0.05)), title, font=f1, fill=(236, 241, 250, 255))

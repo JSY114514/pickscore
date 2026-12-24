@@ -1,4 +1,4 @@
-/* 拾谱 PICKSCORE · v0.68.0 本地复音识别 Worker
+/* 谱刻 PICKSCORE · v0.68.0 本地复音识别 Worker
    模型：Spotify Basic Pitch（ICASSP 2022 NMP，Apache-2.0）ONNX，运行时 onnxruntime-web 1.17.3（WASM SIMD 单线程）。
    输入：主线程重采样好的 22.05 kHz 单声道 Float32Array（最长 6 分钟）。
    输出：复音音符事件 [{startSec, durSec, midi, amp}]，后处理逻辑逐行移植自 basic_pitch/note_creation.py：

@@ -1,4 +1,4 @@
-/* 拾谱 PICKSCORE · v0.47.0 本地音高识别 Worker（按手机/电脑硬件自适应线程池）
+/* 谱刻 PICKSCORE · v0.47.0 本地音高识别 Worker（按手机/电脑硬件自适应线程池）
    与 app.js 里的同步回退实现保持完全同一套公式；主线程把帧区间切给多个 Worker，
    天玑 7025 这类 8 核手机默认 4 个 Worker，比原来主线程单核跑快约 2~3 倍。 */
 self.onmessage = function (ev) {

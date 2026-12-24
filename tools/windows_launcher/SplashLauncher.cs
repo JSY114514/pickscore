@@ -1,12 +1,12 @@
-// 拾谱 PICKSCORE · Windows 原生启动窗（v0.70.0）
+// 谱刻 PICKSCORE · Windows 原生启动窗（v0.70.0）
 // 与定稿预览 / Android / PWA 同一套开屏动画：
 //   0–980 图标从底部滑入淡入；220–1320 字标柔焦淡入舒展；1320–2370 静止 1.05s；
 //   2370–3210 图标先向上滑出淡出；2520–3380 字标晚 150ms 追出；随后打开主界面。
 // 编译（csc .NET 4.8）：
-//   csc /target:winexe /optimize+ /win32icon:拾谱.ico
+//   csc /target:winexe /optimize+ /win32icon:谱刻.ico
 //       /resource:..\..\web\fonts\DMSerifDisplay-Italic.ttf,DMSerifDisplay-Italic.ttf
 //       /resource:..\..\web\icons\icon-512.png,SplashIcon.png
-//       /r:System.Windows.Forms.dll /r:System.Drawing.dll /out:拾谱启动器.exe SplashLauncher.cs
+//       /r:System.Windows.Forms.dll /r:System.Drawing.dll /out:谱刻启动器.exe SplashLauncher.cs
 using System;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -76,7 +76,7 @@ namespace PickScoreLauncher
             _noOpen = noOpen;
             _healthOk = !waitHealth;
 
-            Text = "拾谱 PICKSCORE";
+            Text = "谱刻 PICKSCORE";
             FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.CenterScreen;
             ClientSize = new Size(420, 760);

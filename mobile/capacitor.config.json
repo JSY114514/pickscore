@@ -1,6 +1,6 @@
 {
   "appId": "com.pickscore.app",
-  "appName": "拾谱 PICKSCORE",
+  "appName": "谱刻 PICKSCORE",
   "webDir": "../web",
   "server": {
     "androidScheme": "https",

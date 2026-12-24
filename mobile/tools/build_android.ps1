@@ -1,8 +1,8 @@
-# 拾谱 PICKSCORE · 一键构建 Android Release APK（Windows）
+﻿# 谱刻 PICKSCORE · 一键构建 Android Release APK（Windows）
 # 用法：powershell -ExecutionPolicy Bypass -File D:\拾谱\mobile\tools\build_android.ps1
 $ErrorActionPreference = 'Stop'
 $Mobile = Split-Path (Split-Path $MyInvocation.MyCommand.Path -Parent) -Parent   # ...\mobile
-$Root = Split-Path $Mobile -Parent                                               # ...\拾谱
+$Root = Split-Path $Mobile -Parent                                               # ...\谱刻
 
 # --- 版本号：以 server/main.py 的 CACHE_VERSION 为准 ---
 $mainPy = Join-Path $Root 'server\main.py'
@@ -52,7 +52,7 @@ $apk = Join-Path $Mobile 'android\app\build\outputs\apk\release\app-release.apk'
 if (-not (Test-Path $apk)) { throw "未找到构建产物 $apk" }
 $dist = Join-Path $Root 'dist'
 New-Item -ItemType Directory -Force $dist | Out-Null
-$dest = Join-Path $dist "拾谱PICKSCORE-v$ver-Android.apk"
+$dest = Join-Path $dist "谱刻PICKSCORE-v$ver-Android.apk"
 Copy-Item $apk $dest -Force
 $mb = [math]::Round((Get-Item $dest).Length / 1MB, 2)
 "完成：$dest（$mb MB）"

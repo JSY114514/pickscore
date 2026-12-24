@@ -31,7 +31,7 @@ def font(size, bold=False):
                 pass
     return ImageFont.load_default()
 f1 = font(132, True)
-t = "拾谱 PICKSCORE"
+t = "谱刻 PICKSCORE"
 bb = dr.textbbox((0, 0), t, font=f1)
 dr.text(((W - (bb[2] - bb[0])) // 2, y + s + 120), t, font=f1, fill=(236, 241, 250))
 f2 = font(72)
