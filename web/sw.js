@@ -1,4 +1,4 @@
-/* 谱刻 PICKSCORE · v0.69.0 手机 PWA Service Worker
+/* 谱刻 PICKSCORE · v0.71.0 手机 PWA Service Worker
    静态资源：先用缓存秒开，同时后台拉新；断网也能看谱 / 本地复音识别 / 真实音色试听 / 跟弹。
    后端接口与分享页一律不拦截（有后端时仍走实时接口）。 */
 const CACHE_NAME = 'pickscore-pwa-v0.71.0';
@@ -12,7 +12,7 @@ const ASSETS = [
   SCOPE + 'bp-worker.js',
   SCOPE + 'hft-worker.js',
   SCOPE + 'app.js?v=0.71.0',
-  SCOPE + 'manifest.webmanifest',
+  SCOPE + 'manifest.webmanifest?v=0.71.0',
   SCOPE + 'vendor/abcjs-basic-min.js?v=0.71.0',
   /* v0.68.2：verovio（7.4 MB）也预缓存，离线本地识别 / MIDI 都能直接看专业谱面 */
   SCOPE + 'vendor/verovio-toolkit-wasm.js',
