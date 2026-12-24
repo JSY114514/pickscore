@@ -1,6 +1,6 @@
 {
   "name": "pickscore-mobile",
-  "version": "0.68.6",
+  "version": "0.69.0",
   "private": true,
   "description": "拾谱 PICKSCORE 原生 App 壳（Capacitor，Android / iOS 共用 web/ 资源）",
   "scripts": {

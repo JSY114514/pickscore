@@ -1,3 +1,28 @@
-音色样本由 GeneralUser GS SoundFont 离线渲染（32 kHz 单声道，96 kbps MP3）。
+【原有非钢琴 / 默认音色】
+piano、epiano、strings、guzheng、musicbox 由 GeneralUser GS SoundFont 离线渲染（32 kHz 单声道，96 kbps MP3）。
 GeneralUser GS by S. Christian Collins - https://schristiancollins.com/generaluser.php
-仅用于拾谱离线试听；在线连接后端时仍优先本机样本。
+
+【v0.69.0 新增 6 种真实钢琴（逐键实录，均可再分发与改编）】
+1) steinway 施坦威 B 型三角 / kawai_grand 卡瓦依三角 / knight 奈特立式
+   来源：Versilian Community Sample Library (VCSL), Versilian Studios
+   https://github.com/sgossner/VCSL
+   许可：Creative Commons CC0 1.0 Universal（公有领域贡献）
+   https://creativecommons.org/publicdomain/zero/1.0/
+2) yamaha_grand 雅马哈 C5 三角
+   来源：Salamander Grand Piano v3, Alexander Holm
+   https://github.com/sfzinstruments/SalamanderGrandPiano
+   许可：Creative Commons Attribution 3.0 Unported (CC BY 3.0)
+   https://creativecommons.org/licenses/by/3.0/
+3) kawai 卡瓦依立式
+   来源：FreePats Upright Piano KW（Kawai 立式钢琴实录），Roberto / Gonzalo
+   https://freepats.zenvoid.org/Piano/acoustic-grand-piano.html
+   许可：Creative Commons CC0 1.0 Universal
+4) yamaha_hall 雅马哈音乐厅三角
+   来源：Yamaha Disklavier Pro 多采样，Zenph Studios 为 OLPC 录制；SF2 由 Roberto (FreePats) 制作
+   https://freepats.zenvoid.org/Piano/acoustic-grand-piano.html
+   许可：Creative Commons Attribution 3.0 Unported (CC BY 3.0)
+   https://creativecommons.org/licenses/by/3.0/
+
+改动说明：每台琴取 21–108（A0–C8）每 3 个半音一个锚点，去除起始静音、统一响度、
+重采样为 32 kHz 单声道 2.0 s，并转码为 96 kbps MP3；VCSL 未实录的锚点由相邻键
+移调 ±1–4 个半音补齐（已写入生成脚本报告）。上述改动仅用于适配本应用的离线试听。

@@ -12,14 +12,14 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="拾谱">
 <meta name="mobile-web-app-capable" content="yes">
-<link rel="stylesheet" href="./style.css?v=0.68.6">
+<link rel="stylesheet" href="./style.css?v=0.69.0">
 </head>
 
 <body>
 <header class="nav">
   <div class="wrap nav-in">
     <div class="brand"><span class="dot"></span>拾谱 <em>PICKSCORE</em></div>
-    <div class="nav-links"><span>把声音变成谱子</span><span id="verTag">v0.68.6</span><button id="btnServer" class="btn-install btn-srv" type="button" title="手机连接电脑后端，解锁全部电脑端功能">手机连接</button><button id="btnInstall" class="btn-install" type="button" hidden>安装 App</button></div>
+    <div class="nav-links"><span>把声音变成谱子</span><span id="verTag">v0.69.0</span><button id="btnServer" class="btn-install btn-srv" type="button" title="手机连接电脑后端，解锁全部电脑端功能">手机连接</button><button id="btnInstall" class="btn-install" type="button" hidden>安装 App</button></div>
   </div>
 </header>
 
@@ -418,13 +418,25 @@
           <button class="btn" id="btnPlay" title="▶ 试听（空格：播放 / 暂停）">▶ 试听</button>
           <button class="btn ghost" id="btnStop" title="停止并回到开头（Esc）" disabled>■ 停止</button>
           <select id="timbreSel" title="试听音色">
-            <option value="piano">钢琴</option>
-            <option value="epiano">电钢琴</option>
-            <option value="strings">弦乐</option>
-            <option value="guzheng">古筝</option>
-            <option value="musicbox">八音盒</option>
+            <optgroup label="三角钢琴">
+              <option value="piano">原声钢琴 · 默认</option>
+              <option value="steinway">施坦威 B 型三角</option>
+              <option value="kawai_grand">卡瓦依三角</option>
+              <option value="yamaha_grand">雅马哈 C5 三角</option>
+              <option value="yamaha_hall">雅马哈音乐厅三角</option>
+            </optgroup>
+            <optgroup label="立式钢琴">
+              <option value="kawai">卡瓦依立式</option>
+              <option value="knight">奈特立式</option>
+            </optgroup>
+            <optgroup label="其他音色">
+              <option value="epiano">电钢琴</option>
+              <option value="strings">弦乐</option>
+              <option value="guzheng">古筝</option>
+              <option value="musicbox">八音盒</option>
+            </optgroup>
           </select>
-          <label class="chip" title="直接拉真实乐器录音（钢琴用 Salamander 逐键实录，其余用 GM 音色库）；关掉用内置合成"><input type="checkbox" id="realChk" checked><span>真实音色</span></label>
+          <label class="chip" title="直接拉真实乐器录音（新增施坦威 / 卡瓦依 / 雅马哈 / 奈特 6 种真实逐键实录，离线可用；关掉用内置合成）"><input type="checkbox" id="realChk" checked><span>真实音色</span></label>
           <label class="speedbox" title="练琴速度">
             <span>速度</span>
             <input type="range" id="speedRange" min="40" max="120" value="100" step="5">
@@ -526,7 +538,7 @@
   </section>
 
   <div class="wrap foot">
-    <span>拾谱 PICKSCORE · v0.68.6</span>
+    <span>拾谱 PICKSCORE · v0.69.0</span>
     <span>Transkun 转录（音符 F1 0.988）· 自研简谱渲染 · 双手大谱表与踏板</span>
   </div>
 </main>
@@ -680,9 +692,9 @@
   </div>
 </div>
 
-<script src="./vendor/abcjs-basic-min.js?v=0.68.6"></script>
-<script src="./vendor/qrcode.min.js?v=0.68.6"></script>
-<script src="./hw.js?v=0.68.6"></script>
-<script src="./app.js?v=0.68.6"></script>
+<script src="./vendor/abcjs-basic-min.js?v=0.69.0"></script>
+<script src="./vendor/qrcode.min.js?v=0.69.0"></script>
+<script src="./hw.js?v=0.69.0"></script>
+<script src="./app.js?v=0.69.0"></script>
 </body>
 </html>

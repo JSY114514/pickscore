@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""拾谱 PICKSCORE 产品图标生成器（v0.68.6）
+"""拾谱 PICKSCORE 产品图标生成器（v0.69.0）
 
 设计：与主按钮一致的 135° 薄荷绿 → 天蓝渐变底，单一白色「拾」字。
 用法：python tools/gen_icons.py
