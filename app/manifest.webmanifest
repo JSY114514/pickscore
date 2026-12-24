@@ -1,7 +1,7 @@
 {
   "id": "./",
-  "name": "拾谱 PICKSCORE · 手机版",
-  "short_name": "拾谱",
+  "name": "谱刻 PICKSCORE · 手机版",
+  "short_name": "谱刻",
   "description": "把声音变成谱子。支持本地 MIDI 转谱、简谱 / 五线谱查看、试听、识谱跟弹练习和本机曲谱库。",
   "lang": "zh-CN",
   "dir": "ltr",
