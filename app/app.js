@@ -10181,18 +10181,247 @@ function _drawServerQr(url){
     }
   } catch (e) { box.innerHTML = ''; }
 }
+/* ---------- 9.7 扫码连接电脑（原生 App 内直接扫电脑端二维码） ---------- */
+var _SCAN_PLUGIN = null;
+var _SCAN_HANDLE = null;
+var _SCAN_ACTIVE = false;
+var _SCAN_STARTING = false;
+var _SCAN_HANDLING = false;
+var _SCAN_TORCH = false;
+var _SCAN_BAD_RAW = '';
+var _SCAN_SEQ = 0;
+
+function _scanPlugin(){
+  if (_SCAN_PLUGIN) return _SCAN_PLUGIN;
+  try {
+    var c = window.Capacitor;
+    if (!c || !_isNativeApp()) return null;
+    if (c.Plugins && c.Plugins.BarcodeScanner){ _SCAN_PLUGIN = c.Plugins.BarcodeScanner; return _SCAN_PLUGIN; }
+    if (typeof c.registerPlugin === 'function'){
+      _SCAN_PLUGIN = c.registerPlugin('BarcodeScanner');
+      return _SCAN_PLUGIN;
+    }
+  } catch (e) {}
+  return null;
+}
+
+function _scanAvailable(){
+  if (!_isNativeApp()) return false;
+  return !!_scanPlugin();
+}
+
+/* 只接受 http(s) 地址或「IP:端口」这种电脑局域网地址；兼容 pickscore://connect?url=... 与 JSON 包装 */
+function _parseScanUrl(raw){
+  var s = String(raw == null ? '' : raw).trim();
+  if (!s) return '';
+  try {
+    if (s.charAt(0) === '{'){
+      var j = JSON.parse(s);
+      if (j && (j.url || j.u || j.base)) s = String(j.url || j.u || j.base).trim();
+    }
+  } catch (e) {}
+  if (/^pickscore:/i.test(s)){
+    try {
+      var pu = new URL(s.replace(/^pickscore:(?!\/\/)/i, 'pickscore://'));
+      s = String(pu.searchParams.get('url') || pu.searchParams.get('u') || pu.searchParams.get('base') || '').trim();
+    } catch (e) { s = ''; }
+  }
+  if (!s) return '';
+  var isHttp = /^https?:\/\//i.test(s);
+  var isHostPort = /^(?:(?:\d{1,3}\.){3}\d{1,3}|localhost)(?::\d{1,5})?(?:\/.*)?$/i.test(s);
+  if (!isHttp && !isHostPort) return '';
+  return _normBackendUrl(s);
+}
+
+function _scanSetHint(text){
+  var h = document.getElementById('psScanHint');
+  if (h) h.textContent = text;
+}
+
+function _scanUi(show){
+  var ov = document.getElementById('psScanOverlay');
+  if (show){
+    document.documentElement.classList.add('ps-scanning');
+    document.body.classList.add('ps-scanning');
+    if (ov){ ov.hidden = false; ov.setAttribute('aria-hidden', 'false'); }
+    _scanSetHint('对准电脑端「手机连接」里的二维码');
+  } else {
+    document.documentElement.classList.remove('ps-scanning');
+    document.body.classList.remove('ps-scanning');
+    if (ov){ ov.hidden = true; ov.setAttribute('aria-hidden', 'true'); }
+    _scanSetHint('对准电脑端「手机连接」里的二维码');
+    var tb = document.getElementById('psScanTorch');
+    if (tb){ tb.hidden = true; tb.disabled = false; tb.textContent = '手电筒'; }
+    _SCAN_TORCH = false;
+    _SCAN_BAD_RAW = '';
+  }
+}
+
+function _stopServerScan(){
+  _SCAN_SEQ++;
+  var wasActive = _SCAN_ACTIVE;
+  _SCAN_STARTING = false;
+  _SCAN_ACTIVE = false;
+  _scanUi(false);
+  var h = _SCAN_HANDLE;
+  _SCAN_HANDLE = null;
+  if (h && typeof h.remove === 'function'){ try { h.remove(); } catch (e) {} }
+  var p = _scanPlugin();
+  if (wasActive && p && typeof p.stopScan === 'function'){
+    try { return Promise.resolve(p.stopScan()).catch(function(){}); } catch (e) {}
+  }
+  return Promise.resolve();
+}
+
+function _ensureScanPermission(){
+  var p = _scanPlugin();
+  if (!p) return Promise.resolve(false);
+  function granted(st){ return !!st && (st.camera === 'granted' || st.camera === 'limited'); }
+  return Promise.resolve().then(function(){
+    if (typeof p.checkPermissions !== 'function') return { camera: 'prompt' };
+    return p.checkPermissions();
+  }).then(function(st){
+    if (granted(st)) return true;
+    if (typeof p.requestPermissions !== 'function') return false;
+    return p.requestPermissions().then(granted);
+  }).catch(function(){ return false; });
+}
+
+function _startServerScan(){
+  if (_SCAN_STARTING || _SCAN_ACTIVE) return;
+  var p = _scanPlugin();
+  if (!p){
+    _updateServerModalStatus(false, '当前安装包不支持扫码，请手动输入电脑地址', true);
+    return;
+  }
+  var btn = document.getElementById('srvScan');
+  var seq = ++_SCAN_SEQ;
+  _SCAN_STARTING = true;
+  if (btn){ btn.disabled = true; btn.textContent = '正在打开相机…'; }
+  _updateServerModalStatus(false, '正在申请相机权限…');
+  _ensureScanPermission().then(function(granted){
+    if (seq !== _SCAN_SEQ) return;
+    if (!granted){
+      _SCAN_STARTING = false;
+      if (btn){ btn.disabled = false; btn.textContent = '扫码连接电脑'; }
+      _updateServerModalStatus(false, '没有相机权限：请在系统设置里允许拾谱使用相机，或手动输入电脑地址', true);
+      return;
+    }
+    var p0 = document.getElementById('psScanOverlay');
+    if (p0){ p0.hidden = false; p0.setAttribute('aria-hidden', 'false'); }
+    _scanUi(true);
+    if (_SCAN_HANDLE && typeof _SCAN_HANDLE.remove === 'function'){ try { _SCAN_HANDLE.remove(); } catch (e) {} _SCAN_HANDLE = null; }
+    var addP = Promise.resolve();
+    if (typeof p.addListener === 'function'){
+      addP = p.addListener('barcodesScanned', _onScanBarcodes).then(function(h){ _SCAN_HANDLE = h; });
+    }
+    return addP.then(function(){
+      if (seq !== _SCAN_SEQ) return;
+      return p.startScan({ formats: ['QR_CODE'], lensFacing: 'BACK' });
+    }).then(function(){
+      if (seq !== _SCAN_SEQ){
+        try { if (typeof p.stopScan === 'function') p.stopScan(); } catch (e) {}
+        return;
+      }
+      _SCAN_STARTING = false;
+      _SCAN_ACTIVE = true;
+      if (btn){ btn.disabled = false; btn.textContent = '扫码连接电脑'; }
+      _updateServerModalStatus(false, '已打开相机，请对准电脑端「手机连接」里的二维码');
+      if (typeof p.isTorchAvailable === 'function'){
+        Promise.resolve(p.isTorchAvailable()).then(function(r){
+          var tb = document.getElementById('psScanTorch');
+          if (tb && _SCAN_ACTIVE) tb.hidden = !(r && r.available);
+        }).catch(function(){});
+      }
+    });
+  }).catch(function(err){
+    if (seq !== _SCAN_SEQ) return;
+    _SCAN_STARTING = false;
+    if (btn){ btn.disabled = false; btn.textContent = '扫码连接电脑'; }
+    _stopServerScan();
+    var msg = (err && (err.message || err.errorMessage)) || '';
+    _updateServerModalStatus(false, '扫码启动失败' + (msg ? '：' + msg : '') + '，请手动输入电脑地址', true);
+  });
+}
+
+function _onScanBarcodes(ev){
+  if (!_SCAN_ACTIVE || _SCAN_HANDLING) return;
+  var codes = (ev && ev.barcodes) || [];
+  for (var i = 0; i < codes.length; i++){
+    var raw = (codes[i] && (codes[i].rawValue || codes[i].displayValue)) || '';
+    if (!raw) continue;
+    var n = _parseScanUrl(raw);
+    if (!n){
+      if (raw !== _SCAN_BAD_RAW){
+        _SCAN_BAD_RAW = raw;
+        _scanSetHint('这不是拾谱电脑端二维码，请对准「手机连接」弹窗里的二维码');
+      }
+      continue;
+    }
+    _finishScanAndConnect(n);
+    return;
+  }
+}
+
+function _finishScanAndConnect(url){
+  if (!_SCAN_ACTIVE || _SCAN_HANDLING) return;
+  _SCAN_HANDLING = true;
+  var inp = document.getElementById('srvUrl');
+  if (inp) inp.value = url;
+  var stopP = _stopServerScan();
+  _updateServerModalStatus(false, '已扫描到电脑地址，正在连接…');
+  stopP.then(function(){
+    return connectBackend(url);
+  }).then(function(res){
+    _SCAN_HANDLING = false;
+    if (res && res.ok){
+      _updateServerModalStatus(true);
+      toastEdit && toastEdit('已连接电脑后端，全部功能已解锁');
+      setTimeout(closeServerModal, 520);
+    } else {
+      _updateServerModalStatus(false, (res && res.error) || '连接失败，请确认电脑端拾谱已启动且手机与电脑在同一 Wi-Fi', true);
+    }
+  }).catch(function(){
+    _SCAN_HANDLING = false;
+    _updateServerModalStatus(false, '连接失败，请检查电脑端拾谱是否启动、手机与电脑是否在同一 Wi-Fi', true);
+  });
+}
+
+function _toggleScanTorch(){
+  if (!_SCAN_ACTIVE) return;
+  var p = _scanPlugin();
+  if (!p) return;
+  var next = !_SCAN_TORCH;
+  var meth = next ? 'enableTorch' : 'disableTorch';
+  if (typeof p[meth] !== 'function') return;
+  var tb = document.getElementById('psScanTorch');
+  if (tb) tb.disabled = true;
+  Promise.resolve(p[meth]()).then(function(){
+    _SCAN_TORCH = next;
+    if (tb) tb.textContent = next ? '关闭手电筒' : '手电筒';
+  }).catch(function(){
+    _scanSetHint('当前设备手电筒不可用，可继续对准二维码');
+  }).then(function(){ if (tb) tb.disabled = false; });
+}
+
 function openServerModal(){
   var mask = document.getElementById('srvMask');
   if (!mask) return;
+  if (_SCAN_ACTIVE || _SCAN_STARTING) _stopServerScan();
   mask.hidden = false;
   var inp = document.getElementById('srvUrl');
   if (inp) inp.value = API_BASE || _savedBackendUrl() || '';
   var title = document.getElementById('srvTitle');
   if (title) title.textContent = (_isMobileViewport() || API_BASE) ? '连接电脑后端' : '手机连接电脑后端';
+  var canScan = _scanAvailable();
+  var scanBtn = document.getElementById('srvScan');
+  var scanHint = document.getElementById('srvScanHint');
+  if (scanBtn){ scanBtn.hidden = !canScan; scanBtn.disabled = false; scanBtn.textContent = '扫码连接电脑'; }
+  if (scanHint) scanHint.hidden = !canScan;
   var tip = document.getElementById('srvTip');
   if (tip){
     if (_isNativeApp()){
-      tip.innerHTML = '<b>原生 App：</b>电脑端启动拾谱后点「手机连接」，会显示局域网地址和二维码（例如 http://192.168.1.23:8000）。在上面填入该地址并连接，手机 App 就能用电脑算力转谱、改谱、指法、分谱、专业谱面和分享；连过一次后会自动记住，电脑关机时 App 自动回到离线模式。<br><b>注意：</b>手机和电脑要在同一个 Wi-Fi 下，电脑防火墙需允许 8000 端口。';
+      tip.innerHTML = '<b>原生 App：</b>电脑端启动拾谱后点「手机连接」，手机 App 点上面的「扫码连接电脑」，对准弹窗里的二维码就能自动连接；也可以手动填局域网地址（例如 http://192.168.1.23:8000）。连上后手机就能用电脑算力转谱、改谱、指法、分谱、专业谱面和分享；连过一次后会自动记住，电脑关机时 App 自动回到离线模式。<br><b>注意：</b>手机和电脑要在同一个 Wi-Fi 下，电脑防火墙需允许 8000 端口。';
     } else {
       tip.innerHTML = '<b>同一 Wi-Fi：</b>电脑端启动拾谱后点「手机连接」，会显示局域网地址和二维码；手机浏览器直接打开该地址，就等于电脑完整版。<br>' +
         '<b>已装 PWA：</b>在上面填局域网地址或 HTTPS 隧道地址，连上后改谱 / 指法 / 分谱 / 专业谱面 / 分享 / 高质量转谱全部解锁。';
@@ -10223,6 +10452,7 @@ function openServerModal(){
   if (tl && !BACKEND_OK && !_isNativeApp()) tl.innerHTML += '<br><b>提示：</b>如果当前页面是 HTTPS（如 GitHub Pages 安装的 PWA），浏览器会拦截 HTTP 局域网地址；此时填进地址点连接后，按提示点「在浏览器打开局域网版」即可。';
 }
 function closeServerModal(){
+  if (_SCAN_ACTIVE || _SCAN_STARTING) _stopServerScan();
   var mask = document.getElementById('srvMask');
   if (mask) mask.hidden = true;
 }
@@ -10272,6 +10502,16 @@ function initServerUI(){
   if (close) close.addEventListener('click', closeServerModal);
   var test = document.getElementById('srvTest');
   if (test) test.addEventListener('click', _serverTestClick);
+  var scanBtn = document.getElementById('srvScan');
+  if (scanBtn) scanBtn.addEventListener('click', _startServerScan);
+  var scanCancel = document.getElementById('psScanCancel');
+  if (scanCancel) scanCancel.addEventListener('click', function(){
+    _stopServerScan();
+    _updateServerModalStatus(BACKEND_OK === true);
+  });
+  var scanTorch = document.getElementById('psScanTorch');
+  if (scanTorch) scanTorch.addEventListener('click', _toggleScanTorch);
+  window.addEventListener('pagehide', function(){ if (_SCAN_ACTIVE || _SCAN_STARTING) _stopServerScan(); });
   var off = document.getElementById('srvOff');
   if (off) off.addEventListener('click', function(){
     off.disabled = true;
