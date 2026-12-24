@@ -676,7 +676,11 @@ function switchJpBars(v){
   if (v === (state.barsPerLine || 0)) return;
   setJpBars(v, true);
   if (BACKEND_OK === false){
-    toastEdit && toastEdit('简谱分行要电脑后端在跑：点右上角「连接电脑」，或在电脑端启动谱刻');
+    /* v0.73.0：离线简谱也用同一套本地出版级排版，每行小节数直接重排，不再要求连电脑 */
+    if (state.notes && state.notes.length){
+      renderJianpuView(true);
+      if (state.scoreId && state.scoreId.indexOf('loc') === 0){ try { localSaveCurrent() } catch (e) {} }
+    }
     return;
   }
   if (!state.notes || !state.notes.length) return;
@@ -887,7 +891,7 @@ function transposeScore(semis){
     });
     state.abcMap = null;
     state.jianpuSvg = null;
-    state.musicxml = null;
+    state.musicxml = localMusicXmlForState();
     renderScore(state.abc);
     renderJianpuView(true);
     setView(state.view || 'staff');
@@ -2573,6 +2577,911 @@ function renderJianpu(notes, keyName, barLen){
   return out;
 }
 
+/* ---------- v0.73.0 离线 / 手机端专业简谱渲染器（SVG）
+   把电脑后端 server/jianpu.py 的核心版式移植到前端：标题 + 简谱副题 + 1=X/拍号/速度、
+   左右手双行 / 单行分谱、同刻和弦纵向叠写、多声部、八度点、变音记号、减时线连梁、
+   附点 / 增时线、三连音 / 五连音 / 七连音标记、跨小节与跨行延音弧、段落双小节线、
+   小节号、终止线、行首大括号。点数字仍带 data-n，可直接改谱。
+   离线本地结果没有后端 SVG 时用它，版式与电脑后端一致。 */
+var JPP = {
+  DIGIT_W: 15.0, DIGIT_UP: 15.0, ACC_W: 9.0, ARP_W: 8.0, DASH_W: 22.0, DOT_W: 7.0,
+  GAP: 4.0, CHORD_GAP: 22.0, PAD: 8.0, BAR_GAP: 6.0, DOT_STEP: 6.2, DOT_R: 1.7,
+  VOICE_MAX: 3, VOICE_GAP: 12.0,
+  FONT: "'Helvetica Neue', Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif"
+};
+var JPP_DEGREE = [
+  ['1', ''], ['1', '#'], ['2', ''], ['3', 'b'], ['3', ''], ['4', ''],
+  ['4', '#'], ['5', ''], ['6', 'b'], ['6', ''], ['7', 'b'], ['7', '']
+];
+var JPP_KEY_TONIC = {
+  'C': 0, 'C#': 1, 'Db': 1, 'D': 2, 'D#': 3, 'Eb': 3, 'E': 4, 'F': 5,
+  'F#': 6, 'Gb': 6, 'G': 7, 'G#': 8, 'Ab': 8, 'A': 9, 'A#': 10,
+  'Bb': 10, 'B': 11
+};
+var JPP_FLAT_LETTER = ['C', 'Db', 'D', 'Eb', 'E', 'F', 'Gb', 'G', 'Ab', 'A', 'Bb', 'B'];
+var JPP_SHARP_LETTER = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+var JPP_FLAT_MAJOR = { 1: 1, 3: 1, 5: 1, 6: 1, 8: 1, 10: 1 };
+
+function _jppTonic(keyName){
+  var k = String(keyName || 'C').trim();
+  if (/min$/.test(k)) k = k.slice(0, -3);
+  else if (/m$/.test(k)) k = k.slice(0, -1);
+  return JPP_KEY_TONIC[k] !== undefined ? JPP_KEY_TONIC[k] : 0;
+}
+function _jppKeyLetter(tonic, keyName){
+  var k = String(keyName || 'C').trim();
+  var base = /min$/.test(k) ? k.slice(0, -3) : (/m$/.test(k) ? k.slice(0, -1) : k);
+  var flat = null;
+  if (base.indexOf('#') >= 0) flat = false;
+  else if (base.length > 1 && base[1] === 'b') flat = true;
+  if (flat === null) flat = !!JPP_FLAT_MAJOR[tonic % 12];
+  return (flat ? JPP_FLAT_LETTER : JPP_SHARP_LETTER)[tonic % 12];
+}
+function _jppDeg(midi, tonic){
+  var ref = tonic + 12 * 5;
+  var semi = Math.round(midi) - ref;
+  var octv = Math.floor(semi / 12);
+  var rem = semi - 12 * octv;
+  var ent = JPP_DEGREE[((rem % 12) + 12) % 12];
+  return { d: ent[0], acc: ent[1], oct: octv };
+}
+function _jppDur(beats){
+  var whole = Math.floor(beats + 1e-6);
+  var frac = beats - whole;
+  if (whole >= 1) return [0, Math.abs(frac - 0.5) < 1e-6 ? 1 : 0, Math.max(0, whole - 1)];
+  if (Math.abs(frac - 0.5) < 1e-6) return [1, 0, 0];
+  if (Math.abs(frac - 0.25) < 1e-6) return [2, 0, 0];
+  if (Math.abs(frac - 0.75) < 1e-6) return [1, 1, 0];
+  return [2, 1, 0];
+}
+function _jppR1(x){ return Number(x).toFixed(1); }
+
+function _jppItemW(it){
+  var w = JPP.DIGIT_W + (it.dot ? JPP.DOT_W : 0) + it.dashes * JPP.DASH_W;
+  var hasAcc = false;
+  for (var i = 0; i < it.accs.length; i++) if (it.accs[i]) hasAcc = true;
+  if (hasAcc) w += JPP.ACC_W;
+  if (it.arp) w += JPP.ARP_W;
+  return w;
+}
+function _jppAccPad(it){
+  var pad = 0.0;
+  for (var i = 0; i < it.accs.length; i++) if (it.accs[i]){ pad = JPP.ACC_W; break; }
+  if (it.arp) pad += JPP.ARP_W;
+  return pad;
+}
+function _jppDigitX(it){ return it.x + _jppAccPad(it); }
+function _jppCenter(it){ return _jppDigitX(it) + JPP.DIGIT_W / 2; }
+function _jppOctDn(it, i){ return (i < 0 || i >= it.octs.length) ? 0 : Math.min(Math.max(-(it.octs[i] || 0), 0), 3); }
+function _jppOctUp(it, i){ return (i < 0 || i >= it.octs.length) ? 0 : Math.min(Math.max(it.octs[i] || 0, 0), 3); }
+function _jppDotsUpH(k){ return k <= 0 ? 0 : 17.0 + JPP.DOT_STEP * (k - 1) + JPP.DOT_R; }
+function _jppDotsDnH(it, i){
+  var k = _jppOctDn(it, i);
+  if (k <= 0) return 0.0;
+  var base = (it.under && i === 0) ? (8 + it.under * 4.6 + 6) : 12.5;
+  return base + JPP.DOT_STEP * (k - 1) + JPP.DOT_R;
+}
+function _jppRowGap(it, i){
+  var lowTop = Math.max(JPP.DIGIT_UP, _jppDotsUpH(_jppOctUp(it, i))) + 3.0;
+  var upBot = Math.max(2.0, _jppDotsDnH(it, i + 1)) + 3.0;
+  return Math.max(JPP.CHORD_GAP, lowTop + upBot);
+}
+function _jppLayerOff(it, i){
+  var off = 0.0;
+  for (var k = 0; k < i; k++) off += _jppRowGap(it, k);
+  return off;
+}
+function _jppLayerY(it, yy, i){ return yy - _jppLayerOff(it, i); }
+function _jppTopLayer(it){ return Math.max(0, it.digits.length - 1); }
+
+function _jppNewItem(){
+  return { voice: 0, digits: [], accs: [], octs: [], midi: [], fings: [], nids: [],
+           under: 0, dot: 0, dashes: 0, x: 0, w: 0, start: 0, end: 0, beat: 0,
+           rest: false, tie_from: {}, tie_to: {}, vel: 80, trip: 0, tupl: 0, tb: 0,
+           orn: null, gr: null, arp: false };
+}
+function _jppRestItem(start, end, sub){
+  var it = _jppNewItem();
+  it.rest = true; it.start = start; it.end = end;
+  it.beat = Math.floor(start / sub);
+  it.digits = ['0']; it.accs = ['']; it.octs = [0];
+  var d = _jppDur((end - start) / sub);
+  it.under = d[0]; it.dot = d[1]; it.dashes = d[2];
+  it.w = _jppItemW(it);
+  return it;
+}
+
+function _jppLayout(notes, unitsPerBar, tonic, rest, sub, spanMax){
+  if (!notes || !notes.length) return [];
+  var total = 0, i0, n0;
+  for (i0 = 0; i0 < notes.length; i0++) total = Math.max(total, notes[i0].start + notes[i0].dur);
+  var bars = Math.max(1, Math.ceil(total / unitsPerBar - 1e-9));
+  var segs = [], head = {}, tail = {}, grMap = {}, tuplMap = {};
+  for (i0 = 0; i0 < bars; i0++) segs.push([]);
+  for (i0 = 0; i0 < notes.length; i0++){
+    var n = notes[i0];
+    var st0 = n.start, en0 = Math.min(n.start + n.dur, bars * unitsPerBar);
+    if (n.gr && n.gr.length && grMap[n.start] === undefined) grMap[n.start] = n.gr.slice(0, 3);
+    if (n.tupl && n.tb !== undefined && n.tb !== null && tuplMap[n.start] === undefined)
+      tuplMap[n.start] = [parseInt(n.tupl, 10) || 0, parseInt(n.tb, 10) || 0];
+    var first = true, st = st0;
+    while (st < en0 - 1e-9){
+      var bar = Math.floor(st / unitsPerBar);
+      if (bar >= bars) break;
+      var segEnd = Math.min(en0, (bar + 1) * unitsPerBar);
+      var nid = first ? (n._nid !== undefined ? n._nid : -1) : -1;
+      if (!first) head[bar + '|' + st + '|' + n.midi] = 1;
+      if (segEnd < n.start + n.dur - 1e-9) tail[bar + '|' + st + '|' + n.midi] = 1;
+      segs[bar].push({ st: st, en: segEnd, midi: n.midi, vel: n.vel !== undefined ? n.vel : 80,
+                       trip: n.trip || 0, orn: n.orn || null, nid: nid });
+      first = false;
+      st = segEnd;
+    }
+  }
+  function mkItem(st, en, vi, sgs, bar){
+    var it = _jppNewItem();
+    it.start = st; it.end = en; it.beat = Math.floor(st / sub); it.voice = vi;
+    for (var q = 0; q < sgs.length; q++) if (sgs[q].orn){ it.orn = sgs[q].orn; break; }
+    var g = grMap[st];
+    if (g){
+      it.gr = [];
+      for (var gi = 0; gi < g.length; gi++){
+        var gd = _jppDeg(g[gi], tonic);
+        it.gr.push([gd.d + (gd.acc || ''), gd.oct]);
+      }
+    }
+    var sorted = sgs.slice().sort(function(a, b){ return a.midi - b.midi });
+    for (var q2 = 0; q2 < sorted.length; q2++){
+      var sg = sorted[q2];
+      var dg = _jppDeg(sg.midi, tonic);
+      it.digits.push(dg.d); it.accs.push(dg.acc); it.octs.push(dg.oct);
+      it.midi.push(sg.midi); it.fings.push(0); it.nids.push(sg.nid);
+    }
+    for (var q3 = 0; q3 < sgs.length; q3++) if (sgs[q3].trip){ it.trip = sgs[q3].trip; break; }
+    if (it.midi.length > 1){
+      var mn = Math.min.apply(null, it.midi), mx = Math.max.apply(null, it.midi);
+      it.arp = (mx - mn) > spanMax;
+    }
+    var tp = tuplMap[st];
+    if (tp){ it.tupl = tp[0]; it.tb = tp[1]; }
+    var dd = _jppDur((it.end - it.start) / sub);
+    it.under = dd[0]; it.dot = dd[1]; it.dashes = dd[2];
+    if (it.trip){ it.under = 1; it.dot = 0; it.dashes = 0; }
+    it.w = _jppItemW(it);
+    for (var mi = 0; mi < it.midi.length; mi++){
+      var mm = it.midi[mi];
+      if (head[bar + '|' + st + '|' + mm]) it.tie_from[mm] = 1;
+      if (tail[bar + '|' + st + '|' + mm]) it.tie_to[mm] = 1;
+    }
+    var vs = 0;
+    for (var q4 = 0; q4 < sgs.length; q4++) vs += sgs[q4].vel;
+    it.vel = Math.floor(vs / Math.max(1, sgs.length));
+    return it;
+  }
+  var out = [], prevVoice = {};
+  for (var bar = 0; bar < bars; bar++){
+    var barStart = bar * unitsPerBar, barEnd = barStart + unitsPerBar;
+    var dedup = {}, dedupKeys = [];
+    for (var si = 0; si < segs[bar].length; si++){
+      var sg0 = segs[bar][si], dk = sg0.st + '|' + sg0.midi;
+      if (dedup[dk]){
+        if (sg0.en > dedup[dk].en) dedup[dk].en = sg0.en;
+      } else {
+        dedup[dk] = { st: sg0.st, en: sg0.en, midi: sg0.midi, vel: sg0.vel,
+                      trip: sg0.trip, orn: sg0.orn, nid: sg0.nid };
+        dedupKeys.push(dk);
+      }
+    }
+    var dvals = dedupKeys.map(function(k){ return dedup[k] });
+    dvals.sort(function(a, b){ return a.st - b.st || b.midi - a.midi || b.en - a.en });
+    var clusters = {}, cKeys = [];
+    for (var di = 0; di < dvals.length; di++){
+      var dv = dvals[di], ck = dv.st + '|' + dv.en;
+      if (!clusters[ck]){ clusters[ck] = { st: dv.st, en: dv.en, segs: [], hi: dv.midi }; cKeys.push(ck); }
+      clusters[ck].segs.push(dv);
+      if (dv.midi > clusters[ck].hi) clusters[ck].hi = dv.midi;
+    }
+    var clist = cKeys.map(function(k){ return clusters[k] });
+    for (var ci = 0; ci < clist.length; ci++){
+      var c = clist[ci]; c.hint = null;
+      for (var cj = 0; cj < c.segs.length; cj++){
+        var cm = c.segs[cj].midi;
+        if (head[bar + '|' + c.st + '|' + cm] && prevVoice[cm] !== undefined && prevVoice[cm] !== null){
+          c.hint = prevVoice[cm]; break;
+        }
+      }
+    }
+    clist.sort(function(a, b){
+      if (a.st !== b.st) return a.st - b.st;
+      var ah = a.hint !== null ? 0 : 1, bh = b.hint !== null ? 0 : 1;
+      if (ah !== bh) return ah - bh;
+      if (a.hi !== b.hi) return b.hi - a.hi;
+      return b.en - a.en;
+    });
+    var NEG = -1e9, vEnds = [], voices = {};
+    for (var cj2 = 0; cj2 < clist.length; cj2++){
+      var cc = clist[cj2], stc = cc.st, enc = cc.en, hint = cc.hint, vi = null;
+      if (hint !== null && hint < JPP.VOICE_MAX){
+        var he = hint < vEnds.length ? vEnds[hint] : NEG;
+        if (he <= stc + 1e-6) vi = hint;
+      }
+      if (vi === null){
+        for (var k = 0; k < vEnds.length; k++){
+          if (vEnds[k] <= stc + 1e-6){ vi = k; break; }
+        }
+      }
+      if (vi === null){
+        if (vEnds.length < JPP.VOICE_MAX){ vi = vEnds.length; vEnds.push(enc); }
+        else vi = vEnds.length - 1;
+      }
+      while (vEnds.length <= vi) vEnds.push(NEG);
+      vEnds[vi] = Math.max(vEnds[vi], enc);
+      if (!voices[vi]) voices[vi] = [];
+      voices[vi].push(cc);
+    }
+    var items = [], nxtPrev = {};
+    var vkeys = Object.keys(voices).map(Number).sort(function(a, b){ return a - b });
+    function tinyGap(a, b){ return (b - a) / Math.max(1, sub) < 0.25 - 1e-9; }
+    for (var vk = 0; vk < vkeys.length; vk++){
+      var vi2 = vkeys[vk];
+      var vc = voices[vi2].slice().sort(function(a, b){
+        if (a.st !== b.st) return a.st - b.st;
+        return b.hi - a.hi;
+      });
+      var cols = [];
+      for (var q5 = 0; q5 < vc.length; q5++){
+        var itc = vc[q5];
+        if (cols.length && cols[cols.length - 1].st === itc.st){
+          cols[cols.length - 1].segs = cols[cols.length - 1].segs.concat(itc.segs);
+          cols[cols.length - 1].en = Math.max(cols[cols.length - 1].en, itc.en);
+        } else {
+          cols.push({ st: itc.st, en: itc.en, segs: itc.segs.slice() });
+        }
+      }
+      var cursor = barStart, vitems = [];
+      for (var q6 = 0; q6 < cols.length; q6++){
+        var col = cols[q6];
+        if (rest && col.st - cursor >= 1 && !tinyGap(cursor, col.st)){
+          var rr = _jppRestItem(cursor, col.st, sub); rr.voice = vi2; vitems.push(rr);
+        }
+        vitems.push(mkItem(col.st, col.en, vi2, col.segs, bar));
+        cursor = Math.max(cursor, col.en);
+      }
+      if (rest && barEnd - cursor >= 1 && !tinyGap(cursor, barEnd)){
+        var rr2 = _jppRestItem(cursor, barEnd, sub); rr2.voice = vi2; vitems.push(rr2);
+      }
+      items = items.concat(vitems);
+      var last = null;
+      for (var q7 = vitems.length - 1; q7 >= 0; q7--) if (!vitems[q7].rest){ last = vitems[q7]; break; }
+      if (last && last.digits.length === 1){
+        for (var mk in last.tie_to){
+          if (Object.prototype.hasOwnProperty.call(last.tie_to, mk) && last.midi.indexOf(Number(mk)) >= 0) nxtPrev[Number(mk)] = vi2;
+        }
+      }
+    }
+    prevVoice = nxtPrev;
+    items.sort(function(a, b){ return a.start - b.start || a.voice - b.voice });
+    out.push(items);
+  }
+  return out;
+}
+
+function _jppBarMinW(items){
+  if (!items || !items.length) return JPP.DIGIT_W + 2 * JPP.PAD + JPP.BAR_GAP;
+  var w = 2 * JPP.PAD + JPP.BAR_GAP, i;
+  for (i = 0; i < items.length; i++) w += items[i].w;
+  return w + JPP.GAP * Math.max(0, items.length - 1);
+}
+function _jppPackLines(minWs, avail, maxBars, minBars, breakBefore){
+  var n = minWs.length, i, j;
+  if (!n) return [];
+  maxBars = maxBars || 6; minBars = minBars || 2;
+  var bb = breakBefore || {};
+  var INF = 1e18, best = new Array(n + 1), back = new Array(n + 1);
+  for (i = 0; i <= n; i++){ best[i] = INF; back[i] = 0; }
+  best[0] = 0.0;
+  for (i = 0; i < n; i++){
+    if (best[i] >= INF) continue;
+    var w = 0.0;
+    for (j = i; j < Math.min(n, i + maxBars); j++){
+      w += minWs[j];
+      if (w > avail && j > i) break;
+      var cnt = j - i + 1, last = (j + 1 === n);
+      var slack = Math.max(0.0, avail - w) / Math.max(1.0, avail);
+      var cost = last ? 0.0 : slack * slack;
+      if (cnt < minBars && !last) cost += 0.65;
+      if (last && n > maxBars && cnt < minBars) cost += 0.55;
+      if (bb[j + 1] && !last) cost = Math.max(0.0, cost - 0.10);
+      if (w > avail) cost += 3.0;
+      cost += 0.03;
+      if (best[i] + cost < best[j + 1]){ best[j + 1] = best[i] + cost; back[j + 1] = i; }
+    }
+  }
+  var lines = [], k = n;
+  while (k > 0){
+    var bk = back[k];
+    if (bk === k) break;                     // 兜底：避免异常输入死循环
+    lines.push([bk, k]); k = bk;
+  }
+  lines.reverse();
+  return lines;
+}
+function _jppSections(mR, mL, minGap, minBars){
+  var n = Math.max(mR.length, mL.length), i;
+  minGap = minGap || 6; minBars = minBars || 8;
+  if (n < minBars) return [];
+  var dens = [];
+  for (i = 0; i < n; i++) dens.push((i < mR.length ? mR[i].length : 0) + (i < mL.length ? mL[i].length : 0));
+  var sm = [];
+  for (i = 0; i < n; i++){
+    var a0 = Math.max(0, i - 3), s = 0;
+    for (var k = a0; k <= i; k++) s += dens[k];
+    sm.push(s / (i - a0 + 1));
+  }
+  var cuts = [];
+  for (i = 4; i < n - 4; i++){
+    var lf = 0, rt = 0, q;
+    for (q = i - 4; q < i; q++) lf += sm[q];
+    for (q = i; q < i + 4; q++) rt += sm[q];
+    lf /= 4.0; rt /= 4.0;
+    if (lf < 0.6 && rt < 0.6) continue;
+    var ratio = (rt + 0.5) / (lf + 0.5);
+    if ((ratio > 1.45 || ratio < 0.69) && (!cuts.length || i - cuts[cuts.length - 1] >= minGap)) cuts.push(i);
+  }
+  return cuts;
+}
+function _jppPlaceBar(items, barX, barW, barStart, upb, beat, beatGap){
+  var inner = Math.max(1.0, barW - 2 * JPP.PAD - JPP.BAR_GAP);
+  beat = beat || 4; beatGap = beatGap === undefined ? 0.62 : beatGap;
+  var beats = Math.max(1, Math.round(upb / beat));
+  var extra = beatGap * (beats - 1);
+  var byT = {}, starts = [], i;
+  for (i = 0; i < items.length; i++){
+    var it = items[i];
+    if (!byT[it.start]){ byT[it.start] = []; starts.push(it.start); }
+    byT[it.start].push(it);
+  }
+  starts.sort(function(a, b){ return a - b });
+  if (!starts.length) return;
+  var idxOf = {};
+  for (i = 0; i < starts.length; i++) idxOf[starts[i]] = i;
+  var xs = [];
+  for (i = 0; i < starts.length; i++){
+    var off = Math.max(0.0, Math.min(upb, starts[i] - barStart));
+    var b = Math.floor(off / beat);
+    xs.push(barX + JPP.PAD + inner * (off + beatGap * b) / (upb + extra));
+  }
+  function equalize(groups){
+    for (var gi = 0; gi < groups.length; gi++){
+      var idxs = groups[gi];
+      if (idxs.length < 2) continue;
+      var x0 = xs[idxs[0]], x1 = xs[idxs[idxs.length - 1]];
+      var step = (x1 - x0) / (idxs.length - 1);
+      for (var k = 0; k < idxs.length; k++) xs[idxs[k]] = x0 + step * k;
+    }
+  }
+  var tripGroups = {}, tuplGroups = {};
+  for (i = 0; i < items.length; i++){
+    var it2 = items[i];
+    if (it2.trip){
+      var tk = it2.voice + '|' + it2.trip;
+      if (!tripGroups[tk]) tripGroups[tk] = {};
+      tripGroups[tk][it2.start] = 1;
+    }
+    if (it2.tupl && parseInt(it2.tupl, 10) > 1){
+      var uk = it2.voice + '|' + it2.tupl + '|' + it2.tb;
+      if (!tuplGroups[uk]) tuplGroups[uk] = {};
+      tuplGroups[uk][it2.start] = 1;
+    }
+  }
+  var tg = [];
+  Object.keys(tripGroups).forEach(function(k){
+    var ts = Object.keys(tripGroups[k]).map(Number).sort(function(a, b){ return a - b });
+    if (ts.length >= 3) tg.push(ts.map(function(t){ return idxOf[t] }));
+  });
+  equalize(tg);
+  var ug = [];
+  Object.keys(tuplGroups).forEach(function(k){
+    var nt = parseInt(k.split('|')[1], 10), ts = Object.keys(tuplGroups[k]).map(Number).sort(function(a, b){ return a - b });
+    if (ts.length >= nt) ug.push(ts.map(function(t){ return idxOf[t] }));
+  });
+  equalize(ug);
+  var widths = starts.map(function(t){
+    var mx = 0;
+    byT[t].forEach(function(z){ if (z.w > mx) mx = z.w });
+    return mx;
+  });
+  var G = JPP.GAP * 0.75, left0 = barX + JPP.PAD, right = barX + barW - JPP.PAD - JPP.BAR_GAP;
+  var j;
+  for (i = 1; i < xs.length; i++){
+    var need = xs[i - 1] + widths[i - 1] + G;
+    if (xs[i] < need) xs[i] = need;
+  }
+  var over = xs[xs.length - 1] + widths[widths.length - 1] - right;
+  if (over > 0){
+    var slack = xs[0] - left0;
+    if (slack > 0){
+      var sh = Math.min(slack, over);
+      for (j = 0; j < xs.length; j++) xs[j] -= sh;
+      over -= sh;
+    }
+  }
+  if (over > 0){
+    xs[xs.length - 1] = right - widths[widths.length - 1];
+    for (i = xs.length - 2; i >= 0; i--) xs[i] = Math.min(xs[i], xs[i + 1] - G - widths[i]);
+    if (xs[0] < left0){
+      var cur = left0;
+      for (i = 0; i < xs.length; i++){ xs[i] = cur; cur += widths[i] + G; }
+    }
+  }
+  for (i = 0; i < starts.length; i++){
+    var arr = byT[starts[i]];
+    for (j = 0; j < arr.length; j++) arr[j].x = xs[i];
+  }
+}
+function _jppBeamRuns(items){
+  var runs = [], n = items.length, i;
+  i = 0;
+  while (i < n){
+    var it = items[i];
+    if (it.under >= 1){
+      var j = i;
+      while (j + 1 < n && items[j + 1].under >= 1 &&
+             Math.abs(items[j + 1].start - items[j].end) < 1e-6) j++;
+      runs.push([0, _jppDigitX(items[i]), _jppDigitX(items[j]) + JPP.DIGIT_W]);
+      i = j + 1;
+    } else i++;
+  }
+  [1, 2].forEach(function(lv){
+    var k = 0;
+    while (k < n){
+      var it2 = items[k];
+      if (it2.under >= lv + 1){
+        var j2 = k;
+        while (j2 + 1 < n && items[j2 + 1].under >= lv + 1 &&
+               items[j2 + 1].beat === it2.beat &&
+               Math.abs(items[j2 + 1].start - items[j2].end) < 1e-6) j2++;
+        runs.push([lv, _jppDigitX(items[k]), _jppDigitX(items[j2]) + JPP.DIGIT_W]);
+        k = j2 + 1;
+      } else k++;
+    }
+  });
+  return runs;
+}
+function _jppUpExtent(it){
+  var n = _jppTopLayer(it), off = _jppLayerOff(it, n);
+  var up = off + JPP.DIGIT_UP, ot = _jppOctUp(it, n);
+  if (ot > 0) up = Math.max(up, off + _jppDotsUpH(ot));
+  if (it.gr && it.gr.length) up = Math.max(up, off + 26);
+  if (it.orn) up = Math.max(up, off + 30);
+  if (it.trip) up = Math.max(up, off + 27);
+  return up;
+}
+function _jppDnExtent(it){
+  var dn = 5.0;
+  if (it.under) dn = Math.max(dn, 8 + it.under * 4.6 + 2);
+  if (_jppOctDn(it, 0) > 0) dn = Math.max(dn, _jppDotsDnH(it, 0));
+  return dn;
+}
+function _jppVoiceOffsets(items){
+  if (!items || !items.length) return { offs: [0.0], up: JPP.DIGIT_UP, dn: 5.0 };
+  var vc = 1, i;
+  for (i = 0; i < items.length; i++) vc = Math.max(vc, (items[i].voice || 0) + 1);
+  var ups = new Array(vc), dns = new Array(vc);
+  for (i = 0; i < vc; i++){ ups[i] = null; dns[i] = null; }
+  for (i = 0; i < items.length; i++){
+    var it = items[i], vi = it.voice || 0, u = _jppUpExtent(it), d = _jppDnExtent(it);
+    ups[vi] = ups[vi] === null ? u : Math.max(ups[vi], u);
+    dns[vi] = dns[vi] === null ? d : Math.max(dns[vi], d);
+  }
+  var offs = new Array(vc), cur = 0.0, prevDn = null, topUp = 0.0, totalDn = 5.0;
+  for (i = 0; i < vc; i++){
+    if (ups[i] === null){ offs[i] = cur; continue; }
+    if (prevDn !== null) cur += prevDn + ups[i] + JPP.VOICE_GAP;
+    offs[i] = cur;
+    topUp = Math.max(topUp, ups[i] - cur);
+    totalDn = Math.max(totalDn, cur + dns[i]);
+    prevDn = dns[i];
+  }
+  return { offs: offs, up: topUp, dn: totalDn };
+}
+function _jppTieY(it, yy, layer){
+  var cy = _jppLayerY(it, yy, layer), o = _jppOctUp(it, layer), top = 17.0;
+  if (o > 0) top = Math.max(top, _jppDotsUpH(o));
+  return cy - top - 2.0;
+}
+function _jppTiePath(x1, y1, x2, y2){
+  var span = Math.max(1.0, Math.abs(x2 - x1));
+  var dy = Math.abs(y2 - y1);
+  if (dy > 7.0){
+    var h0 = Math.max(5.0, Math.min(10.0, span * 0.28));
+    var ytop = Math.min(y1, y2) - h0;
+    return 'M' + _jppR1(x1) + ' ' + _jppR1(y1) + ' C' + _jppR1(x1 + span * 0.35) + ' ' + _jppR1(ytop) +
+           ', ' + _jppR1(x2 - span * 0.35) + ' ' + _jppR1(ytop) + ', ' + _jppR1(x2) + ' ' + _jppR1(y2);
+  }
+  var h = Math.max(6.0, Math.min(13.0, span * 0.45));
+  return 'M' + _jppR1(x1) + ' ' + _jppR1(y1) + ' C' + _jppR1(x1 + span * 0.28) + ' ' + _jppR1(y1 - h) +
+         ', ' + _jppR1(x2 - span * 0.28) + ' ' + _jppR1(y2 - h) + ', ' + _jppR1(x2) + ' ' + _jppR1(y2);
+}
+function _jppDrawItem(it, y, ink, drawUnder, accent){
+  var x = _jppDigitX(it), fa = accent || ink, p = [], i;
+  var cx = x + JPP.DIGIT_W / 2;
+  for (i = 0; i < it.digits.length; i++){
+    var cy = _jppLayerY(it, y, i);
+    if (it.accs[i]){
+      p.push('<text x="' + _jppR1(x - 1.0) + '" y="' + _jppR1(cy - 7.0) + '" font-size="12.5" font-weight="500" fill="' + ink +
+             '" text-anchor="end">' + _svgEsc(it.accs[i]) + '</text>');
+    }
+    var nid = i < it.nids.length ? it.nids[i] : -1;
+    var dnAttr = nid >= 0 ? ' data-n="' + nid + '"' : '';
+    p.push('<text x="' + _jppR1(cx) + '" y="' + _jppR1(cy) + '" font-size="20" font-weight="600" fill="' + ink +
+           '" text-anchor="middle"' + dnAttr + '>' + it.digits[i] + '</text>');
+    var octv = it.octs[i];
+    if (octv > 0){
+      var upN = Math.min(octv, 3);
+      for (var k = 0; k < upN; k++)
+        p.push('<circle cx="' + _jppR1(cx) + '" cy="' + _jppR1(cy - 17 - k * JPP.DOT_STEP) + '" r="' + JPP.DOT_R + '" fill="' + ink + '"/>');
+    } else if (octv < 0){
+      var base = i === 0 ? (cy + (it.under ? (8 + it.under * 4.6 + 6) : 12.5)) : (cy + 12.5);
+      var dnN = Math.min(-octv, 3);
+      for (var k2 = 0; k2 < dnN; k2++)
+        p.push('<circle cx="' + _jppR1(cx) + '" cy="' + _jppR1(base + k2 * JPP.DOT_STEP) + '" r="' + JPP.DOT_R + '" fill="' + ink + '"/>');
+    }
+  }
+  if (it.arp){
+    var hasAcc = false;
+    for (i = 0; i < it.accs.length; i++) if (it.accs[i]) hasAcc = true;
+    var xw = x - (hasAcc ? JPP.ACC_W : 0.0) - JPP.ARP_W / 2.0;
+    var yt = _jppLayerY(it, y, _jppTopLayer(it)) - 18.0, yb = y + 2.0;
+    var segn = Math.max(4, Math.floor((yb - yt) / 5.0));
+    var pts = ['M' + _jppR1(xw) + ' ' + _jppR1(yt)];
+    for (var k3 = 0; k3 < segn; k3++){
+      var yy0 = yt + (yb - yt) * (k3 + 0.5) / segn;
+      var dx = (k3 % 2 === 0) ? 1.9 : -1.9;
+      pts.push('L' + _jppR1(xw + dx) + ' ' + _jppR1(yy0));
+    }
+    pts.push('L' + _jppR1(xw) + ' ' + _jppR1(yb));
+    p.push('<path d="' + pts.join(' ') + '" fill="none" stroke="' + ink +
+           '" stroke-width="1.15" stroke-linejoin="round" opacity=".82"/>');
+  }
+  if (drawUnder){
+    for (var l = 0; l < it.under; l++){
+      var yy = y + 8 + l * 4.6;
+      p.push('<line x1="' + _jppR1(x) + '" y1="' + _jppR1(yy) + '" x2="' + _jppR1(x + JPP.DIGIT_W) + '" y2="' + _jppR1(yy) +
+             '" stroke="' + ink + '" stroke-width="1.4"/>');
+    }
+  }
+  if (it.gr && it.gr.length){
+    var topG = _jppLayerY(it, y, _jppTopLayer(it));
+    var stepG = it.gr_step || 11.0;
+    for (var gi = 0; gi < it.gr.length; gi++){
+      var gd = it.gr[gi];
+      var gx = cx - Math.min(13.0, 5.0 + stepG * 0.7) - (it.gr.length - 1 - gi) * stepG;
+      var gy = topG - 13;
+      p.push('<text x="' + _jppR1(gx) + '" y="' + _jppR1(gy) + '" font-size="11" fill="' + ink +
+             '" text-anchor="middle">' + _svgEsc(gd[0]) + '</text>');
+      if (gd[1] > 0) p.push('<circle cx="' + _jppR1(gx) + '" cy="' + _jppR1(gy - 8) + '" r="1.1" fill="' + ink + '"/>');
+      else if (gd[1] < 0) p.push('<circle cx="' + _jppR1(gx) + '" cy="' + _jppR1(gy + 9) + '" r="1.1" fill="' + ink + '"/>');
+      p.push('<path d="M' + _jppR1(gx - 4.5) + ' ' + _jppR1(gy + 2.4) + ' Q' + _jppR1(gx) + ' ' + _jppR1(gy + 5.4) + ' ' +
+             _jppR1(gx + 4.5) + ' ' + _jppR1(gy + 2.4) + '" fill="none" stroke="' + ink + '" stroke-width="0.8"/>');
+    }
+  }
+  if (it.orn){
+    var marks = { trill: 'tr', umordent: '∿', mordent: '∼', turn: '∽' };
+    var mk = marks[it.orn];
+    if (mk){
+      var topO = _jppLayerY(it, y, _jppTopLayer(it));
+      p.push('<text x="' + _jppR1(cx) + '" y="' + _jppR1(topO - 24) + '" font-size="9.5" fill="' + ink +
+             '" text-anchor="middle" font-style="italic">' + mk + '</text>');
+    }
+  }
+  if (it.dot) p.push('<circle cx="' + _jppR1(x + JPP.DIGIT_W + 3.5) + '" cy="' + _jppR1(y - 6) + '" r="2.0" fill="' + ink + '"/>');
+  for (var d = 0; d < it.dashes; d++){
+    var xx = x + JPP.DIGIT_W + (it.dot ? JPP.DOT_W : 0) + d * JPP.DASH_W;
+    p.push('<line x1="' + _jppR1(xx + 2) + '" y1="' + _jppR1(y - 6) + '" x2="' + _jppR1(xx + JPP.DASH_W - 6) + '" y2="' + _jppR1(y - 6) +
+           '" stroke="' + ink + '" stroke-width="1.9"/>');
+  }
+  return p;
+}
+
+/* 返回整段 <svg>；参数默认从 state 读取 */
+function renderJianpuProLocal(opts){
+  opts = opts || {};
+  var raw = opts.notes || state.notes || [];
+  if (!raw.length) return '';
+  var hand = opts.hand || state.handMode || 'both';
+  if (hand !== 'both' && hand !== 'right' && hand !== 'left') hand = 'both';
+  var handSpan = normHandSpan(opts.handSpan || state.handSpan || 12);
+  var sub = state.gridSubdiv || 4;
+  var ts = state.timeSig || { beats: 4, unit: 4 };
+  var beats = ts.beats || 4, unit = ts.unit || 4;
+  var upb = Math.max(sub, Math.round(beats * sub * 4.0 / unit));
+  var keyName = state.keyName || 'C';
+  var tonic = _jppTonic(keyName);
+  if (/m$/.test(String(keyName).trim()) || /min/.test(String(keyName))) tonic = (tonic + 3) % 12;
+  var ink = '#1A1D23', faint = '#A5A9B3', accent = '#2F5BD0', paper = '#FFFFFF';
+  var title = String(state.title || '未命名');
+  if (hand !== 'both'){
+    var suf = hand === 'right' ? '右手分谱' : '左手分谱';
+    title = title.trim() ? (title + ' · ' + suf) : suf;
+  }
+  // 每个音记下原始下标，画进 data-n；三连音 / 五连音按后端口径把 start/dur 规整到拍内
+  var notes = [];
+  for (var ni = 0; ni < raw.length; ni++){
+    var n0 = raw[ni], m = {};
+    for (var k0 in n0) m[k0] = n0[k0];
+    m.midi = Math.round(Number(n0.midi));
+    if (n0.trip && n0.tb !== undefined && n0.tb !== null){
+      var tpos = parseInt(n0.tpos || 0, 10);
+      var base = Math.floor(sub / 3), rem = sub - base * 3;
+      m.start = parseInt(n0.tb, 10) + tpos * base + Math.min(tpos, rem);
+      m.dur = base + (tpos >= 3 - rem ? 1 : 0);
+    } else if (n0.tupl && n0.tb !== undefined && n0.tb !== null){
+      var nt = parseInt(n0.tupl, 10) || 5, tp2 = parseInt(n0.tpos || 0, 10);
+      var b2 = Math.max(1, Math.floor(sub / nt)), r2 = Math.max(0, sub - b2 * nt);
+      m.start = parseInt(n0.tb, 10) + tp2 * b2 + Math.min(tp2, r2);
+      m.dur = b2 + (tp2 < r2 ? 1 : 0);
+    }
+    m._nid = ni;
+    notes.push(m);
+  }
+  var hs = splitHands(notes, handSpan);
+  var right = [], left = [];
+  for (var i = 0; i < notes.length; i++){
+    if (hs[i] === 1) right.push(notes[i]); else left.push(notes[i]);
+  }
+  right.sort(function(a, b){ return a.start - b.start || a.midi - b.midi });
+  left.sort(function(a, b){ return a.start - b.start || a.midi - b.midi });
+  if (hand === 'right') left = [];
+  else if (hand === 'left'){ right = left; left = []; }
+  var twoStaff = hand === 'both';
+  var spanMax = normHandSpan(handSpan);
+  var mR = _jppLayout(right, upb, tonic, true, sub, spanMax);
+  var mL = twoStaff ? _jppLayout(left, upb, tonic, true, sub, spanMax) : [];
+  var nb = Math.max(mR.length, mL.length);
+  if (!nb){ nb = 1; mR = [[]]; if (twoStaff) mL = [[]]; }
+  // 补齐长度，避免后面越界
+  while (mR.length < nb) mR.push([]);
+  while (twoStaff && mL.length < nb) mL.push([]);
+  var W = 1120, ml = 58, mr = 46, avail = W - ml - mr, i, j;
+  var minWs = [];
+  for (i = 0; i < nb; i++) minWs.push(Math.max(_jppBarMinW(mR[i]), twoStaff ? _jppBarMinW(mL[i]) : 0.0));
+  var secArr = _jppSections(mR, twoStaff ? mL : [], 6, 8);
+  var secStart = {}, secLetter = {};
+  for (i = 0; i < secArr.length; i++) if (secArr[i] > 0) secStart[secArr[i]] = 1;
+  var secKeys = Object.keys(secStart).map(Number).sort(function(a, b){ return a - b });
+  secKeys.forEach(function(x, idx){
+    secLetter[x] = idx < 26 ? String.fromCharCode(65 + idx) : String(idx + 1);
+  });
+  var lines = _jppPackLines(minWs, avail, 6, 2, secStart);
+  var bpl = parseInt(state.barsPerLine || 0, 10) || 0;
+  if (bpl >= 1 && bpl <= 32 && minWs.length > bpl){
+    var fixedLines = [], li = 0;
+    while (li < minWs.length){
+      var lj = Math.min(minWs.length, li + bpl), sumw = 0;
+      for (j = li; j < lj; j++) sumw += minWs[j];
+      while (lj > li + 1 && sumw > avail){
+        lj--; sumw -= minWs[lj];
+      }
+      fixedLines.push([li, lj]); li = lj;
+    }
+    lines = fixedLines;
+  }
+  var barGeo = [];
+  lines.forEach(function(ab){
+    var a = ab[0], b = ab[1], total = 0, k;
+    for (k = a; k < b; k++) total += minWs[k];
+    total = total || 1.0;
+    var scale = Math.min(1.65, Math.max(1.0, avail / total));
+    var widths = [];
+    for (k = a; k < b; k++) widths.push(minWs[k] * scale);
+    var used = 0;
+    for (k = 0; k < widths.length; k++) used += widths[k];
+    var extra = avail - used;
+    if (extra > 0) for (k = 0; k < widths.length; k++) widths[k] += extra / widths.length;
+    var x = ml;
+    for (k = 0; k < widths.length; k++){
+      var mi = a + k;
+      barGeo[mi] = { x: x, w: Math.max(minWs[mi], widths[k]) };
+      x += barGeo[mi].w;
+    }
+  });
+  var headerH = title ? 100 : 68;
+  var layoutLines = [];
+  for (var lix = 0; lix < lines.length; lix++){
+    var a0 = lines[lix][0], b0 = lines[lix][1], rItems = [], lItems = [];
+    for (i = a0; i < b0; i++){
+      if (i < mR.length) rItems = rItems.concat(mR[i]);
+      if (twoStaff && i < mL.length) lItems = lItems.concat(mL[i]);
+    }
+    var rv = _jppVoiceOffsets(rItems), lv = _jppVoiceOffsets(lItems);
+    var hasR = rItems.some(function(z){ return !z.rest });
+    var hasL = lItems.some(function(z){ return !z.rest });
+    var top = 8.0 + (hasR ? rv.up : lv.up) + 8;
+    var gap = (twoStaff && hasL) ? (rv.dn + lv.up + 18) : 0;
+    var bot = (twoStaff && hasL) ? lv.dn : (hasR ? rv.dn : (hasL ? lv.dn : 0.0));
+    var lh = top + gap + bot + (gap > 0 ? 26 : 20);
+    layoutLines.push({ a: a0, b: b0, rItems: rItems, lItems: lItems, rv: rv, lv: lv,
+                       hasR: hasR, hasL: hasL, top: top, gap: gap, bot: bot, lh: lh });
+  }
+  var totalH = headerH;
+  layoutLines.forEach(function(L){ totalH += L.lh });
+  totalH += 36;
+  var sig = '1=' + _jppKeyLetter(tonic, keyName) + '　' + beats + '/' + unit + '　♩=' + Math.round(state.bpm || 100);
+  var buf = [];
+  if (title){
+    var fs = title.length <= 18 ? 22 : 19;
+    buf.push('<text x="' + _jppR1(W / 2) + '" y="44" font-size="' + fs + '" font-weight="700" fill="' + ink +
+             '" text-anchor="middle">' + _svgEsc(title) + '</text>');
+    buf.push('<text x="' + _jppR1(W / 2) + '" y="64" font-size="11" fill="' + faint +
+             '" text-anchor="middle" letter-spacing="3">简　谱</text>');
+  }
+  buf.push('<text x="' + ml + '" y="' + (headerH - 14) + '" font-size="13.5" fill="' + ink +
+           '" fill-opacity=".72">' + _svgEsc(sig) + '</text>');
+  buf.push('<text x="' + (W - mr) + '" y="' + (headerH - 14) + '" font-size="10.5" fill="' + faint +
+           '" text-anchor="end" letter-spacing="1">谱刻 PICKSCORE</text>');
+  var tieCarry = { r: {}, l: {} };
+  var y = headerH;
+  for (var li2 = 0; li2 < layoutLines.length; li2++){
+    var L = layoutLines[li2], a = L.a, b = L.b;
+    var yr = y + L.top, yl = yr + L.gap;
+    var hasR = L.hasR, hasL = L.hasL;
+    var twoRows = !!(twoStaff && hasR && hasL && L.gap > 0);
+    var sysTop = hasR ? (yr - L.rv.up - 6) : (yl - L.lv.up - 6);
+    var sysBot = (twoStaff && hasL) ? (yl + L.bot + 6) : (hasR ? (yr + L.bot + 6) : (yl + L.bot + 6));
+    if (twoRows){
+      var mid = (sysTop + sysBot) / 2, kk = Math.min(26, (sysBot - sysTop) / 4);
+      buf.push('<path d="M' + _jppR1(ml - 9) + ' ' + _jppR1(sysTop) + ' C' + _jppR1(ml - 21) + ' ' + _jppR1(sysTop + kk * 0.6) +
+               ', ' + _jppR1(ml - 23) + ' ' + _jppR1(mid - kk * 0.5) + ', ' + _jppR1(ml - 12) + ' ' + _jppR1(mid) +
+               ' C' + _jppR1(ml - 23) + ' ' + _jppR1(mid + kk * 0.5) + ', ' + _jppR1(ml - 21) + ' ' + _jppR1(sysBot - kk * 0.6) +
+               ', ' + _jppR1(ml - 9) + ' ' + _jppR1(sysBot) + '" fill="none" stroke="' + ink + '" stroke-width="1.6"/>');
+    }
+    buf.push('<text x="' + (ml - 28) + '" y="' + _jppR1(sysTop + 12) + '" font-size="10.5" fill="' + faint +
+             '" text-anchor="end">(' + (a + 1) + ')</text>');
+    buf.push('<line x1="' + _jppR1(ml - 1) + '" y1="' + _jppR1(sysTop) + '" x2="' + _jppR1(ml - 1) + '" y2="' + _jppR1(sysBot) +
+             '" stroke="' + ink + '" stroke-width="1.1" opacity=".85"/>');
+    for (var mi2 = a; mi2 < b; mi2++){
+      var bg = barGeo[mi2], rx = bg.x + bg.w;
+      if (mi2 === nb - 1){
+        buf.push('<line x1="' + _jppR1(rx - 7) + '" y1="' + _jppR1(sysTop) + '" x2="' + _jppR1(rx - 7) + '" y2="' + _jppR1(sysBot) +
+                 '" stroke="' + ink + '" stroke-width="1.1"/>');
+        buf.push('<line x1="' + _jppR1(rx - 2) + '" y1="' + _jppR1(sysTop) + '" x2="' + _jppR1(rx - 2) + '" y2="' + _jppR1(sysBot) +
+                 '" stroke="' + ink + '" stroke-width="3.2"/>');
+      } else if (secStart[mi2 + 1]){
+        [0.0, 4.5].forEach(function(dx){
+          buf.push('<line x1="' + _jppR1(rx - dx) + '" y1="' + _jppR1(sysTop) + '" x2="' + _jppR1(rx - dx) + '" y2="' + _jppR1(sysBot) +
+                   '" stroke="' + ink + '" stroke-width="1.2"/>');
+        });
+      } else {
+        buf.push('<line x1="' + _jppR1(rx) + '" y1="' + _jppR1(sysTop) + '" x2="' + _jppR1(rx) + '" y2="' + _jppR1(sysBot) +
+                 '" stroke="' + ink + '" stroke-width="1.1" opacity=".85"/>');
+      }
+    }
+    var rows = [];
+    if (hasR) rows.push({ ms: mR, yy: yr, voff: L.rv.offs, rk: 'r' });
+    if (hasL) rows.push({ ms: mL, yy: yl, voff: L.lv.offs, rk: 'l' });
+    // 曲速记号（rit. / accel.）如果本地条目里有，标在段首上方
+    var tm = state.tempoMarks || null;
+    for (var rrow = 0; rrow < rows.length; rrow++){
+      var row = rows[rrow], yy = row.yy, voff = row.voff, rk = row.rk;
+      var carry = tieCarry[rk] || {};
+      for (var mi3 = a; mi3 < Math.min(b, row.ms.length); mi3++){
+        var items = row.ms[mi3];
+        if (!items || !items.length) continue;
+        var bx = barGeo[mi3].x, bw = barGeo[mi3].w, barStart = mi3 * upb;
+        _jppPlaceBar(items, bx, bw, barStart, upb, sub);
+        if (rk === 'r' && tm && tm[mi3]){
+          buf.push('<text x="' + _jppR1(bx) + '" y="' + _jppR1(sysTop - 26) + '" font-size="12" font-style="italic" fill="' + ink +
+                   '" fill-opacity=".75">' + (tm[mi3] === 'accel' ? 'accel.' : 'rit.') + '</text>');
+        }
+        if (rk === 'r' && secStart[mi3] && secLetter[mi3]){
+          buf.push('<text x="' + _jppR1(bx) + '" y="' + _jppR1(sysTop - 12) + '" font-size="12.5" font-weight="700" fill="' + accent +
+                   '" opacity=".9">' + secLetter[mi3] + '</text>');
+        }
+        var vg = {};
+        items.forEach(function(it){ var v = it.voice || 0; (vg[v] = vg[v] || []).push(it); });
+        var vkeys = Object.keys(vg).map(Number).sort(function(x1, x2){ return x1 - x2 });
+        // 跨小节 / 跨行延音接入
+        vkeys.forEach(function(vi){
+          var vitems = vg[vi], first = vitems[0];
+          if (!first || first.rest || first.digits.length !== 1 || !first.midi.length) return;
+          var m0 = first.midi[0], key = vi + '|' + m0;
+          if (first.tie_from[m0] && carry[key] === undefined){
+            var alt = null;
+            Object.keys(carry).forEach(function(ck){
+              if (alt === null && parseInt(ck.split('|')[1], 10) === m0) alt = ck;
+            });
+            if (alt !== null) key = alt;
+          }
+          if (carry[key] !== undefined && first.tie_from[m0]){
+            var yyv = yy + voff[vi], x2 = _jppCenter(first), y2 = _jppTieY(first, yyv, 0);
+            var pv = carry[key], x1t, y1t;
+            if (pv === null){ x1t = ml + 2.0; y1t = y2; } else { x1t = pv.x; y1t = pv.y; }
+            buf.push('<path d="' + _jppTiePath(x1t, y1t, x2, y2) + '" fill="none" stroke="' + ink +
+                     '" stroke-width="1.2" opacity=".8"/>');
+          }
+        });
+        vkeys.forEach(function(vi){
+          var vitems = vg[vi], yyv = yy + (voff[vi] || 0);
+          vitems.forEach(function(it){
+            var parts = _jppDrawItem(it, yyv, ink, false, accent);
+            for (var q = 0; q < parts.length; q++) buf.push(parts[q]);
+          });
+          _jppBeamRuns(vitems).forEach(function(run){
+            var yy2 = yyv + 8 + run[0] * 4.6;
+            buf.push('<line x1="' + _jppR1(run[1]) + '" y1="' + _jppR1(yy2) + '" x2="' + _jppR1(run[2]) + '" y2="' + _jppR1(yy2) +
+                     '" stroke="' + ink + '" stroke-width="1.4"/>');
+          });
+        });
+        // 三连音 / 五连音 / 七连音上方数字
+        vkeys.forEach(function(vi){
+          var vitems = vg[vi], yyv = yy + (voff[vi] || 0), trips = {}, tupls = {};
+          vitems.forEach(function(it){
+            if (it.trip){ (trips[it.trip] = trips[it.trip] || []).push(it); }
+            if (it.tupl){ var uk = it.tupl + '|' + it.tb; (tupls[uk] = tupls[uk] || []).push(it); }
+          });
+          Object.keys(trips).forEach(function(tk){
+            var grp = trips[tk];
+            if (grp.length < 3) return;
+            grp.sort(function(x1, x2){ return x1.x - x2.x });
+            var mx = (_jppCenter(grp[0]) + _jppCenter(grp[grp.length - 1])) / 2;
+            var up = Math.max.apply(null, grp.map(function(z){ return _jppUpExtent(z) }));
+            buf.push('<text x="' + _jppR1(mx) + '" y="' + _jppR1(yyv - up - 3) + '" font-size="11" font-style="italic" fill="' +
+                     accent + '" text-anchor="middle" opacity=".9">3</text>');
+          });
+          Object.keys(tupls).forEach(function(uk){
+            var nt = parseInt(uk.split('|')[0], 10), grp = tupls[uk];
+            if (grp.length < nt) return;
+            grp.sort(function(x1, x2){ return x1.x - x2.x });
+            var mx = (_jppCenter(grp[0]) + _jppCenter(grp[grp.length - 1])) / 2;
+            var up = Math.max.apply(null, grp.map(function(z){ return _jppUpExtent(z) }));
+            buf.push('<text x="' + _jppR1(mx) + '" y="' + _jppR1(yyv - up - 3) + '" font-size="11" font-style="italic" fill="' +
+                     accent + '" text-anchor="middle" opacity=".9">' + nt + '</text>');
+          });
+        });
+        // 小节内同音延音弧
+        vkeys.forEach(function(vi){
+          var vitems = vg[vi], yyv = yy + (voff[vi] || 0);
+          for (var t1 = 1; t1 < vitems.length; t1++){
+            var pv2 = vitems[t1 - 1], cu = vitems[t1];
+            if (pv2.rest || cu.rest || Math.abs(pv2.end - cu.start) > 1e-6) continue;
+            if (pv2.digits.length !== 1 || cu.digits.length !== 1 || pv2.midi[0] !== cu.midi[0]) continue;
+            buf.push('<path d="' + _jppTiePath(_jppCenter(pv2), _jppTieY(pv2, yyv, 0), _jppCenter(cu), _jppTieY(cu, yyv, 0)) +
+                     '" fill="none" stroke="' + ink + '" stroke-width="1.1" opacity=".8"/>');
+          }
+        });
+        // 更新跨小节延音出口
+        carry = {};
+        vkeys.forEach(function(vi){
+          var vitems = vg[vi], last = vitems[vitems.length - 1];
+          if (!last || last.rest || last.digits.length !== 1) return;
+          var yyv = yy + (voff[vi] || 0);
+          Object.keys(last.tie_to).forEach(function(mk2){
+            if (last.midi.indexOf(Number(mk2)) >= 0) carry[vi + '|' + mk2] = { x: _jppCenter(last), y: _jppTieY(last, yyv, 0) };
+          });
+        });
+      }
+      // 行尾还没落地的延音弧：从线尾画出去，下一行开头接回
+      var xOut = W - mr - 3.0;
+      Object.keys(carry).forEach(function(ck){
+        var pv3 = carry[ck];
+        if (pv3 === null) return;
+        if (pv3.x < xOut - 6.0){
+          buf.push('<path d="' + _jppTiePath(pv3.x, pv3.y, xOut, pv3.y) + '" fill="none" stroke="' + ink +
+                   '" stroke-width="1.2" opacity=".8"/>');
+        }
+        carry[ck] = null;
+      });
+      tieCarry[rk] = carry;
+    }
+    y += L.lh;
+  }
+  var h = Math.max(totalH, 140);
+  return '<svg xmlns="http://www.w3.org/2000/svg" width="' + W + '" height="' + Math.round(h) + '" viewBox="0 0 ' + W + ' ' + Math.round(h) +
+         '" font-family="' + JPP.FONT + '"><rect width="' + W + '" height="' + Math.round(h) + '" fill="' + paper + '"/>' +
+         buf.join('\n') + '</svg>';
+}
+
 /* ---------- 5.6 简谱直接改谱（v0.36.0）
    以前只有五线谱（abcjs）能点音符改，简谱是一整张后端排好的 SVG，点了没反应 ——
    等于「看简谱的人改不了谱」。现在 render_jianpu 给每个数字写了 data-n（它在 notes
@@ -2737,29 +3646,41 @@ function renderJianpuView(force){
   try{
     var barLen0 = Math.max(4, Math.round((state.timeSig && state.timeSig.beats || 4) * 4
                         / (state.timeSig && state.timeSig.unit || 4) * gsub()));
-    var n0 = state.notes.length, parts = new Array(n0 + 3);
+    var n0 = state.notes.length, parts = new Array(n0 + 9);
     parts[0] = (state.keyName || 'C'); parts[1] = barLen0; parts[2] = n0;
+    parts[3] = (state.handMode || 'both'); parts[4] = (state.handSpan || 12);
+    parts[5] = (state.barsPerLine || 0); parts[6] = (state.bpm || 100);
+    parts[7] = (state.title || '');
     for (var i0 = 0; i0 < n0; i0++){
       var q0 = state.notes[i0];
-      parts[i0 + 3] = q0.start + '|' + q0.dur + '|' + q0.midi + '|' + (q0.trip || 0) + '|' + (q0.tupl || 0)
+      parts[i0 + 8] = q0.start + '|' + q0.dur + '|' + q0.midi + '|' + (q0.trip || 0) + '|' + (q0.tupl || 0)
+                      + '|' + (q0.tb || '') + '|' + (q0.tpos || '') + '|' + (q0.fixHand || '')
                       + '|' + (q0.orn || '') + '|' + ((q0.gr || []).join('+'));
     }
     var key0 = parts.join(';');
-    if (renderJianpu._memo && renderJianpu._memo.key === key0){
-      if (box._svgSrc !== renderJianpu._memo.svg){
-        box.innerHTML = renderJianpu._memo.svg;
-        jpResetEls(box);
-        box._svgSrc = renderJianpu._memo.svg;
-      }
+    var svg0;
+    if (renderJianpu._memoPro && renderJianpu._memoPro.key === key0){
+      svg0 = renderJianpu._memoPro.svg;
     } else {
-      var svg0 = renderJianpu(state.notes, state.keyName || 'C', barLen0);
-      renderJianpu._memo = { key: key0, svg: svg0 };
+      // v0.73.0：离线 / 手机端本地结果没有后端 SVG 时，用移植后的专业简谱版式本地生成
+      svg0 = renderJianpuProLocal();
+      renderJianpu._memoPro = { key: key0, svg: svg0 };
+    }
+    if (box._svgSrc !== svg0){
       box.innerHTML = svg0;
       jpResetEls(box);
       box._svgSrc = svg0;
     }
+    bindJpEdit();
     paintJpSel();
   }catch(e){
+    try{
+      var barLen2 = Math.max(4, Math.round((state.timeSig && state.timeSig.beats || 4) * 4
+                          / (state.timeSig && state.timeSig.unit || 4) * gsub()));
+      var simple = renderJianpu(state.notes, state.keyName || 'C', barLen2);
+      box.innerHTML = simple; jpResetEls(box); box._svgSrc = simple; paintJpSel();
+      return;
+    }catch(e2){}
     jpResetEls(box);
     box.innerHTML = '<div class="jp-empty">简谱渲染失败：' + (e.message || e) + '</div>';
   }
@@ -9902,6 +10823,28 @@ function buildMusicXml(notes, opt){
   return xml;
 }
 
+/* v0.73.0：按当前 state 生成离线专业谱面 MusicXML。
+   手机离线版从曲谱库打开旧条目时，条目里没有存 musicxml（以前直接置 null，专业谱面就空了），
+   统一走这里按 notes + 当前调号 / 拍号 / 网格 / 左右手 / 手型跨度重建。 */
+function localMusicXmlForState(handOverride){
+  if (!state.notes || !state.notes.length) return '';
+  var gs = state.gridSubdiv || 4;
+  var ts = state.timeSig || { beats: 4, unit: 4 };
+  var bl = Math.max(4, Math.round((ts.beats || 4) * 4 / (ts.unit || 4) * gs));
+  var hand = handOverride || state.handMode || 'both';
+  try {
+    return buildMusicXml(state.notes, {
+      title: state.title || '未命名', bpm: state.bpm || 100, timeSig: ts, gsub: gs, barLen: bl,
+      fifths: state.keyFifths || 0,
+      keyFlat: (typeof state.keyFifths === 'number') ? (state.keyFifths < 0) : !!state.keyFlat,
+      hand: hand, handSpan: state.handSpan || 12
+    });
+  } catch (e) {
+    console.warn('[谱刻] 本地 MusicXML 生成失败：', e);
+    return '';
+  }
+}
+
 /* 离线 / 手机端没有后端时，左右手切换或手型跨度调整也走本地重排：
    重新生成 ABC + 简谱 + MusicXML，不再只能提示“需要电脑后端”。 */
 function _rebuildLocalScore(){
@@ -9917,13 +10860,7 @@ function _rebuildLocalScore(){
   });
   state.abc = abc;
   state.jianpuSvg = null;
-  try {
-    state.musicxml = buildMusicXml(notes, {
-      title: state.title, bpm: state.bpm, timeSig: ts, gsub: gs, barLen: bl,
-      fifths: state.keyFifths, keyFlat: state.keyFlat, hand: state.handMode || 'both',
-      handSpan: state.handSpan || 12
-    });
-  } catch (e) { console.warn('[谱刻] 本地 MusicXML 重排失败：', e); }
+  state.musicxml = localMusicXmlForState();
   renderScore(abc);
   renderJianpuView();
   if (state.view === 'pro') renderPro();
@@ -10329,7 +11266,7 @@ function _remoteStart(){
   fetch('api/remote/start', { method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/json', 'X-PS-Control': 'local' }, body: JSON.stringify({ port: parseInt(location.port || '8000', 10) || 8000 }) })
     .then(function(r){ return r.json(); })
     .then(function(st){ _remoteRender(st); _remotePoll(150); })
-    .catch(function(){ _remoteRender({ state: 'error', message: '无法调用远程连接接口，请确认电脑端谱刻版本为 v0.72.0 及以上' }); });
+    .catch(function(){ _remoteRender({ state: 'error', message: '无法调用远程连接接口，请确认电脑端谱刻版本为 v0.73.0 及以上' }); });
 }
 function _remoteStop(){
   _remoteStopPoll();
@@ -10849,6 +11786,18 @@ function applyBackendResult(data, title){
   state.musicxml = data.musicxml || null;
   state.timeSig = data.timeSig || { beats: 4, unit: 4 };
   state.jianpuSvg = data.jianpuSvg || null;      // 后端排好的专业简谱
+  /* v0.73.0：手机离线版从本机曲库打开旧条目时，条目里本来就没有 musicxml（只有 abc/notes）。
+     先把条目保存的左右手 / 每行小节数 / 手型跨度对齐到当前界面，再按当前 state 重排 MusicXML，
+     「专业谱面」不再空白；新条目也不再依赖保存大块 MusicXML，打开时现算即可。 */
+  if (BACKEND_OK === false){
+    var _dh0 = (data.hand === 'right' || data.hand === 'left') ? data.hand : 'both';
+    if (_dh0 !== state.handMode) setHandMode(_dh0, true);
+    var _db0 = parseInt(data.barsPerLine || 0, 10) || 0;
+    if (_db0 >= 2 && _db0 <= 12 && _db0 !== (state.barsPerLine || 0)) setJpBars(_db0, true);
+    var _ds0 = normHandSpan(data.handSpan || 12);
+    if (_ds0 !== (state.handSpan || 12)) setHandSpan(_ds0, true);
+  }
+  if (!state.musicxml) state.musicxml = localMusicXmlForState();
   state.lyrics = (typeof data.lyrics === 'string') ? data.lyrics : '';        // v0.39.0 歌词
   state.marks = normMarks(data.marks);                                       // v0.39.0 曲式记号（空 = null）
   state.scoreId = data.scoreId || '';            // 曲谱库 id：改谱时让后端同步库里那份
