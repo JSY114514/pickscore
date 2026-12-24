@@ -1,24 +1,24 @@
 /* 拾谱 PICKSCORE · v0.69.0 手机 PWA Service Worker
    静态资源：先用缓存秒开，同时后台拉新；断网也能看谱 / 本地复音识别 / 真实音色试听 / 跟弹。
    后端接口与分享页一律不拦截（有后端时仍走实时接口）。 */
-const CACHE_NAME = 'pickscore-pwa-v0.69.0';
+const CACHE_NAME = 'pickscore-pwa-v0.70.0';
 const SCOPE = new URL('./', self.location.href).href;
 const ASSETS = [
   SCOPE,
   SCOPE + 'index.html',
-  SCOPE + 'style.css?v=0.69.0',
-  SCOPE + 'hw.js?v=0.69.0',
+  SCOPE + 'style.css?v=0.70.0',
+  SCOPE + 'hw.js?v=0.70.0',
   SCOPE + 'detect-worker.js',
   SCOPE + 'bp-worker.js',
   SCOPE + 'hft-worker.js',
-  SCOPE + 'app.js?v=0.69.0',
+  SCOPE + 'app.js?v=0.70.0',
   SCOPE + 'manifest.webmanifest',
-  SCOPE + 'vendor/abcjs-basic-min.js?v=0.69.0',
+  SCOPE + 'vendor/abcjs-basic-min.js?v=0.70.0',
   /* v0.68.2：verovio（7.4 MB）也预缓存，离线本地识别 / MIDI 都能直接看专业谱面 */
   SCOPE + 'vendor/verovio-toolkit-wasm.js',
-  SCOPE + 'vendor/qrcode.min.js?v=0.69.0',
+  SCOPE + 'vendor/qrcode.min.js?v=0.70.0',
   /* v0.68.0：本地复音识别（onnxruntime-web WASM + Basic Pitch 模型）离线可用 */
-  SCOPE + 'vendor/ort/ort.wasm.min.js?v=0.69.0',
+  SCOPE + 'vendor/ort/ort.wasm.min.js?v=0.70.0',
   SCOPE + 'vendor/ort/ort-wasm-simd.wasm',
   SCOPE + 'vendor/bp/nmp.onnx',
   /* v0.68.2：本地高精度复音识别（Sony hFT-Transformer int4 + onnxruntime-web WebGPU） */
@@ -31,7 +31,9 @@ const ASSETS = [
   SCOPE + 'vendor/ort-webgpu/ort-wasm-simd-threaded.asyncify.wasm',
   SCOPE + 'icons/icon-192.png',
   SCOPE + 'icons/icon-512.png',
-  SCOPE + 'icons/apple-touch-icon.png'
+  SCOPE + 'icons/apple-touch-icon.png',
+  /* v0.70.0：开屏字标字体（DM Serif Display Italic，OFL）随首屏离线可用 */
+  SCOPE + 'fonts/DMSerifDisplay-Italic.ttf'
 ];
 /* v0.69.0：离线真实音色样本（11 音色 × 30 锚点，MP3 共约 7.75 MB；其中 6 种真实钢琴来自 VCSL / Salamander / FreePats 实录），装完即可断网试听 */
 const SAMPLE_T = ['piano', 'epiano', 'strings', 'guzheng', 'musicbox',
