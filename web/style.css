@@ -1790,6 +1790,64 @@ button:focus:not(:focus-visible),a:focus:not(:focus-visible),
 }
 .srv-qr:empty{display:none}
 .srv-lan-hint{margin-top:8px;font-size:11.5px;line-height:1.65;color:var(--muted)}
+.srv-scanbtn{width:100%;min-height:44px;margin-top:10px;justify-content:center;font-size:14px;letter-spacing:.02em}
+.srv-scanbtn[hidden],.srv-scanhint[hidden]{display:none!important}
+.srv-scanhint{margin-top:7px;font-size:11.5px;line-height:1.6;color:var(--muted)}
+.srv-scanhint + .share-lab{margin-top:13px}
+/* v0.70.2 扫码连接电脑：相机画面由原生层铺在 WebView 后面，这里只画扫描框和暗角 */
+html.ps-scanning,body.ps-scanning{background:transparent!important}
+body.ps-scanning::before{display:none!important}
+body.ps-scanning > *:not(#psScanOverlay):not(script){visibility:hidden!important}
+#psScanOverlay{
+  position:fixed;inset:0;z-index:99999;display:flex;flex-direction:column;
+  background:transparent;color:#fff;visibility:visible!important;
+  font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+  -webkit-user-select:none;user-select:none;
+}
+#psScanOverlay[hidden]{display:none!important}
+.ps-scan-top{
+  position:relative;z-index:2;display:flex;align-items:center;justify-content:space-between;gap:10px;
+  padding:calc(14px + env(safe-area-inset-top)) 16px 14px;
+  background:linear-gradient(180deg,rgba(5,12,22,.86),rgba(5,12,22,.58));
+  backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);
+}
+.ps-scan-top b{font-size:15px;font-weight:600;letter-spacing:.04em;white-space:nowrap}
+.ps-scan-top button{
+  appearance:none;border:1px solid rgba(255,255,255,.28);background:rgba(255,255,255,.12);
+  color:#fff;border-radius:999px;padding:8px 13px;font-size:12.5px;line-height:1;min-height:34px;
+  backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);cursor:pointer;
+}
+.ps-scan-top button:active{background:rgba(255,255,255,.24)}
+.ps-scan-top button[hidden]{display:none!important}
+.ps-scan-stage{position:relative;z-index:1;flex:1;min-height:0;display:flex;align-items:center;justify-content:center;overflow:hidden}
+.ps-scan-frame{
+  position:relative;width:min(64vw,260px);aspect-ratio:1/1;border-radius:22px;
+  border:2px solid rgba(255,255,255,.92);
+  box-shadow:0 0 0 9999px rgba(4,10,20,.56),0 0 26px rgba(47,107,255,.45);
+}
+.ps-scan-frame::before,.ps-scan-frame::after{
+  content:"";position:absolute;width:26px;height:26px;border:3px solid #6A9BFF;pointer-events:none;
+}
+.ps-scan-frame::before{left:-3px;top:-3px;border-right:0;border-bottom:0;border-radius:22px 0 0 0}
+.ps-scan-frame::after{right:-3px;bottom:-3px;border-left:0;border-top:0;border-radius:0 0 22px 0}
+.ps-scan-frame .ps-corner{
+  position:absolute;width:26px;height:26px;border:3px solid #6A9BFF;pointer-events:none;
+}
+.ps-scan-frame .ps-corner.tr{right:-3px;top:-3px;border-left:0;border-bottom:0;border-radius:0 22px 0 0}
+.ps-scan-frame .ps-corner.bl{left:-3px;bottom:-3px;border-right:0;border-top:0;border-radius:0 0 0 22px}
+.ps-scan-frame i{
+  position:absolute;left:9%;right:9%;top:0;height:2px;border-radius:2px;
+  background:linear-gradient(90deg,transparent,#8FB6FF,transparent);
+  box-shadow:0 0 12px rgba(106,155,255,.9);
+  animation:psScanLine 2.1s ease-in-out infinite alternate;
+}
+@keyframes psScanLine{from{top:10%}to{top:88%}}
+.ps-scan-hint{
+  position:relative;z-index:2;text-align:center;padding:16px 20px calc(24px + env(safe-area-inset-bottom));
+  font-size:12.5px;line-height:1.6;color:rgba(255,255,255,.9);
+  background:linear-gradient(0deg,rgba(5,12,22,.86),rgba(5,12,22,.36));
+  backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);
+}
 .srv-foot{margin-top:14px;gap:8px;flex-wrap:wrap}
 .srv-foot .btn{flex:1 1 150px;justify-content:center}
 .srv-foot .btn[hidden]{display:none!important}

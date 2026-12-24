@@ -21,9 +21,9 @@ import android.view.View;
 import androidx.core.content.res.ResourcesCompat;
 
 /**
- * 拾谱 PICKSCORE 原生开屏动画（v0.70.0 / v0.70.1 性能优化）
+ * 拾谱 PICKSCORE 原生开屏动画（v0.70.0 设计 / v0.70.1 硬件加速 / v0.70.2 全精灵位图渲染）
  *
- * 与已定稿预览 / PWA / Windows 启动窗共用同一套时间轴（毫秒）：
+ * 与定稿预览 / PWA / Windows 启动窗共用同一套时间轴（毫秒）：
  *   0–980    图标从底部滑入并淡入（淡入 680ms，scale 0.93→1）
  *   220–1320 字标柔焦淡入（blur 4.5→0、scale 0.955→1、字距 0.12→0.17em、淡入 820ms）
  *   1320–2370 静止停留 1.05s（不呼吸）
@@ -31,10 +31,14 @@ import androidx.core.content.res.ResourcesCompat;
  *   2520–3380 字标晚 150ms 追出并淡出
  *   3380+     留白后交给 MainActivity 淡入主界面
  *
- * 性能要点：不再使用整屏软件图层在 CPU 上逐帧重绘阴影 / 高斯模糊。
- * 图标（含圆角与品牌蓝投影）和字标柔焦残影各自预渲染成一张 ARGB 位图，
- * 动画期间只做 GPU 硬件加速的 drawBitmap / drawText + 矩阵变换；
- * 每帧不创建 Paint / BlurMaskFilter / Path，FontMetrics 也只取一次。
+ * 性能要点（v0.70.2）：
+ *   - 背景渐变 + 径向白光一次性烘焙成一张屏幕位图，逐帧只 blit 1 次；
+ *   - 图标（含圆角与品牌蓝投影）预渲染成 ARGB 精灵；
+ *   - 柔焦残影预渲染成 ARGB 位图；
+ *   - 清晰字标逐字符预渲染成带渐变与轻投影的小位图（8 张小图），逐帧不再调用硬件 drawText /
+ *     LinearGradient / shadowLayer，只按当前字距把 8 张小图 drawBitmap 到对应 x；
+ *   - onDraw 里不再创建任何 Paint / Path / Shader / MaskFilter / FontMetrics，全部是已缓存位图的
+ *     硬件加速 drawBitmap + translate/scale/alpha，避免中低端机 GPU 文字阴影与全屏渐变掉帧。
  */
 public class SplashView extends View {
 
@@ -62,12 +66,14 @@ public class SplashView extends View {
     private int viewW, viewH;
 
     private float iconSize, iconRadius, gap, wordSize, wordBoxH;
-    private float groupTop, iconCenterY, wordCenterY, wordBaseline, wordCenterX;
+    private float groupTop, iconCenterY, wordCenterY, wordBaseline;
+    private float wordCenterX;
     private float startY, outY;
     private float wordBaselineLocal;
     private float fmAscent, fmDescent;
 
     // 预渲染位图与一次性缓存对象（onSizeChanged 中创建，onDraw 只读）
+    private Bitmap bgBitmap;
     private Bitmap iconBitmap;
     private Bitmap iconSprite;
     private float iconSpriteW, iconSpriteH;
@@ -75,13 +81,14 @@ public class SplashView extends View {
     private float wordBlurTop;
     private float wordBlurHalfW;
     private float wordBlurPadX;
+    private Bitmap[] glyphSprites;
+    private float glyphPadX, glyphPadY;
 
     private Typeface wordTypeface;
-    private final Paint bgPaint = new Paint();
-    private final Paint glowPaint = new Paint();
     private final Paint iconPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
-    private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint blurSpritePaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+    private final Paint glyphPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+    private final Paint measurePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final float[] charWidths = new float[WORD_TEXT.length()];
 
     private long startTime = 0L;
@@ -111,10 +118,8 @@ public class SplashView extends View {
         iconBitmap = BitmapFactory.decodeResource(context.getResources(), R.drawable.splash_icon);
         wordTypeface = ResourcesCompat.getFont(context, R.font.dm_serif_display_italic);
         if (wordTypeface == null) wordTypeface = Typeface.create(Typeface.SERIF, Typeface.ITALIC);
-        textPaint.setTypeface(wordTypeface);
-        textPaint.setSubpixelText(true);
-        iconPaint.setFilterBitmap(true);
-        blurSpritePaint.setFilterBitmap(true);
+        measurePaint.setTypeface(wordTypeface);
+        measurePaint.setSubpixelText(true);
     }
 
     public void setOnDoneListener(OnDoneListener l) {
@@ -132,6 +137,7 @@ public class SplashView extends View {
     @Override
     protected void onSizeChanged(int w, int h, int oldw, int oldh) {
         super.onSizeChanged(w, h, oldw, oldh);
+        if (w <= 0 || h <= 0) return;
         viewW = w;
         viewH = h;
 
@@ -152,19 +158,32 @@ public class SplashView extends View {
         startY = h + 34f * density - (centerY - groupH / 2f);
         outY = -(34f * density + centerY + groupH / 2f);
 
-        textPaint.setTextSize(wordSize);
-        Paint.FontMetrics fm = textPaint.getFontMetrics();
+        measurePaint.setTextSize(wordSize);
+        Paint.FontMetrics fm = measurePaint.getFontMetrics();
         fmAscent = fm.ascent;
         fmDescent = fm.descent;
         wordBaseline = wordCenterY + wordBoxH / 2f - (fmAscent + fmDescent) / 2f;
         wordBaselineLocal = wordBaseline - wordCenterY;
         for (int i = 0; i < WORD_TEXT.length(); i++) {
-            charWidths[i] = textPaint.measureText(WORD_TEXT, i, i + 1);
+            charWidths[i] = measurePaint.measureText(WORD_TEXT, i, i + 1);
         }
 
-        // 背景：linear-gradient(180deg, #F9FBFF 0%, #F3F8FF 54%, #E9F2FF 100%)
-        bgPaint.setShader(new LinearGradient(
-                0f, 0f, 0f, h, BG_COLORS, BG_STOPS, Shader.TileMode.CLAMP));
+        buildBackground();
+        buildIconSprite();
+        buildWordBlurSprite();
+        buildWordGlyphSprites();
+    }
+
+    /** 背景（线性三段渐变 + 径向白光 + 极淡中心蓝光）一次性烘焙为全屏位图 */
+    private void buildBackground() {
+        if (bgBitmap != null && !bgBitmap.isRecycled()) bgBitmap.recycle();
+        bgBitmap = Bitmap.createBitmap(viewW, viewH, Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(bgBitmap);
+
+        Paint base = new Paint(Paint.DITHER_FLAG);
+        base.setShader(new LinearGradient(
+                0f, 0f, 0f, viewH, BG_COLORS, BG_STOPS, Shader.TileMode.CLAMP));
+        c.drawRect(0f, 0f, viewW, viewH, base);
 
         // 顶部径向白光：radial-gradient(120% 72% at 50% 39%, #FFFFFF 0%, transparent 62%)
         RadialGradient radial = new RadialGradient(
@@ -172,23 +191,25 @@ public class SplashView extends View {
                 new int[]{0xFFFFFFFF, 0x00FFFFFF},
                 new float[]{0f, 0.62f}, Shader.TileMode.CLAMP);
         Matrix m = new Matrix();
-        m.setScale(w * 0.60f, h * 0.36f);
-        m.postTranslate(w / 2f, h * 0.39f);
+        m.setScale(viewW * 0.60f, viewH * 0.36f);
+        m.postTranslate(viewW / 2f, viewH * 0.39f);
         radial.setLocalMatrix(m);
-        glowPaint.setShader(radial);
+        Paint glow = new Paint(Paint.DITHER_FLAG);
+        glow.setShader(radial);
+        c.drawRect(0f, 0f, viewW, viewH, glow);
 
-        // 字标竖向品牌蓝渐变 #6A9BFF 0% → #2F6BFF 48% → #1B4ED6 100%（本地坐标系）
-        textPaint.setColor(Color.WHITE);
-        textPaint.setShader(new LinearGradient(
-                0f, wordBaselineLocal + fmAscent, 0f, wordBaselineLocal + fmDescent,
-                WORD_COLORS, WORD_STOPS, Shader.TileMode.CLAMP));
-        // drop-shadow(0 2px 2px rgba(23,58,150,.22))：硬件加速 Canvas 原生支持文字阴影
-        textPaint.setShadowLayer(2f * density, 0f, 2f * density, 0x38173A96);
-        // 硬件 Canvas 不支持 BlurMaskFilter；柔焦改为预渲染位图（见 buildWordBlurSprite）
-        textPaint.setMaskFilter(null);
-
-        buildIconSprite();
-        buildWordBlurSprite();
+        // 中心极淡蓝氛围光（对应 CSS radial-gradient(46% 26% at 50% 48%, rgba(47,107,255,.055), transparent 72%)）
+        RadialGradient blue = new RadialGradient(
+                0f, 0f, 1f,
+                new int[]{0x0E2F6BFF, 0x002F6BFF},
+                new float[]{0f, 0.72f}, Shader.TileMode.CLAMP);
+        Matrix bm = new Matrix();
+        bm.setScale(viewW * 0.46f, viewH * 0.26f);
+        bm.postTranslate(viewW / 2f, viewH * 0.48f);
+        blue.setLocalMatrix(bm);
+        Paint bluePaint = new Paint(Paint.DITHER_FLAG);
+        bluePaint.setShader(blue);
+        c.drawRect(0f, 0f, viewW, viewH, bluePaint);
     }
 
     /** 一次性把圆角图标 + 品牌蓝投影烘焙成精灵位图，逐帧只 drawBitmap */
@@ -217,7 +238,10 @@ public class SplashView extends View {
         clip.addRoundRect(new RectF(l, t, r, b), iconRadius, iconRadius, Path.Direction.CW);
         c.save();
         c.clipPath(clip);
-        if (iconBitmap != null) c.drawBitmap(iconBitmap, null, new RectF(l, t, r, b), iconPaint);
+        if (iconBitmap != null) {
+            Paint bmp = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG | Paint.DITHER_FLAG);
+            c.drawBitmap(iconBitmap, null, new RectF(l, t, r, b), bmp);
+        }
         c.restore();
     }
 
@@ -227,7 +251,7 @@ public class SplashView extends View {
         float track = 0.12f * wordSize;
         float textW = 0f;
         float[] startWidths = new float[WORD_TEXT.length()];
-        Paint mPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        Paint mPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.DITHER_FLAG);
         mPaint.setTypeface(wordTypeface);
         mPaint.setTextSize(wordSize);
         mPaint.setSubpixelText(true);
@@ -261,6 +285,40 @@ public class SplashView extends View {
         }
     }
 
+    /**
+     * 清晰字标逐字符预渲染：每个字一张带品牌蓝竖向渐变 + 2dp 轻投影的小位图。
+     * 之后逐帧按实时字距（0.12→0.17em）摆放 8 张位图即可，不再每帧 drawText / 设置渐变与阴影。
+     */
+    private void buildWordGlyphSprites() {
+        if (glyphSprites != null) {
+            for (Bitmap b : glyphSprites) {
+                if (b != null && !b.isRecycled()) b.recycle();
+            }
+        }
+        glyphPadX = 10f * density;
+        glyphPadY = 10f * density;
+        int bh = Math.max(1, (int) Math.ceil((fmDescent - fmAscent) + glyphPadY * 2f));
+        float baseY = glyphPadY - fmAscent;
+
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.DITHER_FLAG);
+        p.setTypeface(wordTypeface);
+        p.setTextSize(wordSize);
+        p.setSubpixelText(true);
+        p.setShader(new LinearGradient(
+                0f, baseY + fmAscent, 0f, baseY + fmDescent,
+                WORD_COLORS, WORD_STOPS, Shader.TileMode.CLAMP));
+        p.setShadowLayer(2f * density, 0f, 2f * density, 0x38173A96);
+
+        glyphSprites = new Bitmap[WORD_TEXT.length()];
+        for (int i = 0; i < WORD_TEXT.length(); i++) {
+            int gw = Math.max(1, (int) Math.ceil(charWidths[i] + glyphPadX * 2f));
+            Bitmap bmp = Bitmap.createBitmap(gw, bh, Bitmap.Config.ARGB_8888);
+            Canvas c = new Canvas(bmp);
+            c.drawText(WORD_TEXT, i, i + 1, glyphPadX, baseY, p);
+            glyphSprites[i] = bmp;
+        }
+    }
+
     private static float clamp01(float v) {
         return v < 0f ? 0f : (v > 1f ? 1f : v);
     }
@@ -286,15 +344,13 @@ public class SplashView extends View {
 
     @Override
     protected void onDraw(Canvas canvas) {
-        super.onDraw(canvas);
         if (!started || viewW <= 0 || viewH <= 0) return;
         long now = SystemClock.uptimeMillis();
         if (startTime == 0L) startTime = now;
         float t = (float) (now - startTime);
 
-        // 背景（硬件加速的两个渐变矩形，开销极低）
-        canvas.drawRect(0f, 0f, viewW, viewH, bgPaint);
-        canvas.drawRect(0f, 0f, viewW, viewH, glowPaint);
+        // 背景：整屏位图 1 次 blit（已烘焙全部渐变）
+        if (bgBitmap != null) canvas.drawBitmap(bgBitmap, 0f, 0f, null);
 
         float iconY, wordY, iconScale = 0.93f, iconOp = 0f, wordOp = 0f;
         float wordScale = 1f, wordTrack = 0.17f;
@@ -352,7 +408,7 @@ public class SplashView extends View {
             canvas.restore();
         }
 
-        // ---- 字标 PICKSCORE（硬件加速文字 + 预渲染柔焦残影，逐帧无新对象） ----
+        // ---- 字标 PICKSCORE（柔焦残影位图 + 逐字符预渲染位图，逐帧零文字绘制） ----
         if (wordOp > 0.001f) {
             float track = wordTrack * wordSize;
             float textW = track * (WORD_TEXT.length() - 1);
@@ -369,11 +425,12 @@ public class SplashView extends View {
             }
 
             int alpha = (int) (255 * clamp01(wordOp * wordCrispFactor));
-            if (alpha > 0) {
-                textPaint.setAlpha(alpha);
+            if (alpha > 0 && glyphSprites != null) {
+                glyphPaint.setAlpha(alpha);
                 float x = -textW / 2f;
-                for (int i = 0; i < WORD_TEXT.length(); i++) {
-                    canvas.drawText(WORD_TEXT, i, i + 1, x, wordBaselineLocal, textPaint);
+                float top = wordBaselineLocal + fmAscent - glyphPadY;
+                for (int i = 0; i < glyphSprites.length; i++) {
+                    canvas.drawBitmap(glyphSprites[i], x - glyphPadX, top, glyphPaint);
                     x += charWidths[i] + track;
                 }
             }
@@ -397,8 +454,19 @@ public class SplashView extends View {
     protected void onDetachedFromWindow() {
         super.onDetachedFromWindow();
         doneListener = null;
+        if (bgBitmap != null && !bgBitmap.isRecycled()) bgBitmap.recycle();
+        bgBitmap = null;
         if (iconSprite != null && !iconSprite.isRecycled()) iconSprite.recycle();
+        iconSprite = null;
         if (wordBlurSprite != null && !wordBlurSprite.isRecycled()) wordBlurSprite.recycle();
+        wordBlurSprite = null;
+        if (glyphSprites != null) {
+            for (Bitmap b : glyphSprites) {
+                if (b != null && !b.isRecycled()) b.recycle();
+            }
+            glyphSprites = null;
+        }
         if (iconBitmap != null && !iconBitmap.isRecycled()) iconBitmap.recycle();
+        iconBitmap = null;
     }
 }
