@@ -427,26 +427,9 @@ def publish_pwa(gh: GitHub, ver: str) -> None:
         changed += 1
         log(f"  PWA + {dest}")
     log("手机 PWA 已最新" if changed == 0 else f"手机 PWA 已同步 {changed} 个文件")
-    # v0.67.0：把安卓安装包同步到 gh-pages 稳定地址，手机点「下载 APK」直接下载真正的安装包
-    apk = DIST / f"拾谱PICKSCORE-v{ver}-Android.apk"
-    if apk.exists():
-        dest = "app/download/pickscore-android.apk"
-        local_sha = git_blob_sha(apk)
-        cur = gh.req("GET", f"{API}/contents/{dest}", params={"ref": "gh-pages"})
-        sha_val = cur.json().get("sha") if cur.status_code == 200 else None
-        if sha_val == local_sha:
-            log("gh-pages 安卓安装包已最新")
-        else:
-            body = {"message": f"v{ver} 自动同步安卓安装包 APK",
-                    "content": base64.b64encode(apk.read_bytes()).decode(), "branch": "gh-pages"}
-            if sha_val:
-                body["sha"] = sha_val
-            put = gh.req("PUT", f"{API}/contents/{dest}", json=body, timeout=300)
-            if put.status_code not in (200, 201):
-                raise RuntimeError(f"APK 推送 {dest} 失败 {put.status_code}: {put.text[:200]}")
-            log(f"  APK + {dest} ({apk.stat().st_size:,} B)")
-    else:
-        log(f"未找到安卓安装包 {apk.name}，跳过 gh-pages APK 同步")
+    # v0.70.2：APK 增至 49 MB 后 Contents API / Git Data API 均 422（输入过大），
+    # 改为在 Release 里同时上传固定名资源 pickscore-android.apk，
+    # 网页与 App 内下载统一指向 releases/latest/download/pickscore-android.apk（见 publish_release）。
 
 
 # ---------------- 构建 Windows 安装包 / 便携版 ----------------
@@ -690,6 +673,8 @@ def publish_release(gh: GitHub, ver: str, stats: dict, *, force_upload=False, no
     ]
     if stats.get("apk"):
         desired.append((stats["apk"], f"PICKSCORE-v{ver}-Android.apk"))
+        # 固定名副本：releases/latest/download/pickscore-android.apk 跨版本稳定直链
+        desired.append((stats["apk"], "pickscore-android.apk"))
     existing = {a["name"]: a for a in rel.get("assets", [])}
     to_upload = []
     for local, asset_name in desired:
