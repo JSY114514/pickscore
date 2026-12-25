@@ -75,16 +75,19 @@ function _fetchBin(url){
   });
 }
 
-/* 16 kHz 单声道 → log-mel [T,256]；严格对齐 torchaudio MelSpectrogram：
-   n_fft=2048 / hop=256 / n_mels=256 / pad_mode=constant / norm=slaney / htk mel */
-function _logMel(audio){
+/* 16 kHz 单声道 → log-mel [T,256]；v0.75.0 直接写进 padded，避免整首 feat 再复制一份。
+   每 64 帧让出一次事件循环：取消消息能及时被 Worker 收到，不会卡死在长时间同步 FFT。 */
+async function _logMelInto(audio, out, id){
   var env = _envInit(), fb = env.fb, hann = env.hann, lo = env.lo, hi = env.hi;
   var L = audio.length;
   var T = 1 + Math.floor(L / HOP);
-  var feat = new Float32Array(T * N_MELS);
   var re = new Float32Array(NFFT), im = new Float32Array(NFFT);
   var power = new Float32Array(NBINS);
   for (var t = 0; t < T; t++){
+    if ((t & 63) === 0){
+      if (_cancelId === id) return false;
+      if (t) await new Promise(function(r){ setTimeout(r, 0); });
+    }
     var base = t * HOP - 1024;
     for (var i = 0; i < NFFT; i++){
       var idx = base + i;
@@ -93,14 +96,14 @@ function _logMel(audio){
     }
     _fft(re, im);
     for (var b = 0; b < NBINS; b++) power[b] = re[b] * re[b] + im[b] * im[b];
-    var out = t * N_MELS;
+    var outRow = (MARGIN + t) * N_MELS;
     for (var m = 0; m < N_MELS; m++){
       var sum = 0, k1 = hi[m];
       for (var k = lo[m]; k <= k1; k++) sum += fb[k * N_MELS + m] * power[k];
-      feat[out + m] = Math.log(sum + 1e-8);
+      out[outRow + m] = Math.log(sum + 1e-8);
     }
   }
-  return { feat: feat, T: T };
+  return true;
 }
 
 function _loadSessions(forceWasm){
@@ -155,7 +158,7 @@ function _decodeNotes(on, off, mpe, vel, N){
     var res = [];
     for (var i = 0; i < N; i++){
       var v = arr[i * 88 + pitch];
-      if (v < 0.5) continue;
+      if (v < 128) continue;   /* v0.75.0: 概率存 Uint8（0..255），0.5 → 128 */
       var prev = i > 0 ? arr[(i - 1) * 88 + pitch] : -1;
       var next = i < N - 1 ? arr[(i + 1) * 88 + pitch] : -1;
       if (prev > v || next > v) continue;
@@ -181,7 +184,7 @@ function _decodeNotes(on, off, mpe, vel, N){
       if (oi < ofs.length && ofs[oi].idx > lo) toff = ofs[oi].t;
       var tmpe = null;
       for (var ii = lo + 1; ii < ln; ii++){
-        if (mpe[ii * 88 + j] < 0.5){ tmpe = ii * hopSec; break; }
+        if (mpe[ii * 88 + j] < 128){ tmpe = ii * hopSec; break; }
       }
       var ov;
       if (toff === null && tmpe === null) ov = tn;
@@ -191,7 +194,7 @@ function _decodeNotes(on, off, mpe, vel, N){
       if (!(ov > to)) ov = to + hopSec;
       var v = vel[lo * 88 + j] | 0;
       if (v > 0){
-        notes.push({ startSec: to, durSec: ov - to, midi: j + 21, amp: Math.round(v) / 127 });
+        notes.push({ startSec: to, durSec: ov - to, midi: j + 21, amp: Math.max(1, Math.min(127, Math.round(v))) / 127 });
       }
     }
   }
@@ -199,39 +202,75 @@ function _decodeNotes(on, off, mpe, vel, N){
   return notes;
 }
 
+function _copyProb(src, dst, off, len){
+  for (var i = 0; i < len; i++){
+    var v = src[i];
+    dst[off + i] = v <= 0 ? 0 : (v >= 1 ? 255 : ((v * 255 + 0.5) | 0));
+  }
+}
+function _copyVel(src, dst, off, len){
+  for (var i = 0; i < len; i++){
+    var v = src[i];
+    dst[off + i] = v <= 0 ? 0 : (v >= 255 ? 255 : ((v + 0.5) | 0));
+  }
+}
+
 async function _run(id, audio){
+  if (_cancelId === id){ _post({ type: 'cancelled', id: id }); return; }
   var s = await _loadSessions(false);
+  if (_cancelId === id){ _post({ type: 'cancelled', id: id }); return; }
   var ort = s.ort, sessions = s;
   _post({ type: 'progress', id: id, phase: 'init', done: 0, total: 1, ep: sessions.ep });
-  var mel = _logMel(audio);
-  if (_cancelId === id){ _post({ type: 'cancelled', id: id }); return; }
-  var T = mel.T, feat = mel.feat;
+  var L = audio.length;
+  var T = 1 + Math.floor(L / HOP);
   var N = Math.ceil(T / WIN) * WIN;
   var padded = new Float32Array((N + MARGIN * 2) * N_MELS);
   padded.fill(MINV);
-  padded.set(feat, MARGIN * N_MELS);
-  var onAll = new Float32Array(N * 88), offAll = new Float32Array(N * 88);
-  var mpeAll = new Float32Array(N * 88), velAll = new Int32Array(N * 88);
+  var ok = await _logMelInto(audio, padded, id);
+  if (!ok || _cancelId === id){ _post({ type: 'cancelled', id: id }); return; }
+  /* v0.75.0：帧级概率用 8bit 存，长曲内存从 ~32MB 降到 ~8MB（单段 90s 仅 ~2MB） */
+  var onAll = new Uint8Array(N * 88), offAll = new Uint8Array(N * 88);
+  var mpeAll = new Uint8Array(N * 88), velAll = new Uint8Array(N * 88);
   var nWin = N / WIN;
+  var frameN = WIN * 88;
+  /* 复用同一块 spec（192×256 float ≈ 196KB），避免每窗反复分配/GC */
+  var spec = new Float32Array(N_MELS * (WIN + MARGIN * 2));
   for (var w = 0; w < nWin; w++){
-    if (_cancelId === id){ _post({ type: 'cancelled', id: id }); return; }
+    if (_cancelId === id){
+      onAll = offAll = mpeAll = velAll = padded = null;
+      _post({ type: 'cancelled', id: id }); return;
+    }
     var i0 = w * WIN;
-    var spec = new Float32Array(N_MELS * (WIN + MARGIN * 2));
     for (var f = 0; f < WIN + MARGIN * 2; f++){
       var row = (i0 + f) * N_MELS;
       for (var m = 0; m < N_MELS; m++) spec[m * (WIN + MARGIN * 2) + f] = padded[row + m];
     }
     var fo = await sessions.freq.run({ spec: new ort.Tensor('float32', spec, [1, N_MELS, WIN + MARGIN * 2]) });
+    if (_cancelId === id){
+      onAll = offAll = mpeAll = velAll = padded = null;
+      _post({ type: 'cancelled', id: id }); return;
+    }
     var h = fo.h || fo[Object.keys(fo)[0]];
     var to = await sessions.time.run({ h: h });
+    if (_cancelId === id){
+      onAll = offAll = mpeAll = velAll = padded = null;
+      _post({ type: 'cancelled', id: id }); return;
+    }
     var on = to.onset || to[0], off = to.offset || to[1], mpe = to.mpe || to[2], vel = to.velocity || to[3];
-    var copy = w * WIN * 88;
-    onAll.set(on.data, copy); offAll.set(off.data, copy);
-    mpeAll.set(mpe.data, copy); velAll.set(vel.data, copy);
+    var copy = w * frameN;
+    _copyProb(on.data, onAll, copy, frameN);
+    _copyProb(off.data, offAll, copy, frameN);
+    _copyProb(mpe.data, mpeAll, copy, frameN);
+    _copyVel(vel.data, velAll, copy, frameN);
     _post({ type: 'progress', id: id, phase: 'infer', done: w + 1, total: nWin, ep: sessions.ep });
   }
-  if (_cancelId === id){ _post({ type: 'cancelled', id: id }); return; }
+  if (_cancelId === id){
+    onAll = offAll = mpeAll = velAll = padded = null;
+    _post({ type: 'cancelled', id: id }); return;
+  }
+  padded = null;
   var notes = _decodeNotes(onAll, offAll, mpeAll, velAll, N);
+  onAll = offAll = mpeAll = velAll = null;
   var valid = [];
   for (var q = 0; q < notes.length; q++){
     if (notes[q].startSec < (T - 1) / (SR / HOP) + 0.05) valid.push(notes[q]);
@@ -249,6 +288,7 @@ async function _detect(m){
       try {
         _sessions = null; _sessPromise = null;
         await _loadSessions(true);
+        if (_cancelId === id){ _post({ type: 'cancelled', id: id }); return; }
         await _run(id, audio);
         return;
       } catch (e2){ e = e2; }
