@@ -1940,9 +1940,14 @@ function _bpMakeWorker(){
       }
     } else if (m.type === 'done'){
       _bp.cur = null;
+      /* v0.75.0：任务结束立即释放 Worker（WASM 模型/内存），不再常驻手机内存 */
+      try { w.terminate() } catch (e) {}
+      if (_bp.worker === w) _bp.worker = null;
       cur.resolve(m.notes || []);
     } else if (m.type === 'cancelled'){
       _bp.cur = null;
+      try { w.terminate() } catch (e) {}
+      if (_bp.worker === w) _bp.worker = null;
       var ce = new Error('已取消'); ce.cancelled = true;
       cur.reject(ce);
     } else if (m.type === 'error'){
@@ -1990,6 +1995,48 @@ function _bpResample(audioBuffer, onProgress, rate){
       catch (e) { reject(e); }
     };
     try { oc.startRendering().catch(reject) } catch (e) { reject(e); }
+  });
+}
+
+/* v0.75.0：离线识别优先用 OfflineAudioContext 直接按 22.05 kHz 解码。
+   旧路径用默认 AudioContext（48 kHz）解码 6 分钟双声道，仅 AudioBuffer 就约 138 MB；
+   在 6GB 手机上叠加 hFT 的整曲数组极易触发内存压力卡死。22.05 kHz 足够两个本地模型，
+   解码内存直接降到约 1/2，再由 _bpResample 转成 16 kHz（hFT）/ 22.05 kHz（Basic Pitch）。 */
+function _downmixToMono(ab){
+  try {
+    if (!ab || ab.numberOfChannels <= 1) return ab;
+    var OAC = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+    if (!OAC) return ab;
+    var oc = new OAC(1, 1, ab.sampleRate);
+    var mono = oc.createBuffer(1, ab.length, ab.sampleRate);
+    var out = mono.getChannelData(0), nch = ab.numberOfChannels;
+    for (var c = 0; c < nch; c++){
+      var d = ab.getChannelData(c), k = 1 / nch;
+      for (var i = 0; i < ab.length; i++) out[i] += d[i] * k;
+    }
+    return mono;
+  } catch (e) { return ab; }
+}
+function _decodeAudioForRecognize(file, setCtx){
+  return file.arrayBuffer().then(function(buf){
+    var OAC = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+    function fallbackDecoder(b){
+      var AC = window.AudioContext || window.webkitAudioContext;
+      var ac = new AC();
+      if (setCtx) setCtx(ac);
+      return ac.decodeAudioData(b);
+    }
+    if (OAC){
+      var copy = null;
+      try {
+        copy = buf.slice(0);   /* OAC 解码失败时回退默认 AudioContext（保留一份压缩字节，体积小） */
+        var oc = new OAC(1, 1, 22050);
+        if (setCtx) setCtx(oc);
+        return oc.decodeAudioData(buf).then(_downmixToMono, function(){ return fallbackDecoder(copy); }).then(_downmixToMono);
+      } catch (e) {}
+      return fallbackDecoder(copy || buf).then(_downmixToMono);
+    }
+    return fallbackDecoder(buf).then(_downmixToMono);
   });
 }
 
@@ -2085,6 +2132,9 @@ function _bpQuantize(rawNotes){
    Basic Pitch；16 kHz log-mel 特征在 Worker 内用 JS 计算，推理走 onnxruntime-web
    WebGPU（不支持 WebGPU 的设备不硬跑 WASM 慢速模式，直接回退 Basic Pitch）。 */
 var HFT_AUTO_MAX_SEC = 90;
+/* v0.75.0：高精度长曲按 90 秒一段跑，同一 Worker 复用模型、段间释放大数组；
+   主线程严格限制单段内存峰值，取消时 terminate 整个 Worker，不再把手机拖死。 */
+var HFT_CHUNK_SEC = 90, HFT_CHUNK_OV = 1.0, HFT_KEEP_OV = 0.5, HFT_SR = 16000;
 var _hft = { worker: null, seq: 0, cur: null, gpu: null };
 
 function _hftHasWebGPU(){
@@ -2099,6 +2149,10 @@ function _hftHasWebGPU(){
   return _hft.gpu;
 }
 
+function _hftReleaseWorker(){
+  if (_hft.worker){ try { _hft.worker.terminate() } catch (e) {} _hft.worker = null; }
+}
+
 function _hftMakeWorker(){
   if (_hft.worker) return _hft.worker;
   var w = new Worker('./hft-worker.js');
@@ -2109,44 +2163,28 @@ function _hftMakeWorker(){
       /* Worker 报告实际回退到 WASM：太慢，不硬等，直接放弃改用 Basic Pitch */
       if (m.phase === 'init' && m.ep && m.ep !== 'webgpu'){
         _hft.cur = null;
-        try { w.terminate() } catch (e) {}
-        if (_hft.worker === w) _hft.worker = null;
+        _hftReleaseWorker();
         cur.reject(new Error('WebGPU 初始化失败，未启用慢速 WASM 高精度模式'));
         return;
       }
-      if (cur.onProgress){
-        var epTxt = m.ep === 'webgpu' ? 'WebGPU' : 'CPU';
-        if (m.phase === 'init') cur.onProgress(0.16, '加载本地高精度模型（hFT / ' + epTxt + '）…');
-        else if (m.total > 0){
-          var frac = Math.max(0, Math.min(1, m.done / m.total));
-          var left = '';
-          if (m.done > 0 && cur.t0){
-            var el = (Date.now() - cur.t0) / 1000;
-            var rem = Math.max(0, Math.round(el / m.done * (m.total - m.done)));
-            if (rem > 0) left = '，约剩 ' + (rem >= 60 ? Math.floor(rem / 60) + ' 分 ' + (rem % 60) + ' 秒' : rem + ' 秒');
-          }
-          cur.onProgress(0.18 + 0.64 * frac,
-            '本地高精度复音识别（hFT · ' + epTxt + '）' + m.done + '/' + m.total + ' 段' + left + '…');
-        }
-      }
+      if (cur.onEvent) cur.onEvent(m);
     } else if (m.type === 'done'){
       _hft.cur = null;
-      cur.resolve(m.notes || []);
+      cur.resolve({ notes: m.notes || [], frames: m.frames || 0, windows: m.windows || 0, ep: m.ep || '' });
     } else if (m.type === 'cancelled'){
       _hft.cur = null;
+      _hftReleaseWorker();
       var ce = new Error('已取消'); ce.cancelled = true;
       cur.reject(ce);
     } else if (m.type === 'error'){
       _hft.cur = null;
-      try { w.terminate() } catch (e) {}
-      if (_hft.worker === w) _hft.worker = null;
+      _hftReleaseWorker();
       cur.reject(new Error(m.message || '本地高精度识别失败'));
     }
   };
   w.onerror = function(e){
     var cur = _hft.cur; _hft.cur = null;
-    try { w.terminate() } catch (_) {}
-    if (_hft.worker === w) _hft.worker = null;
+    _hftReleaseWorker();
     if (cur) cur.reject(new Error((e && e.message) || '高精度识别线程启动失败'));
   };
   _hft.worker = w;
@@ -2155,30 +2193,114 @@ function _hftMakeWorker(){
 
 function hftAbort(){
   var cur = _hft.cur; _hft.cur = null;
-  if (_hft.worker){ try { _hft.worker.terminate() } catch (e) {} _hft.worker = null; }
+  if (_hft.worker){
+    try { _hft.worker.postMessage({ type: 'cancel', id: cur ? cur.id : -1 }); } catch (e) {}
+    _hftReleaseWorker();
+  }
   if (cur){ var e = new Error('已取消'); e.cancelled = true; cur.reject(e); }
   return !!cur;
 }
 
-function hftDetectRaw(audioBuffer, onProgress, isCancelled){
-  return _bpResample(audioBuffer, onProgress, 16000).then(function(data){
+/* 切段：核心 90s 一段，段前/段后各留 0.5s 上下文，相邻段只保留「核心 + 半个交界」，
+   跨段音符由前一段保留起点、后一段提供右上下文，避免交界处漏音/重复。 */
+function _hftChunkList(totalSamples){
+  var dur = totalSamples / HFT_SR;
+  var list = [];
+  if (dur <= HFT_CHUNK_SEC + 0.001){
+    list.push({ s: 0, e: totalSamples, keepS: 0, keepE: dur, off: 0, idx: 0, total: 1 });
+    return list;
+  }
+  for (var cs = 0; cs < dur - 0.001; cs += HFT_CHUNK_SEC){
+    var coreEnd = Math.min(dur, cs + HFT_CHUNK_SEC);
+    var isLast = coreEnd >= dur - 0.001;
+    var s = Math.max(0, Math.floor(cs * HFT_SR));
+    var e = Math.min(totalSamples, Math.ceil((coreEnd + (isLast ? 0 : HFT_CHUNK_OV)) * HFT_SR));
+    var keepS = cs > 0.001 ? cs + HFT_KEEP_OV : 0;
+    var keepE = isLast ? dur : coreEnd + HFT_KEEP_OV;
+    list.push({ s: s, e: e, keepS: keepS, keepE: keepE, off: cs, idx: list.length, total: 0 });
+  }
+  for (var i = 0; i < list.length; i++) list[i].total = list.length;
+  return list;
+}
+
+function _hftRunChunk(samples, meta, onProgress, isCancelled, t0){
+  return new Promise(function(resolve, reject){
     if (isCancelled && isCancelled()){
-      var ce = new Error('已取消'); ce.cancelled = true; throw ce;
+      var ce0 = new Error('已取消'); ce0.cancelled = true; reject(ce0); return;
     }
-    if (onProgress) onProgress(0.15, '加载本地高精度模型（hFT / WebGPU）…');
-    return new Promise(function(resolve, reject){
-      var w;
-      try { w = _hftMakeWorker(); } catch (e) { reject(e); return; }
-      var id = ++_hft.seq;
-      _hft.cur = { id: id, resolve: resolve, reject: reject, onProgress: onProgress, t0: Date.now() };
-      try {
-        w.postMessage({ type: 'detect', id: id, data: data }, [data.buffer]);
-      } catch (e) {
-        _hft.cur = null;
-        reject(e);
+    var w;
+    try { w = _hftMakeWorker(); } catch (e) { reject(e); return; }
+    var id = ++_hft.seq;
+    var chunkTxt = meta.total > 1 ? (' · 第 ' + (meta.idx + 1) + '/' + meta.total + ' 段') : '';
+    var cur = {
+      id: id, resolve: resolve, reject: reject,
+      onEvent: function(m){
+        if (!onProgress) return;
+        var epTxt = m.ep === 'webgpu' ? 'WebGPU' : 'CPU';
+        if (m.phase === 'init'){
+          onProgress(0.16, '加载本地高精度模型（hFT / ' + epTxt + '）' + chunkTxt + '…');
+          return;
+        }
+        if (!(m.total > 0)) return;
+        var localFrac = Math.max(0, Math.min(1, m.done / m.total));
+        var frac = (meta.idx + localFrac) / meta.total;
+        var left = '';
+        if (frac > 0.01 && t0){
+          var el = (Date.now() - t0) / 1000;
+          var rem = Math.max(0, Math.round(el / frac * (1 - frac)));
+          if (rem > 0) left = '，约剩 ' + (rem >= 60 ? Math.floor(rem / 60) + ' 分 ' + (rem % 60) + ' 秒' : rem + ' 秒');
+        }
+        onProgress(0.18 + 0.64 * frac,
+          '本地高精度复音识别（hFT · ' + epTxt + '）' + chunkTxt +
+          ' ' + m.done + '/' + m.total + ' 窗' + left + '…');
       }
-    });
-  });
+    };
+    _hft.cur = cur;
+    try {
+      if (meta.s === 0 && meta.e === samples.length){
+        w.postMessage({ type: 'detect', id: id, data: samples }, [samples.buffer]);
+      } else {
+        var chunk = samples.subarray(meta.s, meta.e).slice();
+        w.postMessage({ type: 'detect', id: id, data: chunk }, [chunk.buffer]);
+      }
+    } catch (e) {
+      if (_hft.cur === cur) _hft.cur = null;
+      _hftReleaseWorker();
+      reject(e);
+    }
+  }).then(function(ret){ return (ret && ret.notes) || []; });
+}
+
+async function hftDetectRaw(audioBuffer, onProgress, isCancelled){
+  var data = await _bpResample(audioBuffer, onProgress, HFT_SR);
+  if (isCancelled && isCancelled()){ var ce = new Error('已取消'); ce.cancelled = true; throw ce; }
+  if (onProgress) onProgress(0.15, '加载本地高精度模型（hFT / WebGPU）…');
+  var totalDur = data.length / HFT_SR;
+  var chunks = _hftChunkList(data.length);
+  var t0 = Date.now(), all = [];
+  try {
+    for (var i = 0; i < chunks.length; i++){
+      if (isCancelled && isCancelled()){ var ce1 = new Error('已取消'); ce1.cancelled = true; throw ce1; }
+      if (chunks.length > 1 && onProgress){
+        onProgress(0.16, '高精度长曲分段处理（' + (i + 1) + '/' + chunks.length + '），耗时较长，可随时取消…');
+      }
+      var notes = await _hftRunChunk(data, chunks[i], onProgress, isCancelled, t0);
+      if (isCancelled && isCancelled()){ var ce2 = new Error('已取消'); ce2.cancelled = true; throw ce2; }
+      var m = chunks[i];
+      for (var k = 0; k < notes.length; k++){
+        var nt = notes[k];
+        var absStart = m.off + nt.startSec;
+        if (absStart < m.keepS - 1e-6 || absStart >= m.keepE - 1e-6) continue;
+        if (!(nt.durSec > 0)) continue;
+        all.push({ startSec: absStart, durSec: Math.min(nt.durSec, Math.max(0.01, totalDur - absStart)),
+                   midi: nt.midi, amp: nt.amp });
+      }
+    }
+    all.sort(function(a, b){ return a.startSec - b.startSec || a.midi - b.midi });
+    return all;
+  } finally {
+    _hftReleaseWorker();
+  }
 }
 
 async function detectAudio(audioBuffer, onProgress, isCancelled){
@@ -2192,6 +2314,9 @@ async function detectAudio(audioBuffer, onProgress, isCancelled){
      长曲（6 分钟在弱 GPU 上要十几分钟）自动走基本音高快速模型，也可以手动强制 hFT。 */
   var wantHft = gpu && (mode === 'hft' || dur <= HFT_AUTO_MAX_SEC);
   if (wantHft){
+    if (mode === 'hft' && dur > HFT_AUTO_MAX_SEC && onProgress){
+      onProgress(0.13, '强制高精度长曲将分 ' + _hftChunkList(Math.ceil(dur * HFT_SR)).length + ' 段识别，耗时较长，可随时取消…');
+    }
     try {
       var hraw = await hftDetectRaw(audioBuffer, onProgress, isCancelled);
       if (isCancelled && isCancelled()){ var ch = new Error('已取消'); ch.cancelled = true; throw ch; }
@@ -10804,17 +10929,31 @@ function cancelActiveJob(msg){
   JOB.seq++;
   var c = JOB.cur;
   JOB.cur = null;
+  var cancelledQueued = false;
   if (c){
     c.ctl.cancelled = true;
     if (c.ctl.xhr){ try{ c.ctl.xhr.abort() }catch(e){} c.ctl.xhr = null; }
     if (c.abort){ try{ c.abort() }catch(e){} }
-    if (c.item && c.item.status === 'running') c.item.status = 'cancelled';
+    if (c.item && c.item.status === 'running'){
+      c.item.status = 'cancelled';
+      cancelledQueued = true;
+    }
     /* v0.68.0：本地识别任务没有后端作业号，不需要也不应该去 POST /api/cancel */
     if (!c.job || String(c.job).indexOf('local') !== 0) postCancel(c.job);
+  }
+  /* v0.75.0：关键修复 —— 取消后立刻释放队列锁。旧逻辑只把 item.status 改成 cancelled，
+     renderQueue 因此不再显示「正在转谱」，但 JOB.running 仍指向它，pumpQueue 以为还有任务
+     在跑，之后所有新文件都被静默挡住（重启页面/APP 前一直无法转谱）。
+     旧流程的 finally 会检查 JOB.running === next，不会误清新任务。 */
+  if (JOB.running && (cancelledQueued || !c || JOB.running.status !== 'running')){
+    if (JOB.running.status === 'running') JOB.running.status = 'cancelled';
+    JOB.running = null;
+    cancelledQueued = true;   /* 即便 JOB.cur 已丢，也要放行队列 / 让下一份能开始 */
   }
   stopPipe();
   showCancelBtn(false);
   if (typeof renderQueue === 'function') renderQueue();
+  if (cancelledQueued) setTimeout(function(){ try { pumpQueue() } catch (e) {} }, 0);
   if (c && msg !== false){
     var mySeq = JOB.seq;
     setProgress(0, msg || '已取消 · 可以重新选文件了');
@@ -12270,6 +12409,20 @@ function _qUp(){
     }
   }
 }
+/* v0.75.0：WebView/页面卸载时强制停掉本地 Worker 并放掉队列锁，
+   防止一打开新页面/重新进 APP 就还挂着上一轮的内存或任务。 */
+window.addEventListener('pagehide', function(){
+  try {
+    var localActive = !!(JOB.cur && String(JOB.cur.job || '').indexOf('local') === 0);
+    if (localActive) JOB.seq++;
+    try { bpAbort(); } catch (e) {}
+    if (localActive){
+      if (JOB.running){ JOB.running.status = 'cancelled'; JOB.running = null; }
+      JOB.cur = null;
+    }
+  } catch (e) {}
+});
+
 function initJobQueueUI(){
   var box = document.getElementById('jobQueue');
   if (!box || box._qBound) return;
@@ -12316,7 +12469,10 @@ function enqueueAudioFile(file){
   return p;
 }
 function pumpQueue(){
-  if (JOB.running) return;
+  /* v0.75.0：只把真正 running 的任务当锁；已取消/已结束但没来得及清掉的残留
+     不能再锁死队列（否则界面没有任何任务，却永远转不了谱）。 */
+  if (JOB.running && JOB.running.status === 'running') return;
+  if (JOB.running) JOB.running = null;
   var next = null;
   while (JOB.queue.length){
     var cand = JOB.queue.shift();
@@ -12344,10 +12500,14 @@ function pumpQueue(){
       }, 6000);
     }
   }).then(function(){
-    if (JOB.running === next) JOB.running = null;
+    var wasCurrent = (JOB.running === next);
+    if (wasCurrent) JOB.running = null;
     if (JOB.cur && JOB.cur.item === next){ JOB.cur = null; showCancelBtn(false); }
-    stopPipe();
-    renderQueue();
+    /* v0.75.0：用户已取消并放走队列后，旧任务晚到的收尾不能停掉新任务的灯带 */
+    if (wasCurrent){
+      stopPipe();
+      renderQueue();
+    }
     setTimeout(pumpQueue, 40);
   });
 }
@@ -12425,15 +12585,15 @@ async function runAudioItem(item){
     var mySeqL = JOB.seq;
     var ctlL = { xhr: null, cancelled: false };
     var jobL = 'local' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
-    JOB.cur = { job: jobL, ctl: ctlL, abort: function(){ try { bpAbort() } catch (e) {} }, item: item };
+    var tmpL = null;
+    var closeDec = function(){ try { if (tmpL && tmpL.close) tmpL.close() } catch (e) {} tmpL = null; };
+    JOB.cur = { job: jobL, ctl: ctlL, item: item,
+                 abort: function(){ try { bpAbort() } catch (e) {} closeDec(); } };
     showCancelBtn(true);
     var staleL = function(){ return mySeqL !== JOB.seq || ctlL.cancelled || item.status === 'cancelled' };
-    var tmp = null;
     try {
       setProgress(0.06, '解码音频…');
-      var AC = window.AudioContext || window.webkitAudioContext;
-      tmp = new AC();
-      var ab = await tmp.decodeAudioData(await file.arrayBuffer());
+      var ab = await _decodeAudioForRecognize(file, function(ac){ tmpL = ac; });
       if (staleL()) return { cancelled: true };
       drawWave(ab);
       setProgress(0.12, '本地识别（高精度模型首次加载稍慢）…');
@@ -12450,7 +12610,7 @@ async function runAudioItem(item){
       throw e;
     } finally {
       if (JOB.cur && JOB.cur.job === jobL){ JOB.cur = null; showCancelBtn(false); }
-      try { if (tmp && tmp.close) tmp.close() } catch (e) {}
+      closeDec();
     }
   }
 }
