@@ -1203,7 +1203,8 @@ def _repeat_sign(buf, x, kind, ink, sys_top, sys_bot, centers):
 def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
                   title="", two_staff=True, split=58, theme=None, page_height=0, sub=4,
                   chords=None, tempo_marks=None, hand="both", bars_per_line=0,
-                  hand_span=0, finger=False, lyrics="", marks=None, hands=None):
+                  hand_span=0, finger=False, lyrics="", marks=None, hands=None,
+                  ensemble=1):
     """notes: [{'start':16分单位,'dur':16分单位,'midi':int,'vel':int}] → SVG 字符串。
     page_height > 0 时按该高度分页，返回 SVG 字符串列表（每页一张，A4 打印用）。
 
@@ -1214,6 +1215,8 @@ def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
     右手 1 拇指→5 小指，左手反过来；遵循手型跨度与 1·3·5 指法习惯）。
     lyrics（v0.39.0）：歌词字符串，按规则拆 token 对齐到旋律声部（见 _parse_lyrics）。
     marks（v0.39.0）：反复线 / 跳房子 / D.S.·Coda 等曲式记号（见 _norm_marks）。
+    ensemble（v0.78.0）：1（默认）= 严格按五线谱双行翻译，每只手 1 行；2 / 3 = 用户主动
+    开启「多手联弹」后每手最多拆 2 / 3 行（单行分谱同样适用）。
     """
     # v0.36.0：给每个音记下它在 notes 里的下标，画进 SVG 的 data-n，
     # 前端点简谱上的数字就能直接选中那个音去改（不用再切到五线谱）。
@@ -1296,7 +1299,14 @@ def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
         right, left = left, []
 
     _span = HM.norm_span(hand_span)       # v0.42.0：宽和弦赶琶音（简谱 / ABC / XML 同一判据）
-    _vmax = 1 if two_staff else VOICE_MAX   # v0.76.0：双手合谱固定右手一行 + 左手一行
+    try:
+        _ens = int(ensemble or 1)
+    except (TypeError, ValueError):
+        _ens = 1
+    _ens = max(1, min(VOICE_MAX, _ens))
+    # v0.78.0：默认严格 1 行/手（双手合谱 = 右手一行 + 左手一行，单手分谱 = 一行）；
+    # 只有用户在独立「多手联弹」板块主动选择 2/3 行时才拆多声部。
+    _vmax = 1 if _ens <= 1 else _ens
     mR = _layout(right, upb, tonic, sub=sub, span_max=_span, max_voices=_vmax)
     mL = _layout(left, upb, tonic, sub=sub, span_max=_span, max_voices=_vmax) if two_staff else []
     nb = max(len(mR), len(mL))
@@ -1456,7 +1466,7 @@ def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
             buf.append(f'<text x="{width/2:.1f}" y="44" font-size="{fs}" font-weight="700" fill="{ink}" '
                        f'text-anchor="middle">{_esc(title)}</text>')
             buf.append(f'<text x="{width/2:.1f}" y="64" font-size="11" fill="{faint}" text-anchor="middle" '
-                       f'letter-spacing="3">简　谱</text>')
+                       f'letter-spacing="3">简　谱{" · 多手联弹（每手 %d 行）" % _ens if _ens > 1 else ""}</text>')
         if is_first:
             buf.append(f'<text x="{ml}" y="{header_h-14}" font-size="13.5" fill="{ink}" fill-opacity=".72">'
                        f'{_esc(sig)}</text>')
@@ -1799,8 +1809,9 @@ def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
 
     # ---- 组装每页 SVG ----
     def wrap(buf, h):
+        _jp_layout = ("ensemble-%d" % _ens) if _ens > 1 else "std-v2"
         head = (f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{h:.0f}" '
-                f'viewBox="0 0 {width} {h:.0f}" font-family="{FONT}">'
+                f'viewBox="0 0 {width} {h:.0f}" data-jp-layout="{_jp_layout}" font-family="{FONT}">'
                 f'<rect width="{width}" height="{h:.0f}" fill="{paper}"/>')
         return head + "\n".join(buf) + '</svg>'
 

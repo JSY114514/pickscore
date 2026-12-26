@@ -1195,6 +1195,41 @@ body.standalone .work{padding-top:18px}
   .tools .tgroup:nth-child(2)>#btnJpPub{grid-column:1/-1;justify-content:center}
 }
 
+/* ===================== v0.78.0 多手联弹 · 简谱独立可选板块 ===================== */
+#btnJpEnsemble{transition:border-color .15s,background .15s,color .15s}
+#btnJpEnsemble.on{border-color:rgba(111,227,196,.55);color:#BFF5E4;background:rgba(111,227,196,.13)}
+.jpens-dlg{width:min(600px,100%)}
+.jpens-opts{display:flex;flex-direction:column;gap:8px;margin:12px 0 4px}
+.jpens-opt{
+  display:flex;align-items:flex-start;gap:11px;padding:12px 13px;border-radius:12px;
+  border:1px solid var(--line);background:rgba(255,255,255,.025);cursor:pointer;
+  transition:border-color .15s,background .15s;
+}
+.jpens-opt:hover{border-color:rgba(111,227,196,.35);background:rgba(111,227,196,.05)}
+.jpens-opt input{margin:3px 0 0;accent-color:#6FE3C4;flex:none;width:16px;height:16px}
+.jpens-opt:has(input:checked){border-color:rgba(111,227,196,.62);background:rgba(111,227,196,.1)}
+.jpens-opt span{display:flex;flex-direction:column;gap:4px;min-width:0}
+.jpens-opt b{font-size:13.5px;font-weight:600;color:var(--ink)}
+.jpens-opt em{font-style:normal;font-size:12px;line-height:1.6;color:var(--muted)}
+.jpens-foot{margin-top:12px}
+.jpens-foot .btn{padding:10px 16px;font-size:13px;border-radius:11px}
+.jpens-btns{display:inline-flex;gap:8px;flex:none}
+.jpens-btns .btn:last-child{
+  background:linear-gradient(135deg,rgba(111,227,196,.88),rgba(140,180,255,.88));
+  color:#06111A;border:0;font-weight:500;
+}
+.jpens-cur{font-size:12px;color:var(--muted);min-width:0}
+@media(max-width:560px){
+  .jpens-foot{flex-direction:column;align-items:stretch;gap:10px}
+  .jpens-btns .btn{flex:1}
+  .jpens-cur{text-align:left}
+}
+@media(max-width:640px){
+  /* 手机工具栏第 2 组是两列网格：多手联弹 / 歌词·反复按钮横跨两列 */
+  .tools .tgroup:nth-child(2)>#btnJpPub,
+  .tools .tgroup:nth-child(2)>#btnJpEnsemble{grid-column:1/-1;justify-content:center}
+}
+
 /* v0.41.0：转谱任务队列 */
 .jobqueue{display:none;margin:14px 24px 0;padding:10px 12px;border-radius:14px;
   background:rgba(255,255,255,.025);border:1px solid rgba(255,255,255,.08)}

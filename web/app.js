@@ -610,6 +610,9 @@ var state = {
   // 左手低音区在简谱里会堆成「点墙」，所以右手分谱 / 左手分谱各出一张。
   handMode: 'both',
   barsPerLine: 0,    // v0.27.0 简谱每行固定小节数（0 = 自动按版心平衡）
+  // v0.78.0 简谱版式：1 = 标准按五线谱双行翻译（右手一行 + 左手一行，单手一行）；
+  // 2 / 3 = 用户主动开启「多手联弹」，每手最多拆 2 / 3 行。
+  jpEnsemble: 1,
   handSpan: 12,      // v0.34.1 手型跨度：极限半音数（12 = 一个八度，1·3·5 指法）
   finger: true,      // v0.35.0 指法标注：简谱数字上方标 1–5 指（右手 1 拇指→5 小指，左手反过来）
   lyrics: '',        // v0.39.0 歌词（空白分词，一字一音；- 延音 / _ 跳过 / | 跳下一小节）
@@ -685,6 +688,81 @@ function switchJpBars(v){
   }
   if (!state.notes || !state.notes.length) return;
   rebuildScore(v ? ('简谱改为每行 ' + v + ' 小节…') : '简谱改回自动分行…');
+}
+
+/* ---------- v0.78.0 多手联弹（独立可选板块） ----------
+   默认 1 = 标准版式：简谱严格按五线谱大谱表翻译（右手一行 + 左手一行，单手分谱一行），
+   不再自动按多声部拆成 3 / 4 行。只有用户点「多手联弹」面板主动选 2 或 3，
+   才把同手重叠的声部另起一行（每手最多 2 / 3 行）。选择记在本地，重启后保持。 */
+function normJpEnsemble(v){
+  v = parseInt(v, 10) || 1;
+  return v < 1 ? 1 : (v > 3 ? 3 : v);
+}
+function jpEnsembleMark(ens){
+  ens = normJpEnsemble(ens);
+  return ens > 1 ? ('data-jp-layout="ensemble-' + ens + '"') : 'data-jp-layout="std-v2"';
+}
+function jpSvgMatchesLayout(svg, ens){
+  return !!svg && String(svg).indexOf(jpEnsembleMark(ens)) >= 0;
+}
+function jpEnsembleLabel(v){
+  v = normJpEnsemble(v);
+  return v > 1 ? ('多手联弹 · 每手 ' + v + ' 行') : '标准双行（按五线谱）';
+}
+function syncJpEnsembleUI(){
+  var ens = normJpEnsemble(state.jpEnsemble);
+  var btn = document.getElementById('btnJpEnsemble');
+  if (btn){
+    btn.textContent = ens > 1 ? ('多手联弹 · 每手' + ens + '行') : '多手联弹';
+    btn.classList.toggle('on', ens > 1);
+    btn.setAttribute('aria-pressed', ens > 1 ? 'true' : 'false');
+  }
+  var cur = document.getElementById('jpEnsCur');
+  if (cur) cur.textContent = '当前：' + jpEnsembleLabel(ens);
+  var opts = document.querySelectorAll('#jpEnsOpts input[name="jpEns"]');
+  for (var i = 0; i < opts.length; i++){
+    if (parseInt(opts[i].value, 10) === ens) opts[i].checked = true;
+  }
+}
+function setJpEnsemble(v, persist){
+  state.jpEnsemble = normJpEnsemble(v);
+  syncJpEnsembleUI();
+  if (persist !== false){
+    try { localStorage.setItem('ps_jpEnsemble', String(state.jpEnsemble)) } catch (e) {}
+  }
+}
+try {
+  var _je0 = parseInt(localStorage.getItem('ps_jpEnsemble') || '1', 10);
+  if (_je0 >= 1 && _je0 <= 3) state.jpEnsemble = _je0;
+} catch (e) {}
+
+function openJpEnsPanel(){
+  var mask = document.getElementById('jpEnsMask');
+  if (!mask) return;
+  syncJpEnsembleUI();
+  mask.hidden = false;
+}
+function closeJpEnsPanel(){
+  var mask = document.getElementById('jpEnsMask');
+  if (mask) mask.hidden = true;
+}
+function switchJpEnsemble(v){
+  v = normJpEnsemble(v);
+  if (v === normJpEnsemble(state.jpEnsemble)){
+    setJpEnsemble(v, true);
+    return;
+  }
+  setJpEnsemble(v, true);
+  if (!state.notes || !state.notes.length) return;
+  /* 先撤掉旧版式 SVG，让本地排版立刻按新版式显示；后端在线时再让后端重排成出版级 SVG。 */
+  state.jianpuSvg = null;
+  renderJianpuView(true);
+  if (BACKEND_OK === false){
+    if (state.scoreId && state.scoreId.indexOf('loc') === 0){ try { localSaveCurrent() } catch (e) {} }
+    if (typeof toastEdit === 'function') toastEdit('简谱已切换为「' + jpEnsembleLabel(v) + '」');
+    return;
+  }
+  rebuildScore(v > 1 ? ('正在切换多手联弹（每手 ' + v + ' 行）…') : '简谱切回标准双行…');
 }
 
 // 拍 → 格的换算一律走这里：所有「一格多少」的地方都不许再写死 4，
@@ -3532,7 +3610,10 @@ function renderJianpuProLocal(opts){
   else if (hand === 'left'){ right = left; left = []; }
   var twoStaff = hand === 'both';
   var spanMax = normHandSpan(handSpan);
-  var _jvmax = twoStaff ? 1 : JPP.VOICE_MAX;   // v0.76.0：双手合谱固定右手一行 + 左手一行
+  var ens = normJpEnsemble(opts.ensemble || state.jpEnsemble || 1);
+  /* v0.78.0：默认严格 1 行/手（双手合谱 = 2 行，单手分谱 = 1 行）；
+     只有用户主动开启「多手联弹」才按 ens（2 / 3）拆多声部。 */
+  var _jvmax = ens > 1 ? ens : 1;
   var mR = _jppLayout(right, upb, tonic, true, sub, spanMax, _jvmax);
   var mL = twoStaff ? _jppLayout(left, upb, tonic, true, sub, spanMax, _jvmax) : [];
   var nb = Math.max(mR.length, mL.length);
@@ -3631,7 +3712,8 @@ function renderJianpuProLocal(opts){
     buf.push('<text x="' + _jppR1(W / 2) + '" y="44" font-size="' + fs + '" font-weight="700" fill="' + ink +
              '" text-anchor="middle">' + _svgEsc(title) + '</text>');
     buf.push('<text x="' + _jppR1(W / 2) + '" y="64" font-size="11" fill="' + faint +
-             '" text-anchor="middle" letter-spacing="3">简　谱</text>');
+             '" text-anchor="middle" letter-spacing="3">简　谱' +
+             (ens > 1 ? (' · 多手联弹（每手 ' + ens + ' 行）') : '') + '</text>');
   }
   buf.push('<text x="' + ml + '" y="' + (headerH - 14) + '" font-size="13.5" fill="' + ink +
            '" fill-opacity=".72">' + _svgEsc(sig) + '</text>');
@@ -3864,6 +3946,7 @@ function renderJianpuProLocal(opts){
   }
   var h = Math.max(totalH, 140);
   return '<svg xmlns="http://www.w3.org/2000/svg" width="' + W + '" height="' + Math.round(h) + '" viewBox="0 0 ' + W + ' ' + Math.round(h) +
+         '" data-jp-layout="' + (ens > 1 ? ('ensemble-' + ens) : 'std-v2') +
          '" font-family="' + JPP.FONT + '"><rect width="' + W + '" height="' + Math.round(h) + '" fill="' + paper + '"/>' +
          buf.join('\n') + '</svg>';
 }
@@ -4012,7 +4095,9 @@ function renderJianpuView(force){
   // （MIDI 本地结果的 renderJianpu 是纯 JS 排版，长曲要几十毫秒）；切到简谱视图时再排。
   if (!force && state.view !== 'jianpu' && box.style.display === 'none') return;
   // 后端给了排好的专业简谱（SVG）就优先用它：调号拍号、八度点、减时线、延音弧都在
-  if (state.jianpuSvg){
+  // v0.78.0：旧版缓存 / 旧版式 SVG 没有对应版式标记（或正在显示旧的 3 / 4 行）时不直接用，
+  // 先走本地标准双行重排，后端在线时 applyBackendResult / switchJpEnsemble 会让后端重新出图。
+  if (state.jianpuSvg && jpSvgMatchesLayout(state.jianpuSvg, state.jpEnsemble)){
     // v0.61.0：同一份 SVG 已经挂载（切视图 / 重绘选择）时不再整块重写 innerHTML；
     // 长曲简谱 2~4 千个节点，重写一次会让主线程卡一下。
     if (box._svgSrc !== state.jianpuSvg){
@@ -4037,6 +4122,7 @@ function renderJianpuView(force){
     parts[3] = (state.handMode || 'both'); parts[4] = (state.handSpan || 12);
     parts[5] = (state.barsPerLine || 0); parts[6] = (state.bpm || 100);
     parts[7] = (state.title || '');
+    parts[7] += '|ens=' + normJpEnsemble(state.jpEnsemble || 1);
     for (var i0 = 0; i0 < n0; i0++){
       var q0 = state.notes[i0];
       parts[i0 + 8] = q0.start + '|' + q0.dur + '|' + q0.midi + '|' + (q0.trip || 0) + '|' + (q0.tupl || 0)
@@ -5737,7 +5823,8 @@ function rebuildScore(msg, silent, autoSave, done){
       handSpan: state.handSpan || 12,
       finger: !!state.finger,
       lyrics: state.lyrics || '',
-      marks: state.marks || {}
+      marks: state.marks || {},
+      jpEnsemble: normJpEnsemble(state.jpEnsemble || 1)
     })
   }, 15000).then(function(r){
     if (!r.ok) throw new Error('HTTP ' + r.status);
@@ -5763,6 +5850,7 @@ function rebuildScore(msg, silent, autoSave, done){
     if (j.scoreId) state.scoreId = j.scoreId;   // 第一次重排时后端会建档，记住 id
     if (j.hand) setHandMode(j.hand, false);     // 以服务端返回的为准（同步下拉框）
     if (j.handSpan) setHandSpan(j.handSpan, false);   // v0.29.0 手型跨度同步
+    if (j.jpEnsemble !== undefined && j.jpEnsemble !== null) setJpEnsemble(j.jpEnsemble, false);   // v0.78.0 简谱版式同步
     if (typeof j.finger === 'boolean') setFinger(j.finger, false);   // v0.35.0 指法标注回执
     renderScore(state.abc);
     renderJianpuView();
@@ -5883,7 +5971,8 @@ function printJianpu(){
       handSpan: state.handSpan || 12,
       finger: !!state.finger,
       lyrics: state.lyrics || '',
-      marks: state.marks || {}
+      marks: state.marks || {},
+      jpEnsemble: normJpEnsemble(state.jpEnsemble || 1)
     })
   }, 15000).then(function(r){
     if (!r.ok) throw new Error('HTTP ' + r.status);
@@ -12610,7 +12699,11 @@ function applyBackendResult(data, title){
   state.duration = data.totalUnits || 0;
   state.musicxml = data.musicxml || null;
   state.timeSig = data.timeSig || { beats: 4, unit: 4 };
-  state.jianpuSvg = data.jianpuSvg || null;      // 后端排好的专业简谱
+  /* v0.78.0：旧曲谱库里存的 3 / 4 行简谱 SVG（无版式标记，或与当前「多手联弹」选择不一致）
+     不再直接显示；先撤掉让本地按标准双行重排，后端在线时下面自动补一次 rebuild 生成新版专业 SVG。 */
+  var _rawJpSvg = data.jianpuSvg || null;
+  var _jpLayoutStale = BACKEND_OK && !!_rawJpSvg && !jpSvgMatchesLayout(_rawJpSvg, state.jpEnsemble);
+  state.jianpuSvg = _jpLayoutStale ? null : _rawJpSvg;      // 后端排好的专业简谱
   /* v0.73.0：手机离线版从本机曲库打开旧条目时，条目里本来就没有 musicxml（只有 abc/notes）。
      先把条目保存的左右手 / 每行小节数 / 手型跨度对齐到当前界面，再按当前 state 重排 MusicXML，
      「专业谱面」不再空白；新条目也不再依赖保存大块 MusicXML，打开时现算即可。 */
@@ -12672,11 +12765,13 @@ function applyBackendResult(data, title){
   var _rawSpan = parseInt(data.handSpan || 0, 10) || 0;
   var _dspan = normHandSpan(data.handSpan || 12);
   var _dfinger = !!data.finger;
+  var _dens = normJpEnsemble(data.jpEnsemble || 1);
   // v0.36.0：老版本存的简谱 SVG 没有 data-n（点简谱改音要用），没有就补一次重排升级
-  var _dnoNid = (state.jianpuSvg || '').indexOf('data-n=') < 0;
+  var _dnoNid = (_rawJpSvg || '').indexOf('data-n=') < 0;
   if ((_dhand !== state.handMode || _dbars !== (state.barsPerLine || 0) ||
        _dspan !== (state.handSpan || 12) || _rawSpan > 12 || _legFilled > 0 ||
-       _dnoNid || _dfinger !== !!state.finger)
+       _dnoNid || _dfinger !== !!state.finger ||
+       _dens !== normJpEnsemble(state.jpEnsemble || 1) || _jpLayoutStale)
       && BACKEND_OK && state.notes && state.notes.length){
     var gHand = scoreGen;
     (function tryRebuild(n){
@@ -13329,6 +13424,7 @@ function localSaveCurrent(){
         barsPerLine: state.barsPerLine || 0,
         handSpan: state.handSpan || 12,
         finger: !!state.finger,
+        jpEnsemble: normJpEnsemble(state.jpEnsemble || 1),
         jianpuSvg: null,
         lyrics: state.lyrics || '',
         marks: state.marks || null,
@@ -14186,6 +14282,38 @@ function initJpPubUI(){
   if (ok) ok.addEventListener('click', applyJpPub);
 }
 
+/* v0.78.0 多手联弹独立面板绑定 */
+function initJpEnsUI(){
+  var mask = document.getElementById('jpEnsMask');
+  if (!mask) return;
+  var btn = document.getElementById('btnJpEnsemble');
+  if (btn) btn.addEventListener('click', openJpEnsPanel);
+  var x = document.getElementById('jpEnsClose');
+  if (x) x.addEventListener('click', closeJpEnsPanel);
+  var cancel = document.getElementById('btnJpEnsCancel');
+  if (cancel) cancel.addEventListener('click', closeJpEnsPanel);
+  mask.addEventListener('click', function(e){ if (e.target === mask) closeJpEnsPanel() });
+  document.addEventListener('keydown', function(e){
+    if (e.key === 'Escape' && !mask.hidden) closeJpEnsPanel();
+  });
+  var opts = mask.querySelectorAll('input[name="jpEns"]');
+  for (var i = 0; i < opts.length; i++){
+    opts[i].addEventListener('change', function(){
+      if (!this.checked) return;
+      var cur = document.getElementById('jpEnsCur');
+      if (cur) cur.textContent = '当前：' + jpEnsembleLabel(this.value);
+    });
+  }
+  var ok = document.getElementById('btnJpEnsApply');
+  if (ok) ok.addEventListener('click', function(){
+    var sel = mask.querySelector('input[name="jpEns"]:checked');
+    var v = sel ? parseInt(sel.value, 10) : 1;
+    closeJpEnsPanel();
+    switchJpEnsemble(v);
+  });
+  syncJpEnsembleUI();
+}
+
 function initShareUI(){
   var mask = document.getElementById('shareMask');
   if (!mask) return;
@@ -14594,6 +14722,7 @@ function initUI(){
   if (typeof wfInit === 'function') wfInit();        /* v0.31.0：瀑布流试听开关 */
   initShareUI();                                     /* v0.35.0：曲谱分享弹窗 */
   initJpPubUI();                                     /* v0.39.0：歌词 · 反复 / 跳房子 / 跳转记号 */
+  initJpEnsUI();                                     /* v0.78.0：多手联弹独立可选板块 */
   bindJpEdit();                                      /* v0.36.0：点简谱改谱 */
   bindEditKeys();                                    /* v0.36.0：改谱键盘快捷键 */
   initPwa();                                         /* v0.46.0：手机 PWA 安装入口 + 离线 Service Worker */
@@ -14620,6 +14749,7 @@ function initNativeShell(){
       });
       closeIf('shareMask', function(){ if (typeof closeShareModal === 'function') closeShareModal(); });
       closeIf('jpPubMask', function(){ if (typeof closeJpPub === 'function') closeJpPub(); });
+      closeIf('jpEnsMask', function(){ if (typeof closeJpEnsPanel === 'function') closeJpEnsPanel(); });
       closeIf('srvMask', function(){ if (typeof closeServerModal === 'function') closeServerModal(); });
       closeIf('apkMask', function(el){ el.hidden = true; });
       closeIf('midiPanel', function(el){ el.hidden = true; });

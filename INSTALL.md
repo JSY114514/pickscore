@@ -97,7 +97,7 @@ Windows：直接双击 `server\启动.bat`（自动起服务并打开浏览器�
 或手动启动（在 `server` 目录、已激活虚拟环境）：
 
 ```bash
-python -m uvicorn main:app --host 127.0.0.1 --port 8000
+python -m uvicorn main:app --host 0.0.0.0 --port 8000
 ```
 
 浏览器打开 <http://127.0.0.1:8000/>。

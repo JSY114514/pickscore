@@ -294,16 +294,18 @@ class RemoteAccess:
                 self._started_at = time.time()
             self._start_reader(proc, provider)
             self._set_msg("正在校验远程通道安全策略…")
-            ok, detail = self._self_check(self._url, token)
+            ok, detail = self._self_check(self._url, token, proc)
             if not ok:
                 self._kill(proc)
                 self._clear_pid()
+                hint = ("远程通道刚建立就断开：Cloudflare 免费通道限流或本机网络拦截，请等 5–15 分钟后重试；"
+                        "同一 Wi-Fi 下期间可直接用局域网扫码 / 手动输入。") if proc.poll() is not None else ("远程通道安全自检未通过：" + detail)
                 with self._lock:
                     if self._proc is proc:
                         self._proc = None
                     if self._state == "starting":
                         self._state = "error"
-                        self._message = "远程通道安全自检未通过：" + detail
+                        self._message = hint
                         self._url = ""
                         self._token = ""
                         self._provider = ""
@@ -333,12 +335,14 @@ class RemoteAccess:
             if self._state == "starting":
                 self._message = msg
 
-    def _self_check(self, url: str, token: str) -> tuple[bool, str]:
+    def _self_check(self, url: str, token: str, proc=None) -> tuple[bool, str]:
         """带令牌 200 + 不带令牌 401，证明隧道通了且 fail-closed 鉴权生效。"""
         last = ""
         for _ in range(8):
             if self._cancel.is_set():
                 return False, "已取消"
+            if proc is not None and proc.poll() is not None:
+                return False, "隧道进程已退出"
             try:
                 r1 = self._http_get(url + "/api/health", token)
                 if r1 == 200:
@@ -445,20 +449,40 @@ class RemoteAccess:
             self._last_error = str(e)
             return "", "", None
         cmd = [str(exe), "tunnel", "--no-autoupdate", "--url", f"http://127.0.0.1:{port}"]
-        try:
-            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                    text=True, encoding="utf-8", errors="replace", bufsize=1,
-                                    creationflags=_CREATE_NO_WINDOW)
-        except Exception as e:
-            self._last_error = f"cloudflared 启动失败：{e}"
-            return "", "", None
-        self._write_pid(proc.pid)
-        url, err = self._wait_url(proc, 22, lambda s: ("429" in s or "failed" in s.lower()) and "provisioning failed" in s.lower())
-        if not url:
-            self._last_error = (err or "Cloudflare 免费通道暂时不可用") + "，请稍后重试（谱刻只使用 Cloudflare 官方加密隧道，不会切换到未知第三方中转）"
+        # v0.78.0：Cloudflare quick tunnel 对同一公网 IP 有频率限制（429）。失败时自动退避重试 3 次，
+        # 仍限流则明确告知等待时间与同 Wi-Fi 下改用局域网连接的替代路径。
+        err = ""
+        for attempt in range(1, 4):
+            if self._cancel.is_set():
+                return "", "", None
+            try:
+                proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                        text=True, encoding="utf-8", errors="replace", bufsize=1,
+                                        creationflags=_CREATE_NO_WINDOW)
+            except Exception as e:
+                self._last_error = f"cloudflared 启动失败：{e}"
+                return "", "", None
+            self._write_pid(proc.pid)
+            url, err = self._wait_url(proc, 22, lambda s: ("429" in s or "failed" in s.lower()) and "provisioning failed" in s.lower())
+            if url:
+                return url, "cloudflare", proc
             self._kill(proc)
-            return "", "", None
-        return url, "cloudflare", proc
+            if "429" in (err or "") and attempt < 3:
+                wait = 4 * attempt
+                self._set_msg(f"Cloudflare 免费通道限流（429），{wait} 秒后自动重试（第 {attempt + 1}/3 次）…")
+                t0 = time.time()
+                while time.time() - t0 < wait:
+                    if self._cancel.is_set():
+                        return "", "", None
+                    time.sleep(0.3)
+                continue
+            break
+        if "429" in (err or ""):
+            self._last_error = ("Cloudflare 免费通道返回 429（当前公网 IP 触发频率限制），请等 5–15 分钟后重试；"
+                                "同一 Wi-Fi 下期间可直接用局域网扫码 / 手动输入连接电脑，不消耗远程通道")
+        else:
+            self._last_error = (err or "Cloudflare 免费通道暂时不可用") + "，请稍后重试（谱刻只使用 Cloudflare 官方加密隧道，不会切换到未知第三方中转）"
+        return "", "", None
 
     def _wait_url(self, proc: subprocess.Popen, timeout: float, fail_fast=None):
         q: "collections.deque[str]" = collections.deque()

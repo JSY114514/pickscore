@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-谱刻后端 v0.77.0
+谱刻后端 v0.78.0
 两条引擎，自动选路：
   piano  —— Transkun v2（半 CRF 事件级钢琴转录，MAESTRO v3 onset+offset F1 0.983）
   basic  —— basic-pitch（通用单声部 / 轻复音，兜底）
@@ -32,7 +32,7 @@ TMP = BASE_DIR / "tmp"
 TMP.mkdir(exist_ok=True)
 CACHE_DIR = BASE_DIR / "cache"          # 同一份音频 + 同一套参数，第二次直接秒出
 CACHE_DIR.mkdir(exist_ok=True)
-CACHE_VERSION = "0.77.0"           # 0.11.0：MusicXML 改为按格自建，旧缓存里的谱面时间轴是错的，必须重算
+CACHE_VERSION = "0.78.0"           # 0.11.0：MusicXML 改为按格自建，旧缓存里的谱面时间轴是错的，必须重算
 
 
 def _code_stamp() -> str:
@@ -209,7 +209,7 @@ SEG_HOP = CFG["seg_hop"]                # 每段前进步长，8→12 可省 1/3
 SEP_MODEL = CFG["sep_model"]            # 人声/伴奏分离，2-stem，CPU 可跑
 DEMUCS_MODEL = CFG["demucs_model"]      # 6-stem，能单独把钢琴轨拿出来的就是它
 
-app = FastAPI(title="谱刻 API", version="0.77.0")
+app = FastAPI(title="谱刻 API", version="0.78.0")
 
 REMOTE = REM_MOD.RemoteAccess(BASE_DIR)
 
@@ -827,7 +827,7 @@ def _cleanup_old_tmp(days=None):
 
 @app.on_event("startup")
 def _on_start():
-    _LOG.info("谱刻后端 0.77.0 启动，tmp=%s", TMP)
+    _LOG.info("谱刻后端 0.78.0 启动，tmp=%s", TMP)
     try:
         import hardware as HWMOD
         hw, rt = CFG.get("hardware") or {}, CFG.get("runtime") or {}
@@ -3117,7 +3117,7 @@ def health(request: Request = None):
         active = len(_JOB_ACTIVE)
         busy_sec = round(time.time() - _JOB_START[0], 1) if _JOB_START[0] else 0
     return {
-        "ok": True, "name": "pickscore", "version": "0.77.0",
+        "ok": True, "name": "pickscore", "version": "0.78.0",
         "lanUrls": _lan_urls(request),
         "lanEnabled": bool(CFG.get("lan_enabled")),
         "engines": ["auto", "piano", "basic"],
@@ -3648,7 +3648,8 @@ def _score_rename(sid: str, raw_title: str):
                         hand_span=_hand_span(res.get("handSpan")),
                         finger=bool(res.get("finger")),
                         lyrics=str(res.get("lyrics") or ""),
-                        marks=dict(res.get("marks") or {}), hands=_ren_hs)
+                        marks=dict(res.get("marks") or {}), hands=_ren_hs,
+                        ensemble=_jp_ensemble(res.get("jpEnsemble")))
             except Exception:
                 traceback.print_exc()
             # MusicXML 里的曲名（专业谱面视图 / 导出用）；老条目没存 musicxml 的不重出
@@ -3734,6 +3735,15 @@ def _hand_span(v) -> int:
         return HM.HAND_SPAN_MAX
 
 
+def _jp_ensemble(v) -> int:
+    """v0.78.0 简谱版式：1 = 标准按五线谱双行（默认）；2 / 3 = 多手联弹每手最多 2 / 3 行。"""
+    try:
+        n = int(v or 1)
+    except Exception:
+        n = 1
+    return max(1, min(3, n))
+
+
 class PrintIn(BaseModel):
     notes: list = []
     bpm: float = 100
@@ -3751,6 +3761,7 @@ class PrintIn(BaseModel):
     finger: bool = False       # v0.42.0 指法标注（1–5 指小数字）
     lyrics: str = ""           # v0.42.0 歌词（出版级简谱：按音对齐）
     marks: dict = {}           # v0.42.0 曲式记号：repeat / volta / jumps
+    jpEnsemble: int = 1        # v0.78.0 简谱版式：1 标准双行 / 2、3 多手联弹（每手行数）
 
 
 @app.post("/api/jianpu-print")
@@ -3764,6 +3775,7 @@ async def api_jianpu_print(body: PrintIn):
         width = int(body.width or CFG.get("jianpu_width", 1120))
         ts = (int(body.timeSig.get("beats", 4)), int(body.timeSig.get("unit", 4)))
         _bpl = max(0, min(32, int(body.barsPerLine or 0)))
+        _ens = _jp_ensemble(body.jpEnsemble)
         # 190mm 版心 ÷ 1120px → 277mm 版心高 ≈ 1630px
         page_h = int(round(1630 * (1120.0 / width)))
         notes = [{k: n[k] for k in ("start", "dur", "midi", "vel", "trip", "tpos", "tb", "tupl", "fixHand") if k in n} for n in body.notes]
@@ -3779,7 +3791,8 @@ async def api_jianpu_print(body: PrintIn):
                                      bars_per_line=_bpl, hand_span=hspan,
                                      finger=bool(body.finger),
                                      lyrics=str(body.lyrics or "")[:4000],
-                                     marks=dict(body.marks or {})))
+                                     marks=dict(body.marks or {}),
+                                     ensemble=_ens))
         if isinstance(pages, str):
             pages = [pages]
         blocks = "\n".join(f'<div class="page">{p}</div>' for p in pages)
@@ -3831,6 +3844,7 @@ class RebuildIn(BaseModel):
     finger: bool = False       # v0.42.0 指法标注（简谱数字上方标 1–5 指）
     lyrics: str = ""           # v0.42.0 歌词（按音对齐到旋律声部）
     marks: dict = {}           # v0.42.0 曲式记号：repeat / volta / jumps
+    jpEnsemble: int = 1        # v0.78.0 简谱版式：1 标准双行 / 2、3 多手联弹（每手行数）
 
 
 @app.post("/api/rebuild")
@@ -3939,6 +3953,7 @@ async def api_rebuild(body: RebuildIn):
         hm = _hand_mode(body.hand, body.leftHand)      # both / right / left
         _bpl = max(0, min(32, int(body.barsPerLine or 0)))   # v0.42.0 每行固定小节数
         hspan = _hand_span(body.handSpan)                    # v0.42.0 手型跨度
+        _ens = _jp_ensemble(body.jpEnsemble)                 # v0.78.0 简谱版式（1 标准双行）
         # v0.61.0：重排结果缓存。key 覆盖所有影响输出（含缓存/标题/歌词/曲式记号/固定小节数 /
 # 指法 / 手型跨度 / 字体宽度配置）的字段；autoSave / 分享刷新等副作用在缓存命中后照常执行。
         _rkey_payload = {
@@ -3949,6 +3964,7 @@ async def api_rebuild(body: RebuildIn):
             "sub": sub, "hand": hm, "bpl": _bpl, "hspan": hspan,
             "finger": bool(body.finger), "lyrics": str(body.lyrics or "")[:4000],
             "marks": dict(body.marks or {}), "width": CFG["jianpu_width"],
+            "ens": _ens, "jpLayoutVer": "std-v2",
         }
         _rkey = hashlib.sha1(json.dumps(
             _rkey_payload, sort_keys=True, ensure_ascii=False, default=str,
@@ -3984,7 +4000,8 @@ async def api_rebuild(body: RebuildIn):
                                              bars_per_line=_bpl, hand_span=hspan,
                                              finger=bool(body.finger),
                                              lyrics=str(body.lyrics or "")[:4000],
-                                             marks=dict(body.marks or {}), hands=_hs_all))
+                                             marks=dict(body.marks or {}), hands=_hs_all,
+                                             ensemble=_ens))
             except Exception:
                 traceback.print_exc()
             # 改完谱一定要重出 MusicXML：专业谱面视图（Verovio）和导出都读它，
@@ -4039,6 +4056,7 @@ async def api_rebuild(body: RebuildIn):
                     "finger": bool(body.finger),   # v0.42.0 指法标注
                     "lyrics": str(body.lyrics or "")[:4000],       # v0.42.0 歌词
                     "marks": dict(body.marks or {}),               # v0.42.0 反复 / 跳房子 / 跳转
+                    "jpEnsemble": _ens,                            # v0.78.0 简谱版式
                 })
                 if xml is not None:
                     _res["musicxml"] = xml
@@ -4075,6 +4093,7 @@ async def api_rebuild(body: RebuildIn):
                     "finger": bool(body.finger),
                     "lyrics": str(body.lyrics or "")[:4000],
                     "marks": dict(body.marks or {}),
+                    "jpEnsemble": _ens,
                 }, title=title, audio_sha1="midi:" + hashlib.sha1(
                     json.dumps([(n["start"], n["dur"], n["midi"]) for n in notes[:400]],
                                separators=(",", ":")).encode()).hexdigest()[:12])
@@ -4087,6 +4106,7 @@ async def api_rebuild(body: RebuildIn):
                 "scoreId": _sid, "hand": hm, "barsPerLine": _bpl, "handSpan": hspan,
                 "finger": bool(body.finger),
                 "lyrics": str(body.lyrics or "")[:4000], "marks": dict(body.marks or {}),
+                "jpEnsemble": _ens,
                 "totalUnits": max(n["start"] + n["dur"] for n in notes)}
     except HTTPException:
         raise
@@ -4415,7 +4435,9 @@ app.mount("/", StaticFiles(directory=str(WEB_DIR), html=True), name="web")
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run(app, host="127.0.0.1", port=8000)
+    # v0.78.0：默认监听 0.0.0.0 以支持手机局域网直连；非本机来源仍受 v0.74.0 的
+    # lan_enabled 开关与 CORS / Origin / 令牌校验保护，默认拒绝，不会裸奔。
+    uvicorn.run(app, host="0.0.0.0", port=8000)
 
 
 
