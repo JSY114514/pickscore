@@ -52,7 +52,7 @@ cd android
 .\gradlew.bat assembleRelease --no-daemon
 ```
 
-- 输出：`mobile\android\app\build\outputs\apk\release\app-release.apk`（约 6.5 MB）。
+- 输出：`mobile\android\app\build\outputs\apk\release\app-release.apk`（v0.79.0 约 58 MB，含离线音色与识别模型）。
 - 版本号在 `mobile/android/app/build.gradle` 的 `versionCode` / `versionName` 与 `mobile/package.json`、`ios/App/App.xcodeproj/project.pbxproj` 同步维护；发布前用 `_v66_mobile_app_test.js` 校验 APK 内版本。
 - Debug 包：`.\gradlew.bat assembleDebug`。
 - 发布签名：`android/keystore/pickscore-release.jks` + `android/keystore.properties`（均被 `.gitignore` 忽略，不入库）。换机器构建时需重新生成密钥；同一密钥才能覆盖安装旧版本。

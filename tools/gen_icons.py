@@ -1,90 +1,118 @@
 # -*- coding: utf-8 -*-
-"""谱刻 PICKSCORE 产品图标生成器（v0.69.0）
+"""谱刻 PICKSCORE 产品图标生成器（v0.80.0）
 
-设计：与主按钮一致的 135° 薄荷绿 → 天蓝渐变底，单一白色「刻」字。
+设计：保留原图标（薄荷绿→天蓝渐变底 + 白「刻」字），只把四角改成圆角方（squircle），
+不更换图形、配色与字形。方形母版见 tools/pack_assets/icon_square_master.png。
 用法：python tools/gen_icons.py
 输出：
-  web/icons/icon-512.png、icon-192.png、apple-touch-icon.png
+  web/icons/icon-512.png、icon-192.png（圆角透明底，PWA any / 任务栏 / 网页 favicon）
+  web/icons/apple-touch-icon.png（不透明满版，iOS 自动套圆角）
+  web/icons/icon-maskable-512.png、icon-maskable-192.png（不透明满版 + 安全区，Android/PWA maskable）
   tools/pack_assets/谱刻.ico（Windows 安装包 / 快捷方式）
   dist/_build/谱刻PICKSCORE/谱刻.ico（若打包目录存在则同步）
 """
 import os
 import pathlib
-from PIL import Image, ImageDraw, ImageFont, ImageFilter
+
+import numpy as np
+from PIL import Image
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 WEB_ICONS = ROOT / "web" / "icons"
 PACK_ASSETS = ROOT / "tools" / "pack_assets"
 PACK_DIR = ROOT / "dist" / "_build" / "谱刻PICKSCORE"
+MASTER_PATH = PACK_ASSETS / "icon_square_master.png"
 
-# 与 web/style.css 主按钮 .btn.primary 一致
-C1 = (111, 227, 196)   # --mint #6FE3C4
-C2 = (140, 180, 255)   # --blue #8CB4FF
-TEXT = (255, 255, 255)
-FONT_CANDIDATES = [
-    r"C:\Windows\Fonts\Noto Sans SC Bold (TrueType).otf",
-    r"C:\Windows\Fonts\msyhbd.ttc",
-    r"C:\Windows\Fonts\simhei.ttf",
-]
+C_MINT = (111, 226, 196)     # 左上薄荷绿
+C_BLUE = (139, 180, 254)     # 右下天蓝
 
 
-def pick_font(size):
-    for p in FONT_CANDIDATES:
-        if os.path.exists(p):
-            try:
-                return ImageFont.truetype(p, size)
-            except Exception:
-                pass
-    return ImageFont.load_default()
+def _lerp(a, b, t):
+    return np.array(a, dtype=np.float32)[None, None, :] + (
+        np.array(b, dtype=np.float32)[None, None, :] - np.array(a, dtype=np.float32)[None, None, :]
+    ) * t[..., None]
 
 
-def gradient_bg(size, c1=C1, c2=C2):
-    """135deg 线性渐变：左上 -> 右下。"""
-    bg = Image.new("RGB", (size, size), c1)
-    px = bg.load()
-    denom = 2 * (size - 1)
-    for y in range(size):
-        for x in range(size):
-            t = (x + y) / denom
-            px[x, y] = (
-                int(c1[0] + (c2[0] - c1[0]) * t),
-                int(c1[1] + (c2[1] - c1[1]) * t),
-                int(c1[2] + (c2[2] - c1[2]) * t),
-            )
-    return bg
+def _bg_array(n):
+    """与原图标一致的左上→右下线性渐变底（不透明）。"""
+    yy, xx = np.mgrid[0:n, 0:n].astype(np.float32)
+    t = (xx + yy) / (2.0 * max(1, n - 1))
+    arr = _lerp(C_MINT, C_BLUE, t)
+    return Image.fromarray(np.clip(arr, 0, 255).astype(np.uint8), "RGB").convert("RGBA")
 
 
-def draw_glyph(canvas, size, glyph_ratio=0.61, shadow=True, fill=TEXT):
-    """在 RGBA 画布中央绘制白色「刻」，带极轻阴影保证小尺寸可读。"""
-    f = pick_font(int(size * glyph_ratio))
-    tmp = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    d = ImageDraw.Draw(tmp)
-    bb = d.textbbox((0, 0), "刻", font=f)
-    w, h = bb[2] - bb[0], bb[3] - bb[1]
-    x = (size - w) // 2 - bb[0]
-    y = (size - h) // 2 - bb[1]
-    if shadow:
-        sh = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-        sd = ImageDraw.Draw(sh)
-        sd.text((x, y + max(2, int(size * 0.010))), "刻", font=f, fill=(18, 45, 105, 105))
-        sh = sh.filter(ImageFilter.GaussianBlur(max(2, int(size * 0.017))))
-        canvas.alpha_composite(sh)
-    d2 = ImageDraw.Draw(canvas)
-    d2.text((x, y), "刻", font=f, fill=fill + (255,))
-    return canvas
+def _squircle_mask(n, p=5.0):
+    """透明圆角遮罩：超椭圆 n=5，比普通圆角更接近系统图标 squircle 观感。"""
+    yy, xx = np.mgrid[0:n, 0:n].astype(np.float32)
+    c = (n - 1) / 2.0
+    x = (xx - c) / c
+    y = (yy - c) / c
+    d = np.abs(x) ** p + np.abs(y) ** p
+    m = np.clip((1 - d) * (n / 46.0), 0, 1)
+    return Image.fromarray((m * 255).astype(np.uint8), "L")
 
 
-def make_icon(size):
-    bg = gradient_bg(size).convert("RGBA")
-    return draw_glyph(bg, size).convert("RGB")
+def _master_rgba():
+    return Image.open(MASTER_PATH).convert("RGBA")
+
+
+def render_icon(size, rounded=True, scale=1.0, with_mark=True):
+    """生成 PNG 图标：
+    rounded=True  透明圆角 squircle；
+    rounded=False 不透明满版（iOS / maskable / Android 背景）；
+    scale<1 时把原图标等比缩到中心安全区，外圈用同色渐变补齐。
+    """
+    if with_mark:
+        if scale == 1.0:
+            base = _master_rgba().resize((size, size), Image.LANCZOS)
+        else:
+            base = _bg_array(size)
+            sz = max(1, int(round(size * scale)))
+            ic = _master_rgba().resize((sz, sz), Image.LANCZOS)
+            off = ((size - sz) // 2, (size - sz) // 2)
+            base.alpha_composite(ic, off)
+    else:
+        base = _bg_array(size)
+    if rounded:
+        base.putalpha(_squircle_mask(size, 5.0))
+    return base
+
+
+def _glyph_layer(n):
+    """从方形母版提取透明底白「刻」字（供 Android 自适应图标前景用）。"""
+    master = _master_rgba().resize((n, n), Image.LANCZOS)
+    m = np.asarray(master.convert("RGB"), dtype=np.float32)
+    bg = np.asarray(_bg_array(n).convert("RGB"), dtype=np.float32)
+    # 白字比背景更亮：按最暗通道判断，并留 10 级阈值滤掉母版渐变自身的抖动噪点；阴影部分忽略
+    m_min = np.asarray(master.convert("RGB"), dtype=np.float32).min(axis=2)
+    bg_min = np.asarray(_bg_array(n).convert("RGB"), dtype=np.float32).min(axis=2)
+    a = np.clip((m_min - bg_min - 10.0) / np.maximum(1.0, 255.0 - bg_min), 0.0, 1.0)
+    out = np.zeros((n, n, 4), dtype=np.uint8)
+    out[..., 0:3] = 255
+    out[..., 3] = np.clip(a * 255.0, 0, 255).astype(np.uint8)
+    return Image.fromarray(out, "RGBA")
+
+
+def render_foreground(size, scale=0.70):
+    """Android 自适应图标前景：透明底只放缩到安全区的「刻」字（由系统遮罩裁切）。"""
+    g = _glyph_layer(512)
+    sz = max(1, int(round(size * scale)))
+    g2 = g.resize((sz, sz), Image.LANCZOS)
+    out = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    off = ((size - sz) // 2, (size - sz) // 2)
+    out.alpha_composite(g2, off)
+    return out
 
 
 def main():
     WEB_ICONS.mkdir(parents=True, exist_ok=True)
-    master = make_icon(1024)
-    master.resize((512, 512), Image.LANCZOS).save(WEB_ICONS / "icon-512.png", optimize=True)
+    master = render_icon(512, rounded=True)
+    master.save(WEB_ICONS / "icon-512.png", optimize=True)
     master.resize((192, 192), Image.LANCZOS).save(WEB_ICONS / "icon-192.png", optimize=True)
-    master.resize((180, 180), Image.LANCZOS).save(WEB_ICONS / "apple-touch-icon.png", optimize=True)
+    # iOS / PWA maskable 必须不透明满版；maskable 标记缩到安全区
+    render_icon(180, rounded=False).convert("RGB").save(WEB_ICONS / "apple-touch-icon.png", optimize=True)
+    render_icon(512, rounded=False, scale=0.82).convert("RGB").save(WEB_ICONS / "icon-maskable-512.png", optimize=True)
+    render_icon(192, rounded=False, scale=0.82).convert("RGB").save(WEB_ICONS / "icon-maskable-192.png", optimize=True)
 
     ico_paths = [PACK_ASSETS / "谱刻.ico"]
     if PACK_DIR.is_dir():
@@ -92,7 +120,9 @@ def main():
     for p in ico_paths:
         p.parent.mkdir(parents=True, exist_ok=True)
         master.save(p, format="ICO", sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
-    print("icons ok:", [str(p.relative_to(ROOT)) for p in [WEB_ICONS / "icon-512.png", WEB_ICONS / "icon-192.png", WEB_ICONS / "apple-touch-icon.png"] + ico_paths])
+    print("icons ok:", [str(p.relative_to(ROOT)) for p in [
+        WEB_ICONS / "icon-512.png", WEB_ICONS / "icon-192.png", WEB_ICONS / "apple-touch-icon.png",
+        WEB_ICONS / "icon-maskable-512.png", WEB_ICONS / "icon-maskable-192.png"] + ico_paths])
 
 
 if __name__ == "__main__":

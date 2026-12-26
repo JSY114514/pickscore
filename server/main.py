@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-谱刻后端 v0.79.0
+谱刻后端 v0.80.0
 两条引擎，自动选路：
   piano  —— Transkun v2（半 CRF 事件级钢琴转录，MAESTRO v3 onset+offset F1 0.983）
   basic  —— basic-pitch（通用单声部 / 轻复音，兜底）
@@ -32,7 +32,7 @@ TMP = BASE_DIR / "tmp"
 TMP.mkdir(exist_ok=True)
 CACHE_DIR = BASE_DIR / "cache"          # 同一份音频 + 同一套参数，第二次直接秒出
 CACHE_DIR.mkdir(exist_ok=True)
-CACHE_VERSION = "0.79.0"           # 0.11.0：MusicXML 改为按格自建，旧缓存里的谱面时间轴是错的，必须重算
+CACHE_VERSION = "0.80.0"           # 0.80.0：简谱合手对齐条/延音弧 v3/宽和弦琶音与左右手放宽，旧缓存统一重排
 
 
 def _code_stamp() -> str:
@@ -209,7 +209,7 @@ SEG_HOP = CFG["seg_hop"]                # 每段前进步长，8→12 可省 1/3
 SEP_MODEL = CFG["sep_model"]            # 人声/伴奏分离，2-stem，CPU 可跑
 DEMUCS_MODEL = CFG["demucs_model"]      # 6-stem，能单独把钢琴轨拿出来的就是它
 
-app = FastAPI(title="谱刻 API", version="0.79.0")
+app = FastAPI(title="谱刻 API", version="0.80.0")
 
 REMOTE = REM_MOD.RemoteAccess(BASE_DIR)
 
@@ -451,7 +451,7 @@ async def _static_cache_headers(request: Request, call_next):
             if p.startswith("/vendor/"):
                 resp.headers.setdefault("Cache-Control", "public, max-age=31536000, immutable")
             elif p in ("/", "/index.html", "/app.js", "/style.css", "/hw.js", "/sw.js",
-                       "/manifest.webmanifest", "/detect-worker.js"):
+                       "/manifest.webmanifest", "/detect-worker.js") or p.startswith("/modules/"):
                 resp.headers.setdefault("Cache-Control", "no-cache")
     except Exception:
         pass
@@ -827,7 +827,7 @@ def _cleanup_old_tmp(days=None):
 
 @app.on_event("startup")
 def _on_start():
-    _LOG.info("谱刻后端 0.79.0 启动，tmp=%s", TMP)
+    _LOG.info("谱刻后端 0.80.0 启动，tmp=%s", TMP)
     try:
         import hardware as HWMOD
         hw, rt = CFG.get("hardware") or {}, CFG.get("runtime") or {}
@@ -3117,7 +3117,7 @@ def health(request: Request = None):
         active = len(_JOB_ACTIVE)
         busy_sec = round(time.time() - _JOB_START[0], 1) if _JOB_START[0] else 0
     return {
-        "ok": True, "name": "pickscore", "version": "0.79.0",
+        "ok": True, "name": "pickscore", "version": "0.80.0",
         "lanUrls": _lan_urls(request),
         "lanEnabled": bool(CFG.get("lan_enabled")),
         "engines": ["auto", "piano", "basic"],
@@ -3762,6 +3762,7 @@ class PrintIn(BaseModel):
     lyrics: str = ""           # v0.42.0 歌词（出版级简谱：按音对齐）
     marks: dict = {}           # v0.42.0 曲式记号：repeat / volta / jumps
     jpEnsemble: int = 1        # v0.78.0 简谱版式：1 标准双行 / 2、3 多手联弹（每手行数）
+    handHint: bool = True      # v0.80.0 简谱合手提示色（橙=合手 / 蓝=左手 / 淡色对齐条）
 
 
 @app.post("/api/jianpu-print")
@@ -3792,7 +3793,7 @@ async def api_jianpu_print(body: PrintIn):
                                      finger=bool(body.finger),
                                      lyrics=str(body.lyrics or "")[:4000],
                                      marks=dict(body.marks or {}),
-                                     ensemble=_ens))
+                                     ensemble=_ens, hand_hint=bool(body.handHint)))
         if isinstance(pages, str):
             pages = [pages]
         blocks = "\n".join(f'<div class="page">{p}</div>' for p in pages)
@@ -3845,6 +3846,7 @@ class RebuildIn(BaseModel):
     lyrics: str = ""           # v0.42.0 歌词（按音对齐到旋律声部）
     marks: dict = {}           # v0.42.0 曲式记号：repeat / volta / jumps
     jpEnsemble: int = 1        # v0.78.0 简谱版式：1 标准双行 / 2、3 多手联弹（每手行数）
+    handHint: bool = True      # v0.80.0 简谱合手提示色（橙=合手 / 蓝=左手 / 淡色对齐条）
 
 
 @app.post("/api/rebuild")
@@ -3964,7 +3966,7 @@ async def api_rebuild(body: RebuildIn):
             "sub": sub, "hand": hm, "bpl": _bpl, "hspan": hspan,
             "finger": bool(body.finger), "lyrics": str(body.lyrics or "")[:4000],
             "marks": dict(body.marks or {}), "width": CFG["jianpu_width"],
-            "ens": _ens, "jpLayoutVer": "std-v2",
+            "ens": _ens, "jpLayoutVer": "arc-v3", "handHint": bool(body.handHint),
         }
         _rkey = hashlib.sha1(json.dumps(
             _rkey_payload, sort_keys=True, ensure_ascii=False, default=str,
@@ -4001,7 +4003,7 @@ async def api_rebuild(body: RebuildIn):
                                              finger=bool(body.finger),
                                              lyrics=str(body.lyrics or "")[:4000],
                                              marks=dict(body.marks or {}), hands=_hs_all,
-                                             ensemble=_ens))
+                                             ensemble=_ens, hand_hint=bool(body.handHint)))
             except Exception:
                 traceback.print_exc()
             # 改完谱一定要重出 MusicXML：专业谱面视图（Verovio）和导出都读它，
@@ -4119,6 +4121,20 @@ async def api_rebuild(body: RebuildIn):
 async def api_transcribe(file: UploadFile = File(...), engine: str = "auto",
                          separate: str = "0", mode: str = "fast", job: str = "",
                          title: str = ""):
+    # v0.80.0 资源护栏：启动重任务前先看当前可用内存 / 磁盘，低于安全线直接给可读提示，
+    # 不让系统在内存耗尽时杀进程（手机端尤其重要）。
+    _pre_hw = _current_hw()
+    try:
+        _pre_mem = float(_pre_hw.get("memAvailGB") or 0)
+        _pre_disk = float(_pre_hw.get("diskFreeGB") or 0)
+    except Exception:
+        _pre_mem, _pre_disk = 0.0, 0.0
+    if _pre_mem and _pre_mem < 0.6:
+        raise HTTPException(status_code=503,
+                            detail="设备可用内存不足（仅剩 %.2f GB），为避免卡死已拦截本次转谱：请先关闭其他应用或把并行任务数调到 1 后重试" % _pre_mem)
+    if _pre_disk and _pre_disk < 0.5:
+        raise HTTPException(status_code=503,
+                            detail="磁盘可用空间不足（仅剩 %.2f GB），无法安全缓存音频与模型，请清理磁盘后重试" % _pre_disk)
     work = pathlib.Path(tempfile.mkdtemp(dir=TMP))
 
     def _p(stage, label, extra=None):

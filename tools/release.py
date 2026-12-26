@@ -59,6 +59,8 @@ PWA_MAP = [
     ("web/vendor/verovio-toolkit-wasm.js", "app/vendor/verovio-toolkit-wasm.js"),
     ("web/icons/icon-192.png", "app/icons/icon-192.png"),
     ("web/icons/icon-512.png", "app/icons/icon-512.png"),
+    ("web/icons/icon-maskable-192.png", "app/icons/icon-maskable-192.png"),
+    ("web/icons/icon-maskable-512.png", "app/icons/icon-maskable-512.png"),
     ("web/icons/apple-touch-icon.png", "app/icons/apple-touch-icon.png"),
     ("web/fonts/DMSerifDisplay-Italic.ttf", "app/fonts/DMSerifDisplay-Italic.ttf"),
     ("web/fonts/OFL-DMSerifDisplay.txt", "app/fonts/OFL-DMSerifDisplay.txt"),
@@ -66,6 +68,8 @@ PWA_MAP = [
 # v0.68.0：手机离线复音识别（ORT WASM + Basic Pitch 模型）与离线真实音色样本，
 # 目录内所有文件递归同步到 gh-pages 的 app/ 下（Capacitor 的 webDir=../web 会自动带上）。
 PWA_DIRS = [
+    # v0.80.0：app.js 拆出的功能模块（听歌 / 工程包 / 可疑体检 / 更新记录等）必须随 gh-pages 同步
+    ("web/modules", "app/modules"),
     ("web/vendor/ort", "app/vendor/ort"),
     ("web/vendor/bp", "app/vendor/bp"),
     # v0.68.2：本地高精度复音模型（hFT-Transformer）与 WebGPU 运行时
@@ -186,26 +190,55 @@ def check_versions(ver: str) -> list[str]:
     issues: list[str] = []
     main = (SERVER / "main.py").read_text(encoding="utf-8")
     for label, pat in [
-        ("main.py FastAPI version", r'FastAPI\([^\n]*?version="([0-9.]+)"'),
-        ("main.py health version", r'"version"\s*:\s*"([0-9.]+)"'),
+        # v0.80.0：匹配完整版本串（含 -dev 后缀），避免把 0.80.0-dev 的前缀误判成 0.80.0
+        ("main.py FastAPI version", r'FastAPI\([^\n]*?version="([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?)"'),
+        ("main.py health version", r'"version"\s*:\s*"([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?)"'),
     ]:
         m = re.search(pat, main)
         if not m or m.group(1) != ver:
             issues.append(f"{label} = {m.group(1) if m else '缺失'}（应为 {ver}）")
     idx = (WEB / "index.html").read_text(encoding="utf-8")
-    idx_vers = set(re.findall(r'\?v=([0-9]+\.[0-9]+\.[0-9]+)', idx))
-    idx_vers |= set(re.findall(r'id="verTag"[^>]*>v?([0-9]+\.[0-9]+\.[0-9]+)', idx))
-    idx_vers |= set(re.findall(r'谱刻 PICKSCORE · v?([0-9]+\.[0-9]+\.[0-9]+)', idx))
+    vtoken = r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?"
+    idx_vers = set(re.findall(rf'\?v=({vtoken})', idx))
+    idx_vers |= set(re.findall(rf'id="verTag"[^>]*>v?({vtoken})', idx))
+    idx_vers |= set(re.findall(rf'谱刻 PICKSCORE · v?({vtoken})', idx))
     if idx_vers and idx_vers != {ver}:
         issues.append(f"web/index.html 版本 = {sorted(idx_vers)}（应为 {ver}）")
     sw = (WEB / "sw.js").read_text(encoding="utf-8")
-    m = re.search(r"pickscore-pwa-v([0-9]+\.[0-9]+\.[0-9]+)", sw)
+    m = re.search(rf"pickscore-pwa-v({vtoken})", sw)
     if not m or m.group(1) != ver:
         issues.append(f"web/sw.js 缓存版本 = {m.group(1) if m else '缺失'}（应为 {ver}）")
+    sw_vers = set(re.findall(rf'\?v=({vtoken})', sw))
+    if sw_vers and sw_vers != {ver}:
+        issues.append(f"web/sw.js 资源版本 = {sorted(sw_vers)}（应为 {ver}）")
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
-    m = re.search(r"## 下载安装（v([0-9.]+)）", readme)
+    m = re.search(rf"## 下载安装（v({vtoken})）", readme)
     if not m or m.group(1) != ver:
         issues.append(f"README 下载区版本 = {m.group(1) if m else '缺失'}（应为 {ver}）")
+    # 音色样本 manifest 的版本号也跟随发布版本
+    try:
+        mp = WEB / "samples" / "manifest.json"
+        if mp.exists():
+            m = re.search(r'"version"\s*:\s*"([^"]+)"', mp.read_text(encoding="utf-8"))
+            if not m or m.group(1) != ver:
+                issues.append(f"web/samples/manifest.json 版本 = {m.group(1) if m else '缺失'}（应为 {ver}）")
+    except OSError:
+        pass
+    # v0.80.0：移动端工程版本号也纳入发布前检查（APK 版本号/版本名漏改会导致覆盖安装失败或商店升级异常）
+    try:
+        gradle = (ROOT / "mobile/android/app/build.gradle").read_text(encoding="utf-8")
+        m = re.search(r'versionName\s+"([^"]+)"', gradle)
+        if not m or m.group(1) != ver:
+            issues.append(f"Android versionName = {m.group(1) if m else '缺失'}（应为 {ver}）")
+        want_code = int(ver.split(".")[0]) * 10000 + int(ver.split(".")[1]) * 100 + int(ver.split(".")[2])
+        m = re.search(r'versionCode\s+(\d+)', gradle)
+        if not m or int(m.group(1)) != want_code:
+            issues.append(f"Android versionCode = {m.group(1) if m else '缺失'}（应为 {want_code}）")
+        m = re.search(r'"version"\s*:\s*"([^"]+)"', (ROOT / "mobile/package.json").read_text(encoding="utf-8"))
+        if not m or m.group(1) != ver:
+            issues.append(f"mobile/package.json 版本 = {m.group(1) if m else '缺失'}（应为 {ver}）")
+    except OSError as e:
+        issues.append(f"移动端版本检查失败：{e}")
     # 文档提醒（不阻塞）
     for doc, label in [("研发日志.md", "研发日志"), ("技术说明书.md", "技术说明书")]:
         p = ROOT / doc
@@ -223,45 +256,75 @@ def sync_versions(ver: str, *, stats: dict | None = None, quiet: bool = False) -
             (ROOT / rel).write_text(new, encoding="utf-8")
             changed.append(rel)
 
-    # main.py：所有版本字符串统一
+    vtoken_old = r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?"
+    # main.py：所有版本字符串统一（兼容 -dev 开发后缀）
     rel = "server/main.py"
     old = (ROOT / rel).read_text(encoding="utf-8")
     new = old
-    new = re.sub(r'(FastAPI\([^\n]*?version=")[0-9]+\.[0-9]+\.[0-9]+(")', rf"\g<1>{ver}\g<2>", new)
-    new = re.sub(r'("version"\s*:\s*")[0-9]+\.[0-9]+\.[0-9]+(")', rf"\g<1>{ver}\g<2>", new)
-    new = re.sub(r"(谱刻后端 v)[0-9]+\.[0-9]+\.[0-9]+", rf"\g<1>{ver}", new)
-    new = re.sub(r"(谱刻后端 )[0-9]+\.[0-9]+\.[0-9]+( 启动)", rf"\g<1>{ver}\g<2>", new)
+    new = re.sub(rf'(FastAPI\([^\n]*?version="){vtoken_old}(")', rf"\g<1>{ver}\g<2>", new)
+    new = re.sub(rf'("version"\s*:\s*"){vtoken_old}(")', rf"\g<1>{ver}\g<2>", new)
+    new = re.sub(rf"(谱刻后端 v){vtoken_old}", rf"\g<1>{ver}", new)
+    new = re.sub(rf"(谱刻后端 ){vtoken_old}( 启动)", rf"\g<1>{ver}\g<2>", new)
     save_if(rel, old, new)
 
     # web/index.html
     rel = "web/index.html"
     old = (ROOT / rel).read_text(encoding="utf-8")
     new = old
-    new = re.sub(r"(\?v=)[0-9]+\.[0-9]+\.[0-9]+", rf"\g<1>{ver}", new)
-    new = re.sub(r'(id="verTag"[^>]*>v?)[0-9]+\.[0-9]+\.[0-9]+', rf"\g<1>{ver}", new)
-    new = re.sub(r"(谱刻 PICKSCORE · v?)[0-9]+\.[0-9]+\.[0-9]+", rf"\g<1>{ver}", new)
+    new = re.sub(rf"(\?v=){vtoken_old}", rf"\g<1>{ver}", new)
+    new = re.sub(rf'(id="verTag"[^>]*>v?){vtoken_old}', rf"\g<1>{ver}", new)
+    new = re.sub(rf"(谱刻 PICKSCORE · v?){vtoken_old}", rf"\g<1>{ver}", new)
     save_if(rel, old, new)
 
     # web/sw.js
     rel = "web/sw.js"
     old = (ROOT / rel).read_text(encoding="utf-8")
-    new = re.sub(r"pickscore-pwa-v[0-9]+\.[0-9]+\.[0-9]+", f"pickscore-pwa-v{ver}", old)
-    new = re.sub(r"(\?v=)[0-9]+\.[0-9]+\.[0-9]+", rf"\g<1>{ver}", new)
+    new = re.sub(rf"pickscore-pwa-v{vtoken_old}", f"pickscore-pwa-v{ver}", old)
+    new = re.sub(rf"(\?v=){vtoken_old}", rf"\g<1>{ver}", new)
     save_if(rel, old, new)
+
+    try:
+        rel = "web/samples/manifest.json"
+        if (ROOT / rel).exists():
+            old = (ROOT / rel).read_text(encoding="utf-8")
+            new = re.sub(r'("version"\s*:\s*")[^"]+(")', rf"\g<1>{ver}\g<2>", old, count=1)
+            save_if(rel, old, new)
+    except OSError:
+        pass
+
+    # mobile 工程版本（v0.80.0：避免 APK 版本号与发布版本不一致）
+    try:
+        rel = "mobile/package.json"
+        old = (ROOT / rel).read_text(encoding="utf-8")
+        new = re.sub(r'("version"\s*:\s*")[^"]+(")', rf"\g<1>{ver}\g<2>", old, count=1)
+        save_if(rel, old, new)
+        rel = "mobile/android/app/build.gradle"
+        old = (ROOT / rel).read_text(encoding="utf-8")
+        parts = [int(x) for x in ver.split(".")[:3]]
+        code = parts[0] * 10000 + parts[1] * 100 + parts[2]
+        new = re.sub(r"versionCode\s+\d+", f"versionCode {code}", old, count=1)
+        new = re.sub(r'versionName\s+"[^"]+"', f'versionName "{ver}"', new, count=1)
+        save_if(rel, old, new)
+    except OSError:
+        pass
 
     # README 下载区
     rel = "README.md"
     old = (ROOT / rel).read_text(encoding="utf-8")
     new = old
-    m = re.search(r"(## 下载安装（v)[0-9.]+(）.*?)(?=\n## |\Z)", new, flags=re.S)
+    m = re.search(rf"(## 下载安装（v)[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(）.*?)(?=\n## |\Z)", new, flags=re.S)
     if m:
         section = m.group(0)
-        section = re.sub(r"v[0-9]+\.[0-9]+\.[0-9]+", f"v{ver}", section)
+        section = re.sub(rf"v{vtoken_old}", f"v{ver}", section)
         if stats:
             mb_txt = str(int(round(stats["mb"])))
             gb_txt = f"{stats['gb']:.1f}"
             section = re.sub(r"约 [0-9]+(?:\.[0-9]+)? MB", f"约 {mb_txt} MB", section)
             section = re.sub(r"解压后约 [0-9.]+ GB", f"解压后约 {gb_txt} GB", section)
+            if stats.get("apk"):
+                apk_mb = stats["apk"].stat().st_size / 1048576
+                code = int(ver.split(".")[0]) * 10000 + int(ver.split(".")[1]) * 100 + int(ver.split(".")[2])
+                section = re.sub(r"（[0-9.]+ MB，versionCode \d+）", f"（{apk_mb:.2f} MB，versionCode {code}）", section)
         new = new[:m.start()] + section + new[m.end():]
     save_if(rel, old, new)
 
@@ -269,7 +332,7 @@ def sync_versions(ver: str, *, stats: dict | None = None, quiet: bool = False) -
     note = PACK_DIR / "使用说明.txt"
     if note.exists():
         old = note.read_text(encoding="utf-8")
-        new = re.sub(r"v[0-9]+\.[0-9]+\.[0-9]+", f"v{ver}", old)
+        new = re.sub(rf"v{vtoken_old}", f"v{ver}", old)
         if stats:
             new = re.sub(r"解压后约 [0-9.]+ GB", f"解压后约 {stats['gb']:.1f} GB", new)
             new = re.sub(r"约 [0-9]+(?:\.[0-9]+)? GB", f"约 {stats['gb']:.1f} GB", new)
@@ -623,7 +686,13 @@ def release_body(ver: str, stats: dict) -> str:
 ### 说明
 - Android APK 内置完整离线版，断网也能看谱 / 专业谱面 / 试听 / 跟弹 / 用本机曲谱库；支持 WebGPU 的机型默认用 Sony hFT-Transformer 做本地高精度复音识别（长曲或无 WebGPU 自动回退 Basic Pitch），本地识别和导入 MIDI 都能在手机上直接生成并排版专业谱面。
 - **连接电脑（局域网 / 出门流量）**：局域网 HTTP 访问默认关闭；先在同一 Wi-Fi 的电脑端点「手机连接」→「开启局域网连接」，再用手机 App「连接电脑」扫码或打开弹窗里的局域网地址即可（关闭开关立即撤销局域网访问）。出门没有 Wi-Fi 时，在电脑端点「远程连接」开启 Cloudflare 官方加密隧道，再用 App 扫二维码即可经流量连接电脑，解锁电脑算力转谱、改谱、指法、分谱和专业谱面。远程通道只允许 Cloudflare 官方隧道（自动校验签名，绝不回退到第三方中转），一次性令牌仅在本机生成，支持随时关闭；电脑端追加 CORS 白名单、Origin/CSRF 校验、代理头 fail-closed、安全响应头与限流防爆破。
-- 试听音色扩到 24 种（8 台真实钢琴逐键实录 + 电钢 / 羽管键琴 / 管风琴 / 竖琴 / 小提琴 / 大提琴 / 长笛 / 单簧管 / 颤音琴 / 弦乐 / 古筝 / 八音盒等），PWA 与 APK 内置 720 个离线样本（约 16.9 MB），断网可切换。
+- **v0.80.0 听歌模式与后台播放**：曲谱库可一键直接播放（独立全屏听歌播放器：上一首 / 下一首、列表循环 / 单曲循环 / 随机、定时关闭、进度拖动、音量与倍速、记住播放位置）。修复听歌总时长公式（不再把网格格数当秒）、暂停后当前时长归零、播放中切音色误切下一首、未选单曲循环却卡单曲、主试听循环 / A–B 段干扰听歌等；Android 原生新增 `PlaybackService` 前台服务 + 系统 `MediaSession` + 常驻通知栏 / 锁屏控制与播放 WakeLock（Java 编译通过、浏览器 mock 回归 21/21；**本机无安卓真机，锁屏 / 通知栏 / 1 小时后台 / 蓝牙来电尚未真机复验**）。
+- **v0.80.0 音色与试听**：弦乐 / 小提琴 / 大提琴 / 管风琴 / 长笛 / 单簧管 6 种持续音色重新渲染 5.0 秒真实样本（720 个离线 MP3 共约 24.2 MB），加入独立长收尾 / 短音跳过慢起音 / 低湿声包络，解决延音糊成一片与“突突突”断句；分享页试听改用真实钢琴采样（不再用三角波合成主音）。
+- **v0.80.0 改谱与谱面**：改谱瀑布流方向改为自上而下掉落并补画倚音小条（虚线 + 音名，点击选中主音）；改谱小键盘对齐真实 88 键（每八度 2+3 黑键、A0–C8 边界、当前音自动在窗口内高亮）；五线谱和弦点哪个音只红哪个音、体检清单只标红当前一个音，简谱悬停不再变色；本地 127.0.0.1 不再被旧 Service Worker 缓存卡住。
+- **v0.80.0 简谱与排版**：延音弧重做（跨小节 / 带指法弧不再抬成斜桥大拱，两端等高贴层小弧 v3）；修复简谱每系统左缘的橙色幽灵对齐条（`data-jp-joint="v2"`，旧缓存自动重排）；宽和弦手锁放宽 + 同手宽和弦自动琶音识别，非琶音同手同刻 ≤12 半音，《溯》可疑音符体检 169 → 0；手机 320 / 390 宽度顶栏按钮不溢出，触屏关闭毛玻璃并跳过离屏绘制。
+- **v0.80.0 其他体验**：产品图标保留原图形与配色、仅改圆角 squircle 并同步三端；改谱自动草稿恢复 + 120 步撤销重做；`.pks` 工程包导出 / 导入；资源护栏（低内存 / 磁盘 503、取消即释放槽位、孤儿任务清理）；MIDI 全局连接状态胶囊 + 独立「MIDI 音色扩展」虚拟音源（88 键采样全覆盖、加载进度）；分享页 / 曲谱库 / 手机离线专业谱面继续保留。
+- **v0.80.0 已知限制（如实说明）**：① 安卓原生后台播放 / 蓝牙 MIDI / 扫码等本机无真机，只完成 Java 编译、Manifest 校验与浏览器 mock 测试，真机行为待安装后复验；② 手机快速滑动分块渲染优化已加离屏跳过 / 绘制隔离 / 关触屏毛玻璃，仍需真机复验；③ MIDI 低延迟目前为 Web 侧 `interactive` 通道 + 延迟诊断 + 延迟优先，原生的 AAudio / Oboe / WASAPI 独立音源与有线 ≤20ms 实测基准尚未实现；④ 简谱整体版式大改与 `app.js` 主体拆分留待后续专项。
+- 试听音色扩到 24 种（8 台真实钢琴逐键实录 + 电钢 / 羽管键琴 / 管风琴 / 竖琴 / 小提琴 / 大提琴 / 长笛 / 单簧管 / 颤音琴 / 弦乐 / 古筝 / 八音盒等），PWA 与 APK 内置 720 个离线样本（约 24.2 MB），断网可切换。
 - 安卓 App 新增原生 MIDI 桥接：支持 BLE 蓝牙 MIDI 键盘直连与 USB / 系统 MIDI 键盘（首次连接需授权蓝牙 / 定位）；试音、改谱、跟弹评分与 88 键高亮链路与网页版一致。
 - **简谱版式（v0.78.0）**：正常简谱严格按五线谱大谱表翻译——右手一行 + 左手一行（单手分谱一行），不再自动排成 3 / 4 行的多手联弹；需要多声部拆行时点简谱工具栏的「多手联弹」独立面板，由用户自己选择「每手 2 行 / 每手 3 行」，选择会记住并随曲谱保存。旧曲谱库里缓存的 3 / 4 行简谱打开时自动按标准双行重排；打印 / 导出同步当前版式。
 - **在线改谱体验（v0.79.0）**：① 五线谱和弦点哪个音就选中哪个音（面板标题与和弦 chip 同步高亮），不再总落到最低音；② 屏幕琴键自动跟随当前选中音所在的两个八度并高亮当前音 / 同拍和弦音；③ 改谱面板可按住标题栏（`⠿` 手柄）拖动，桌面与手机都不再挡住要改的音符，拖动后继续点其它音保持位置，面板限制在视口内并可内部滚动；④ 「＋加音」不再写死 +12 半音，点一下后在屏幕琴键或 MIDI 键盘上按哪个音就加哪个单音的当前拍音（重复音高会提示，连音组继承组号）；「＋插单音」后面有休止就直接填进休止、其他音不动，紧邻下一音才顺延；⑤ 删掉音后面板关闭时右下角出现「↶ 撤销」悬浮按钮，`Ctrl/⌘+Z` 撤销、`Ctrl/⌘+Shift+Z` / `Ctrl+Y` 重做随时可用，并修掉在途重排旧回执覆盖刚撤销状态导致「撤回无效」的竞态。验证：`_v079_edit_test.js` 28/28（真后端 + Chromium headless，含 390px 手机面板与延迟回执竞态）。

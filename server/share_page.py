@@ -6,11 +6,39 @@
   · 下载成文件发给别人：GET /s/{token}?dl=1 → 单个 .html，微信 / QQ 传过去离线也能看简谱、能试听；
     abcjs 内嵌在 server/vendor/abcjs-basic-min.js（完全离线可用），缺文件时退回 CDN。\n    在线打开：GET /s/{token}（本机）或 GitHub Pages 公网地址（v0.37.0，手机 / 电脑都能打开）。
 """
+import base64 as _b64
 import html as _html
 import json
 import pathlib
 
 _ABCJS_CACHE = {"s": None, "tried": False}
+
+# v0.80.0：分享页试听改用真实钢琴采样（web/samples/piano，随包分发的合法授权样本）。
+# 每 6 个半音取 1 个锚点（共 15 个，约 0.5 MB base64），按最近锚点 + playbackRate 变调覆盖 A0–C8；
+# 直接内嵌到 HTML，离线单文件 / 微信 / QQ 打开都能播，不依赖网络、不再用三角波合成主音。
+_PIANO_ANCHORS = list(range(21, 106, 6))          # 21,27,...,105
+_PIANO_BANK_CACHE = {"s": None}
+
+
+def _piano_bank_data():
+    if _PIANO_BANK_CACHE["s"] is not None:
+        return _PIANO_BANK_CACHE["s"]
+    out = {}
+    try:
+        base = pathlib.Path(__file__).resolve().parent.parent / "web" / "samples" / "piano"
+        for a in _PIANO_ANCHORS:
+            f = base / f"{a}.mp3"
+            try:
+                if f.exists():
+                    raw = f.read_bytes()
+                    if raw:
+                        out[str(a)] = _b64.b64encode(raw).decode("ascii")
+            except Exception:
+                continue
+    except Exception:
+        out = {}
+    _PIANO_BANK_CACHE["s"] = out
+    return out
 
 
 def _abcjs_inline():
@@ -97,7 +125,10 @@ def build_share_html(payload: dict) -> str:
 
     abc_inline = _abcjs_inline() or ""
     player_html = ""
+    piano_bank_js = "{}"
     if has_notes:
+        bank = _piano_bank_data()
+        piano_bank_js = json.dumps(bank, separators=(",", ":"))
         player_html = """
   <div class="player" id="player">
     <button id="playBtn" class="pbtn" type="button" aria-label="播放或停止试听">▶ 播放</button>
@@ -105,7 +136,7 @@ def build_share_html(payload: dict) -> str:
       <div class="ptrack" id="ptrack" title="点击可跳到对应位置（播放中立即从该处续播）"><i id="pfill"></i></div>
       <div class="ptime"><span id="pcur">0:00</span><span id="ptot">--:--</span></div>
     </div>
-    <span class="pnote" id="pnote">浏览器合成试听</span>
+    <span class="pnote" id="pnote">真实钢琴音色</span>
   </div>"""
 
     return f"""<!doctype html>
@@ -197,7 +228,8 @@ def build_share_html(payload: dict) -> str:
   .ptrack {{ height:8px; background:rgba(255,255,255,.18); border-radius:99px; overflow:hidden; cursor:pointer; }}
   .ptrack i {{ display:block; height:100%; width:0%; background:linear-gradient(90deg,#7EA0FF,#BFD2FF); border-radius:99px; }}
   .ptime {{ display:flex; justify-content:space-between; font-size:10.5px; color:rgba(255,255,255,.62); margin-top:4px; font-variant-numeric:tabular-nums; }}
-  .pnote {{ flex:none; font-size:10.5px; color:rgba(255,255,255,.45); display:none; }}
+  .pnote {{ flex:none; font-size:10.5px; color:rgba(255,255,255,.5); white-space:nowrap; }}
+  @media (max-width:420px) {{ .pnote {{ display:none; }} }}
   @media (max-width:560px) {{
     .card {{ border-radius:13px; padding:6px 4px 8px; }}
     .jp-inner {{ min-width:660px; }}
@@ -294,10 +326,10 @@ def build_share_html(payload: dict) -> str:
     }});
   }}
 
-  /* ---------- 试听播放器（纯 WebAudio 合成，不依赖网络和音源文件） ---------- */
+  /* ---------- 试听播放器：内嵌真实钢琴采样（离线可播；按最近锚点变调） ---------- */
   var btn = document.getElementById('playBtn');
   if (!btn) return;
-  var fill = document.getElementById('pfill'), curEl = document.getElementById('pcur'),
+  var fillEl = document.getElementById('pfill'), curEl = document.getElementById('pcur'),
       totEl = document.getElementById('ptot'), track = document.getElementById('ptrack');
   var sub = S.gridSubdiv || 4, bpm = S.bpm || 100;
   var unit = 60 / bpm / sub;
@@ -313,17 +345,51 @@ def build_share_html(payload: dict) -> str:
     return m + ':' + (s < 10 ? '0' : '') + s;
   }}
   totEl.textContent = fmt(total);
-  function freq(m){{ return 440 * Math.pow(2, (m - 69) / 12); }}
 
-  var ac = null, playing = false, from0 = 0, ctx0 = 0, raf = 0, voices = [];
-  function stop(reset){{
+  var PB = {piano_bank_js};
+  var ac = null, playing = false, busy = false, from0 = 0, ctx0 = 0, raf = 0, voices = [];
+  var bank = null, bankP = null, bankAc = null;
+  function b64buf(b64){{
+    var bin = atob(b64), n = bin.length, u8 = new Uint8Array(n);
+    for (var i = 0; i < n; i++) u8[i] = bin.charCodeAt(i);
+    return u8.buffer;
+  }}
+  function ensureBank(ctx){{
+    if (bank && bank.length) return Promise.resolve(bank);
+    if (bankP && bankAc === ctx) return bankP;
+    bankAc = ctx;
+    var keys = Object.keys(PB);
+    if (!keys.length) return Promise.resolve([]);
+    bankP = Promise.all(keys.map(function(k){{
+      try {{
+        return ctx.decodeAudioData(b64buf(PB[k])).then(function(ab){{ return {{ m: parseInt(k, 10), buf: ab }}; }}).catch(function(){{ return null; }});
+      }} catch (e) {{ return Promise.resolve(null); }}
+    }})).then(function(list){{
+      list = list.filter(Boolean).sort(function(a, b){{ return a.m - b.m; }});
+      if (list.length) bank = list;
+      return list;
+    }});
+    return bankP;
+  }}
+  function pickAnchor(m){{
+    if (!bank || !bank.length) return null;
+    if (m <= bank[0].m) return bank[0];
+    if (m >= bank[bank.length - 1].m) return bank[bank.length - 1];
+    var best = bank[0], bd = 999;
+    for (var i = 0; i < bank.length; i++){{
+      var d = Math.abs(bank[i].m - m);
+      if (d < bd) {{ bd = d; best = bank[i]; if (d === 0) break; }}
+    }}
+    return best;
+  }}
+  function stop(reset, keepAc){{
     playing = false;
     cancelAnimationFrame(raf);
     voices.forEach(function(o){{ try {{ o.stop(0); }} catch (e) {{}} }});
     voices = [];
-    if (ac){{ try {{ ac.close(); }} catch (e) {{}} ac = null; }}
+    if (!keepAc && ac){{ try {{ ac.close(); }} catch (e) {{}} ac = null; }}
     btn.textContent = '▶ 播放'; btn.classList.remove('stop');
-    if (reset !== false){{ fill.style.width = '0%'; curEl.textContent = '0:00'; }}
+    if (reset !== false){{ fillEl.style.width = '0%'; curEl.textContent = '0:00'; }}
   }}
   function schedule(offset){{
     var now = ac.currentTime + 0.07;
@@ -331,45 +397,68 @@ def build_share_html(payload: dict) -> str:
     for (var i = 0; i < notes.length; i++){{
       var n = notes[i];
       if (n.s + n.d <= offset) continue;
+      var an = pickAnchor(n.m);
+      if (!an) continue;
       var t0 = now + Math.max(0, n.s - offset);
       var dur = Math.max(0.07, n.d - Math.max(0, offset - n.s));
+      var src = ac.createBufferSource();
+      src.buffer = an.buf;
+      src.playbackRate.value = Math.pow(2, (n.m - an.m) / 12);
       var g = ac.createGain();
-      var peak = 0.055 + 0.135 * Math.min(1, n.v / 110);
-      var rel = Math.max(t0 + 0.06, t0 + dur);
-      var de = Math.min(rel, t0 + Math.max(0.05, Math.min(dur, 2.2)));
+      var peak = Math.max(0.05, Math.min(0.42, (0.16 + 0.34 * Math.min(1, n.v / 110)) * 0.62));
+      var relStart = t0 + Math.max(0.1, dur);
       g.gain.setValueAtTime(0.0001, t0);
-      g.gain.exponentialRampToValueAtTime(peak, t0 + 0.013);
-      g.gain.exponentialRampToValueAtTime(Math.max(0.0003, peak * 0.5), de);
-      if (rel > de) g.gain.setValueAtTime(Math.max(0.0003, peak * 0.5), rel);
-      g.gain.exponentialRampToValueAtTime(0.0001, rel + 0.3);
-      var o = ac.createOscillator();
-      o.type = 'triangle';
-      o.frequency.value = freq(n.m);
-      o.connect(g); g.connect(ac.destination);
-      o.start(t0);
-      o.stop(rel + 0.34);
-      voices.push(o);
+      g.gain.linearRampToValueAtTime(peak, t0 + 0.008);
+      g.gain.setValueAtTime(peak, Math.max(t0 + 0.009, relStart));
+      g.gain.exponentialRampToValueAtTime(0.0001, relStart + 0.32);
+      src.connect(g); g.connect(master);
+      src.start(t0);
+      src.stop(relStart + 0.36);
+      voices.push(src);
     }}
   }}
+  var master = null;
   function tick(){{
     if (!playing) return;
     var t = ac.currentTime - ctx0 + from0;
     var p = Math.min(1, t / total);
-    fill.style.width = (p * 100).toFixed(2) + '%';
+    fillEl.style.width = (p * 100).toFixed(2) + '%';
     curEl.textContent = fmt(Math.min(t, total));
-    if (t >= total + 0.25){{ stop(true); return; }}
+    if (t >= total + 0.35){{ stop(true); return; }}
     raf = requestAnimationFrame(tick);
   }}
   function play(from){{
-    if (playing) return;
+    if (playing || busy) return;
     var AC = window.AudioContext || window.webkitAudioContext;
     if (!AC){{ alert('这个浏览器不支持网页试听，请换个浏览器（Chrome / Edge / Safari）。'); return; }}
+    busy = true;
+    btn.disabled = true;
+    btn.textContent = '加载音色…';
     ac = new AC();
     if (ac.state === 'suspended'){{ try {{ ac.resume(); }} catch (e) {{}} }}
-    schedule(from || 0);
-    playing = true;
-    btn.textContent = '■ 停止'; btn.classList.add('stop');
-    tick();
+    var myAc = ac;
+    ensureBank(ac).then(function(list){{
+      busy = false;
+      btn.disabled = false;
+      if (ac !== myAc) return;
+      if (!list || !list.length){{
+        try {{ ac.close(); }} catch (e) {{}}
+        ac = null;
+        btn.textContent = '▶ 播放';
+        alert('真实钢琴音色加载失败，请刷新页面或换浏览器重试。');
+        return;
+      }}
+      master = ac.createGain();
+      master.gain.value = 0.78;
+      var comp = ac.createDynamicsCompressor();
+      comp.threshold.value = -14; comp.knee.value = 22; comp.ratio.value = 3;
+      comp.attack.value = 0.005; comp.release.value = 0.22;
+      master.connect(comp); comp.connect(ac.destination);
+      schedule(from || 0);
+      playing = true;
+      btn.textContent = '■ 停止'; btn.classList.add('stop');
+      tick();
+    }});
   }}
   btn.addEventListener('click', function(){{
     if (playing) stop(true); else play(0);
@@ -379,7 +468,7 @@ def build_share_html(payload: dict) -> str:
     var p = Math.max(0, Math.min(1, (e.clientX - r.left) / Math.max(1, r.width)));
     var to = p * total;
     if (playing){{ stop(false); setTimeout(function(){{ play(to); }}, 30); }}
-    else {{ fill.style.width = (p * 100).toFixed(2) + '%'; curEl.textContent = fmt(to); play(to); }}
+    else {{ fillEl.style.width = (p * 100).toFixed(2) + '%'; curEl.textContent = fmt(to); play(to); }}
   }});
   window.addEventListener('pagehide', function(){{ if (playing) stop(true); }});
 }})();

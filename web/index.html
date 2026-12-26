@@ -5,14 +5,14 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#070A12">
 <title>谱刻 · 把声音变成谱子</title>
-<link rel="manifest" href="./manifest.webmanifest?v=0.79.0">
+<link rel="manifest" href="./manifest.webmanifest?v=0.80.0">
 <link rel="icon" type="image/png" href="./icons/icon-192.png">
 <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="谱刻">
 <meta name="mobile-web-app-capable" content="yes">
-<link rel="stylesheet" href="./style.css?v=0.79.0">
+<link rel="stylesheet" href="./style.css?v=0.80.0">
 <link rel="preload" href="./fonts/DMSerifDisplay-Italic.ttf" as="font" type="font/ttf" crossorigin>
 <style id="psSplashCss">
 @font-face{font-family:"PS DM Serif Display";src:url("./fonts/DMSerifDisplay-Italic.ttf") format("truetype");font-style:italic;font-weight:400;font-display:swap}
@@ -143,9 +143,30 @@ html.ps-splashing,html.ps-splashing body{overflow:hidden}
 <header class="nav">
   <div class="wrap nav-in">
     <div class="brand"><span class="dot"></span>谱刻 <em>PICKSCORE</em></div>
-    <div class="nav-links"><span>把声音变成谱子</span><span id="verTag">v0.79.0</span><button id="btnServer" class="btn-install btn-srv" type="button" title="手机连接电脑后端，解锁全部电脑端功能">手机连接</button><button id="btnInstall" class="btn-install" type="button" hidden>安装 App</button></div>
+    <div class="nav-links"><span>把声音变成谱子</span><span id="verTag">v0.80.0</span><button id="btnChangelog" class="btn-install" type="button" title="查看本版修复、新功能与已知问题">更新记录</button><button id="btnMidiExt" class="btn-install" type="button" title="MIDI 音色扩展：88 键全音域预载、低延迟诊断">MIDI 音色</button><button id="btnListen" class="btn-install" type="button" title="听歌模式：曲库一键播放、循环/随机、定时关闭、锁屏控制">听歌</button><button id="btnServer" class="btn-install btn-srv" type="button" title="手机连接电脑后端，解锁全部电脑端功能">手机连接</button><button id="btnInstall" class="btn-install" type="button" hidden>安装 App</button></div>
   </div>
 </header>
+
+<!-- v0.80.0：全局常驻 MIDI 状态胶囊（任何页面/滚动位置都能看到连接状态；点开可做按键检查，不再藏在试听键盘里） -->
+<button id="midiFab" class="midi-fab" type="button" aria-expanded="false" aria-controls="midiFabPop" hidden title="MIDI 连接状态 · 点击查看详情与按键检查">
+  <span class="midi-fab-dot" id="midiFabDot"></span>
+  <span class="midi-fab-txt" id="midiFabTxt">MIDI 未连接</span>
+  <span class="midi-fab-sig" id="midiFabSig"></span>
+</button>
+<div id="midiFabPop" class="midi-fab-pop" hidden role="dialog" aria-label="MIDI 连接状态与检查">
+  <div class="mfp-head"><b>MIDI 状态</b><span class="mfp-badge" id="mfpBadge">未连接</span><button type="button" class="mfp-x" id="mfpClose" aria-label="关闭">×</button></div>
+  <div class="mfp-row"><span>设备</span><b id="mfpDevice">--</b></div>
+  <div class="mfp-row"><span>连接方式</span><b id="mfpWay">--</b></div>
+  <div class="mfp-row"><span>最近信号</span><b id="mfpLast">尚未收到按键</b></div>
+  <div class="mfp-row"><span>按键 / 检查</span><b id="mfpTest">连接后按几下琴键试试</b></div>
+  <div class="mfp-row"><span>页面音频延迟</span><b id="mfpLat">--</b></div>
+  <div class="mfp-warn" id="mfpWarn" hidden></div>
+  <div class="mfp-btns">
+    <button type="button" class="btn ghost" id="mfpExt">MIDI 音色扩展</button>
+    <button type="button" class="btn ghost" id="mfpConn">连接 MIDI</button>
+    <button type="button" class="btn ghost" id="mfpDetail">打开连接详情</button>
+  </div>
+</div>
 
 <main>
   <!-- ============ Hero ============ -->
@@ -417,6 +438,18 @@ html.ps-splashing,html.ps-splashing body{overflow:hidden}
         <button data-view="pro">专业谱面</button>
       </div>
       <div class="edithint" id="editTip">点五线谱上的音符打开改谱面板：屏幕钢琴键改音高、时值格子改时值、手动锁左/右手，Shift+点可多选批量；还能插音 / 插休止 / 复制粘贴小节、改拍号调号</div>
+      <!-- v0.80.0：可疑音符体检入口 -->
+      <div class="susp-bar" id="suspBar">
+        <button class="btn ghost" id="btnSusp" type="button" title="自动检查低置信度、同手超跨度 / 重叠、时值异常、重复音与大跳，点结果可直接定位改谱">可疑音符体检</button>
+        <span class="susp-sum" id="suspSummary"></span>
+                <button class="btn ghost" id="suspListBtn" type="button" hidden>打开体检清单</button>
+      </div>
+      <!-- v0.80.0：改谱草稿恢复条（刷新 / 闪退 / 断网回来后提示恢复上次未保存的修改） -->
+      <div class="draft-bar" id="draftBar" hidden>
+        <span id="draftTxt"></span>
+        <button class="btn primary" id="draftRestore" type="button">恢复草稿</button>
+        <button class="btn ghost" id="draftDiscard" type="button">丢弃</button>
+      </div>
       <div class="paper" id="paper">
         <div id="staffView"></div>
         <div class="jp" id="jpView" style="display:none"></div>
@@ -443,9 +476,27 @@ html.ps-splashing,html.ps-splashing body{overflow:hidden}
           <span class="vkb-range">88 键 · A0 – C8 · 音符自上而下落到琴键</span>
           <span class="vkb-legend"><i class="r"></i>右手<i class="l"></i>左手</span>
           <em class="vkb-tip" id="wfTip">试听时正在弹的音会提亮，并在底部琴键上点亮</em>
+          <button class="btn ghost wf-edit-btn" id="wfEditBtn" type="button" title="在瀑布流里直接选音、拖动改起音/时值、双击插音、批量分配左右手">瀑布流改谱</button>
           <label class="vkb-chk" title="显示 / 隐藏瀑布流"><input type="checkbox" id="wfChk" checked><span>显示瀑布流</span></label>
         </div>
         <canvas class="wfcv" id="wfCv"></canvas>
+        <div class="wf-edit-bar" id="wfEditBar" hidden>
+          <span class="wf-edit-info" id="wfEditInfo">点音符选中 · 音符自上而下掉落（下方靠近琴键）· 拖音符改起音 · 拖上沿改时值 · 双击空白插音 · 滚轮缩放时间轴</span>
+          <span class="wf-edit-act">
+            <button class="btn ghost" id="wfEPrev" type="button" title="往前翻一段">‹ 往前</button>
+            <button class="btn ghost" id="wfENext" type="button" title="往后翻一段">往后 ›</button>
+            <button class="btn ghost" id="wfEZoomOut" type="button" title="缩小时间轴">时间轴 −</button>
+            <button class="btn ghost" id="wfEZoomIn" type="button" title="放大时间轴">时间轴 +</button>
+            <button class="btn ghost" id="wfEHandR" type="button" title="把选中的音锁定为右手（可先 Shift+点 多选）">设右手</button>
+            <button class="btn ghost" id="wfEHandL" type="button" title="把选中的音锁定为左手（可先 Shift+点 多选）">设左手</button>
+            <button class="btn ghost" id="wfEHandAuto" type="button" title="恢复自动分左右手">自动分</button>
+            <button class="btn ghost" id="wfEBox" type="button" title="开启后拖框选中多个音符，再批量设右手/左手/自动分">框选</button>
+            <button class="btn ghost" id="wfEDurMinus" type="button" title="选中音时值减半">时值 −</button>
+            <button class="btn ghost" id="wfEDurPlus" type="button" title="选中音时值翻倍">时值 +</button>
+            <button class="btn ghost" id="wfEDel" type="button" title="删除选中的音">删除</button>
+            <button class="btn primary" id="wfEditExit" type="button">完成改谱</button>
+          </span>
+        </div>
       </div>
       <!-- 试听键盘（v0.42.0）：和虫虫钢琴一样，试听播到哪个音就亮哪个键 -->
       <div class="vkbwrap" id="vkbWrap">
@@ -618,6 +669,7 @@ html.ps-splashing,html.ps-splashing body{overflow:hidden}
           </select></label>
           <button class="btn ghost" id="btnJpEnsemble" type="button" aria-pressed="false" title="多手联弹（可选，默认关闭）：正常简谱严格按五线谱双行翻译（右手一行 + 左手一行，单手分谱一行）；需要把同手重叠声部拆成 3 / 4 行时点这里，由你自己选择每手 2 行或 3 行">多手联弹</button>
           <label class="chip" title="指法标注：简谱每个数字上方标 1–5 指（右手 1 拇指 → 5 小指，左手反过来），按左右手归属、手型跨度和 1·3·5 指法自动配指——三和弦自然得到 1·3·5；关掉就是纯谱面"><input type="checkbox" id="fingerChk" checked><span>指法</span></label>
+          <label class="chip" title="合手提示：左右手同时落键的地方用橙色数字 + 淡色对齐条标出来，左手数字深蓝、右手黑色；关掉就是纯黑谱（黑白打印也看清，合手列仍有淡色对齐条）"><input type="checkbox" id="handHintChk" checked><span>合手提示</span></label>
           <button class="btn ghost" id="btnJpPub" type="button" title="歌词 · 反复 / 跳房子 / 跳转记号（出版级简谱）：歌词一字一音对齐到旋律下方；反复小节线、1./2. 跳房子括号、Segno / Coda / D.S. / D.C. / Fine 标在系统上方">歌词·反复</button>
         </div>
         <div class="tgroup">
@@ -635,6 +687,9 @@ html.ps-splashing,html.ps-splashing body{overflow:hidden}
           <button class="btn" id="btnXml" title="下载 MusicXML，可导入 MuseScore / Sibelius">MusicXML</button>
           <button class="btn" id="btnAbc">ABC</button>
           <button class="btn" id="btnMidi" title="下载标准 MIDI，可在任何音序器里改">MIDI</button>
+          <button class="btn ghost" id="btnPks" title="导出可编辑工程包（.pks）：音符、调号拍号、左右手、歌词、反复、多手设置、音色等，可传给其他设备继续改或备份">工程包 .pks</button>
+          <button class="btn ghost" id="btnPksImport" title="导入谱刻工程包（.pks），校验通过后打开继续编辑；损坏 / 非法包不会改动当前曲谱">导入工程</button>
+          <input type="file" id="pksInput" accept=".pks,.json,application/json" hidden>
           <button class="btn ghost" id="btnDemo">看个示例</button>
         </div>
       </div>
@@ -678,7 +733,7 @@ html.ps-splashing,html.ps-splashing body{overflow:hidden}
   </section>
 
   <div class="wrap foot">
-    <span>谱刻 PICKSCORE · v0.79.0</span>
+    <span>谱刻 PICKSCORE · v0.80.0</span>
     <span>Transkun 转录（音符 F1 0.988）· 自研简谱渲染 · 双手大谱表与踏板</span>
   </div>
 </main>
@@ -873,7 +928,7 @@ html.ps-splashing,html.ps-splashing body{overflow:hidden}
     </div>
     <div class="share-body">
       <div class="share-tip" id="apkTip">
-        安装包是真正的安卓 App（约 6.5 MB，.apk 文件），不是浏览器快捷方式。<br>
+        安装包是真正的安卓 App（.apk 文件，约 60 MB，建议连 Wi-Fi 下载），不是浏览器快捷方式。<br>
         1. 等浏览器提示下载完成，在通知栏 / 「下载」里点开安装包；<br>
         2. 首次安装请允许「安装未知来源应用」（设置里允许浏览器安装应用即可）；<br>
         3. 装好后从桌面打开「谱刻 PICKSCORE」，同一 Wi-Fi 下点「连接电脑」填电脑端「手机连接」的局域网地址，即可解锁电脑算力转谱 / 改谱 / 指法 / 分谱 / 专业谱面。
@@ -899,9 +954,108 @@ html.ps-splashing,html.ps-splashing body{overflow:hidden}
   <div class="ps-scan-hint" id="psScanHint">对准电脑端「手机连接」里的二维码</div>
 </div>
 
-<script src="./vendor/abcjs-basic-min.js?v=0.79.0"></script>
-<script src="./vendor/qrcode.min.js?v=0.79.0"></script>
-<script src="./hw.js?v=0.79.0"></script>
-<script src="./app.js?v=0.79.0"></script>
+<!-- v0.80.0：更新记录入口（设置/关于式的本版更新说明；集中发版后由 PS_CHANGELOG 更新） -->
+<div class="share-mask" id="chlogMask" hidden>
+  <div class="share-dlg chlog-dlg" role="dialog" aria-modal="true" aria-labelledby="chlogTitle">
+    <div class="share-hd">
+      <b id="chlogTitle">本版改了什么</b>
+      <button class="share-x" id="chlogClose" type="button" title="关闭" aria-label="关闭">×</button>
+    </div>
+    <div class="share-body chlog-body" id="chlogBody"></div>
+  </div>
+</div>
+
+<!-- v0.80.0：可疑音符体检清单 -->
+<div class="share-mask" id="suspMask" hidden>
+  <div class="share-dlg susp-dlg" role="dialog" aria-modal="true" aria-labelledby="suspTitle">
+    <div class="share-hd">
+      <b id="suspTitle">可疑音符体检</b>
+      <button class="share-x" id="suspClose" type="button" title="关闭" aria-label="关闭">×</button>
+    </div>
+    <div class="share-body susp-body">
+      <p class="susp-intro" id="suspIntro">正在检查…</p>
+      <div class="susp-list" id="suspList"></div>
+    </div>
+  </div>
+</div>
+
+<!-- v0.80.0：MIDI 音色扩展（独立模块：88 键真实采样预载 + 延迟诊断） -->
+<div class="share-mask" id="midiExtMask" hidden>
+  <div class="share-dlg me-dlg" role="dialog" aria-modal="true" aria-labelledby="meTitle">
+    <div class="share-hd">
+      <b id="meTitle">MIDI 音色扩展</b>
+      <button class="share-x" id="meClose" type="button" title="关闭" aria-label="关闭">×</button>
+    </div>
+    <div class="share-body me-body">
+      <p class="me-intro">专为 MIDI 键盘即时弹奏：把当前音色的 88 键（A0–C8）真实采样一次预载到独立低延迟通道；全部就绪后弹任意琴键都用真实音色，不会弹着弹着掉回合成音。</p>
+      <div class="me-row">
+        <label for="meTimbre">音色</label>
+        <select id="meTimbre"></select>
+        <label class="me-chk"><input type="checkbox" id="meEnable" checked> 连接 MIDI 时自动预载 88 键</label>
+        <label class="me-chk" title="降低延迟：停止主试听占用、使用独立 interactive 低延迟音频通道"><input type="checkbox" id="meLatFirst"> 延迟优先</label>
+      </div>
+      <div class="me-prog">
+        <div class="me-bar"><i id="meBar"></i></div>
+        <div class="me-stats" id="meStats">未预载</div>
+      </div>
+      <div class="me-keys" id="meKeys" aria-label="88 键真实采样覆盖"></div>
+      <div class="me-legend"><span><i class="ok"></i>已就绪</span><span><i class="no"></i>未就绪</span><span>A0 – C8 · 30 组锚点覆盖 88 键</span></div>
+      <div class="me-actions">
+        <button class="btn primary" id="mePreload" type="button">预载全部 88 键</button>
+        <button class="btn ghost" id="meRetry" type="button">重试失败项</button>
+        <span class="me-hint" id="meHint"></span>
+      </div>
+      <div class="me-lat">
+        <div class="me-lat-hd"><b>延迟诊断</b><span id="meLatTag">未连接</span></div>
+        <div class="me-lat-grid">
+          <div><span>低延迟音频通道</span><b id="meLatCtx">--</b></div>
+          <div><span>音频输出缓冲（base + output）</span><b id="meLatOut">--</b></div>
+          <div><span>MIDI 输入处理（收到 → 起音）</span><b id="meLatIn">待按键</b></div>
+          <div><span>页面内可见延迟合计</span><b id="meLatTotal">--</b></div>
+        </div>
+        <p class="me-lat-tip" id="meOutWarn">正在检测音频输出设备…</p>
+        <p class="me-lat-tip">只统计页面能读到的部分（Web Audio 缓冲 + 收到消息到起音的处理耗时），不含键盘扫描、系统蓝牙/驱动、内录线的传输延迟。想压低总延迟：优先 USB 数据线直连、试听时先停止播放、确认这里显示「88 / 88 已就绪」。</p>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div id="listenMask" class="listen-mask" hidden>
+  <div class="listen-panel" role="dialog" aria-modal="true" aria-label="听歌模式">
+    <div class="listen-hd">
+      <b>听歌模式</b><span id="listenModeLbl">列表循环</span>
+      <button type="button" id="listenClose" class="listen-x" aria-label="关闭">✕</button>
+    </div>
+    <div class="listen-now">
+      <div class="listen-cover" aria-hidden="true">♪</div>
+      <div class="listen-info"><div id="listenTitle" class="listen-title">未选择曲目</div><div id="listenSub" class="listen-sub">从曲谱库选一首开始</div></div>
+    </div>
+    <input id="listenSeek" class="listen-seek" type="range" min="0" max="1000" value="0" aria-label="播放进度">
+    <div class="listen-time"><span id="listenCur">0:00</span><span id="listenDur">0:00</span></div>
+    <div class="listen-ctrl">
+      <button type="button" id="listenPrev" class="listen-btn" aria-label="上一首">⏮</button>
+      <button type="button" id="listenPlay" class="listen-btn listen-play" aria-label="播放/暂停">▶</button>
+      <button type="button" id="listenNext" class="listen-btn" aria-label="下一首">⏭</button>
+    </div>
+    <div class="listen-row">
+      <label>音色 <select id="listenTimbre" title="听歌音色"></select></label>
+      <label>音量 <input id="listenVol" type="range" min="0" max="100" value="100"></label>
+    </div>
+    <div class="listen-row listen-row-btns">
+      <button type="button" id="listenMode" class="listen-chip">播放方式：列表循环</button>
+      <button type="button" id="listenSleep" class="listen-chip">定时关闭：关</button>
+      <button type="button" id="listenRefresh" class="listen-chip">刷新曲库</button>
+    </div>
+    <div id="listenQueue" class="listen-queue" aria-label="播放列表"></div>
+  </div>
+</div>
+<script src="./vendor/abcjs-basic-min.js?v=0.80.0"></script>
+<script src="./vendor/qrcode.min.js?v=0.80.0"></script>
+<script src="./hw.js?v=0.80.0"></script>
+<script src="./modules/ps-listen.js?v=0.80.0"></script>
+<script src="./modules/ps-pks.js?v=0.80.0"></script>
+<script src="./modules/ps-suspicious.js?v=0.80.0"></script>
+<script src="./modules/ps-changelog.js?v=0.80.0"></script>
+<script src="./app.js?v=0.80.0"></script>
 </body>
 </html>

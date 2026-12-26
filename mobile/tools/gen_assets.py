@@ -1,69 +1,23 @@
 # -*- coding: utf-8 -*-
-"""从 web/icons/icon-512.png 生成 Android 启动图标与启动图（v0.69.0）。
-
-图标：与主按钮一致的渐变色底 + 白色「刻」；
-自适应图标（Android 8+）背景用渐变位图、前景只放「刻」字形，避免再次套一层圆角方块。
+"""从 tools/gen_icons.py 生成 Android 启动图标与启动图（v0.80.0）。
+图标：保留原渐变底 + 白「刻」字，仅改圆角；自适应图标（Android 8+）背景用满版渐变、
+前景只放安全区内的「刻」字，由系统套遮罩。
 """
 import os
-from PIL import Image, ImageDraw, ImageFont, ImageFilter
+import sys
+from PIL import Image, ImageDraw, ImageFont
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(os.path.dirname(ROOT), "tools"))
+import gen_icons as GI  # noqa: E402
 SRC = os.path.join(os.path.dirname(ROOT), "web", "icons", "icon-512.png")
 RES = os.path.join(ROOT, "android", "app", "src", "main", "res")
 BG = (7, 10, 18, 255)
-C1 = (111, 227, 196)
-C2 = (140, 180, 255)
 icon = Image.open(SRC).convert("RGBA")
-FONT_CANDIDATES = [
-    r"C:\Windows\Fonts\Noto Sans SC Bold (TrueType).otf",
-    r"C:\Windows\Fonts\msyhbd.ttc",
-    r"C:\Windows\Fonts\simhei.ttf",
-]
-
-
-def pick_font(size):
-    for p in FONT_CANDIDATES:
-        if os.path.exists(p):
-            try:
-                return ImageFont.truetype(p, size)
-            except Exception:
-                pass
-    return ImageFont.load_default()
-
-
-def gradient_bg(size):
-    bg = Image.new("RGB", (size, size), C1)
-    px = bg.load()
-    denom = 2 * (size - 1)
-    for y in range(size):
-        for x in range(size):
-            t = (x + y) / denom
-            px[x, y] = (
-                int(C1[0] + (C2[0] - C1[0]) * t),
-                int(C1[1] + (C2[1] - C1[1]) * t),
-                int(C1[2] + (C2[2] - C1[2]) * t),
-            )
-    return bg
-
-
-def glyph_canvas(size, ratio=0.42, shadow=True):
-    """透明底 + 居中白色「刻」（自适应图标前景）。"""
-    canvas = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    f = pick_font(int(size * ratio))
-    tmp = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    d = ImageDraw.Draw(tmp)
-    bb = d.textbbox((0, 0), "刻", font=f)
-    w, h = bb[2] - bb[0], bb[3] - bb[1]
-    x = (size - w) // 2 - bb[0]
-    y = (size - h) // 2 - bb[1]
-    if shadow:
-        sh = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-        sd = ImageDraw.Draw(sh)
-        sd.text((x, y + max(2, int(size * 0.010))), "刻", font=f, fill=(18, 45, 105, 100))
-        sh = sh.filter(ImageFilter.GaussianBlur(max(1, int(size * 0.014))))
-        canvas.alpha_composite(sh)
-    ImageDraw.Draw(canvas).text((x, y), "刻", font=f, fill=(255, 255, 255, 255))
-    return canvas
+# 原生 SplashView 使用的透明底图标（与主图标同一版，v0.80.0 新圆角谱线音符）
+SPLASH_ICON = os.path.join(RES, "drawable-nodpi", "splash_icon.png")
+os.makedirs(os.path.dirname(SPLASH_ICON), exist_ok=True)
+icon.save(SPLASH_ICON, optimize=True)
 
 
 # 1) 传统 mipmap 图标 + 自适应图层
@@ -81,10 +35,10 @@ for d, k in DENS.items():
     mask = mask.resize((px, px), Image.LANCZOS)
     rnd.paste(im, (0, 0), mask)
     rnd.save(os.path.join(folder, "ic_launcher_round.png"))
-    # 自适应图标 108dp：渐变背景 + 居中「刻」字形
+    # 自适应图标 108dp：满版渐变背景 + 安全区内的「刻」字前景
     canvas_px = int(108 * k)
-    gradient_bg(canvas_px).save(os.path.join(folder, "ic_launcher_bg.png"))
-    glyph_canvas(canvas_px).save(os.path.join(folder, "ic_launcher_foreground.png"))
+    GI.render_icon(canvas_px, rounded=False, with_mark=False).convert("RGB").save(os.path.join(folder, "ic_launcher_bg.png"))
+    GI.render_foreground(canvas_px, scale=0.70).save(os.path.join(folder, "ic_launcher_foreground.png"))
 
 # 2) 启动图（深色底 + 居中图标 + 名称）
 def font(size, bold=False):

@@ -177,7 +177,7 @@ window.addEventListener('beforeinstallprompt', function(e){
     b.hidden = false;
     if (_isAndroidPhone()){
       /* 安卓手机：按钮永远是「下载 APK」，系统 PWA 安装提示不接管 */
-      b.textContent = '下载 APK'; b.title = '下载安卓安装包（APK，约 6.5 MB）';
+      b.textContent = '下载 APK'; b.title = '下载安卓安装包（APK，约 60 MB）';
     } else {
       b.classList.add('ready'); b.title = '安装谱刻 App 到手机桌面';
     }
@@ -601,6 +601,8 @@ var state = {
   keyFifths: 0,
   pedals: [],
   timeSig: { beats: 4, unit: 4 },
+  suspActive: null,  // v0.80.0：可疑体检里当前单音标红的音符下标（null = 不高亮）
+  suspOnly: false,   // 兼容旧状态字段；新版不再整谱涂红，只单音标红
   gridTimes: null,   // 拍点真实秒数（一格→秒 的精确映射，1.00× 与原曲同速）
   gridSubdiv: 4,     // 一拍分几格：4=十六分（默认），8=三十二分（密集曲自动加密）
   tempoMarks: null,  // 乐句级 rit./accel.：{小节号(0基): 'rit'|'accel'}
@@ -615,6 +617,7 @@ var state = {
   jpEnsemble: 1,
   handSpan: 12,      // v0.34.1 手型跨度：极限半音数（12 = 一个八度，1·3·5 指法）
   finger: true,      // v0.35.0 指法标注：简谱数字上方标 1–5 指（右手 1 拇指→5 小指，左手反过来）
+  handHint: true,    // v0.80.0 简谱合手提示：合手起音橙色 + 淡色对齐条，左手深蓝；关掉纯黑谱
   lyrics: '',        // v0.39.0 歌词（空白分词，一字一音；- 延音 / _ 跳过 / | 跳下一小节）
   marks: null,       // v0.39.0 曲式记号 {repeat:[{start,end}], volta:[{start,end,label}], jumps:[{bar,kind,text}]}
   shareToken: '',    // v0.35.0 当前曲谱的分享 token（已分享时非空）
@@ -626,7 +629,40 @@ try {
   var _fg0 = localStorage.getItem('ps_finger');
   if (_fg0 === '0') state.finger = false;
   else if (_fg0 === '1') state.finger = true;
+  state.handHint = localStorage.getItem('ps_jpHandHint') !== '0';
 } catch (e) {}
+
+function setHandHint(v, persist){
+  state.handHint = !!v;
+  var chk = document.getElementById('handHintChk');
+  if (chk && chk.checked !== state.handHint) chk.checked = state.handHint;
+  if (persist !== false){
+    try { localStorage.setItem('ps_jpHandHint', state.handHint ? '1' : '0') } catch (e) {}
+  }
+}
+function switchHandHint(on){
+  on = !!on;
+  if (on === !!state.handHint) return;
+  if (state.notes && state.notes.length){
+    snapshot();
+    setHandHint(on, true);
+    if (typeof paintJpSel === 'function') {}
+    if (BACKEND_OK === false){
+      state.jianpuSvg = null;
+      if (typeof _rebuildLocalScore === 'function') _rebuildLocalScore();
+      else renderJianpuView(true);
+      scheduleDraftSave();
+    } else {
+      var wasPlaying = synth.playing || synth.pending, b0 = follow.bar;
+      if (wasPlaying) stopAudio();
+      rebuildScore(on ? '已开启简谱合手提示色，重排中…' : '已关闭合手提示色（纯黑谱），重排中…', false, false, function(){
+        if (wasPlaying) playNoteSequence({ fromBar: b0 });
+      });
+    }
+  } else {
+    setHandHint(on, true);
+  }
+}
 
 function setFinger(v, persist){
   state.finger = !!v;
@@ -645,8 +681,9 @@ function switchFinger(on){
     toastEdit && toastEdit('指法标注要电脑后端在跑：点右上角「连接电脑」，或在电脑端启动谱刻');
     return;
   }
-  setFinger(on, true);
   if (!state.notes || !state.notes.length) return;   // 还没谱：记住选择，等谱出来再生效
+  snapshot();
+  setFinger(on, true);
   var wasPlaying = synth.playing || synth.pending, b0 = follow.bar;
   if (wasPlaying) stopAudio();
   rebuildScore(on ? '正在标注指法（1–5 指）…' : '已关闭指法标注，重排简谱…', false, false, function(){
@@ -677,6 +714,7 @@ function switchJpBars(v){
   v = parseInt(v, 10) || 0;
   if (v < 2 || v > 12) v = 0;
   if (v === (state.barsPerLine || 0)) return;
+  if (state.notes && state.notes.length) snapshot();
   setJpBars(v, true);
   if (BACKEND_OK === false){
     /* v0.73.0：离线简谱也用同一套本地出版级排版，每行小节数直接重排，不再要求连电脑 */
@@ -703,7 +741,10 @@ function jpEnsembleMark(ens){
   return ens > 1 ? ('data-jp-layout="ensemble-' + ens + '"') : 'data-jp-layout="std-v2"';
 }
 function jpSvgMatchesLayout(svg, ens){
-  return !!svg && String(svg).indexOf(jpEnsembleMark(ens)) >= 0;
+  // v0.80.0：延音弧版式升级（data-jp-arc="v3"）+ 合手对齐条修复（data-jp-joint="v2"）后，
+  // 旧曲谱库 / 离线里存的旧版 SVG 自动失效重排，避免继续显示叠在左缘的旧橙色对齐条。
+  return !!svg && String(svg).indexOf(jpEnsembleMark(ens)) >= 0 && String(svg).indexOf('data-jp-arc="v3"') >= 0 &&
+         String(svg).indexOf('data-jp-joint="v2"') >= 0;
 }
 function jpEnsembleLabel(v){
   v = normJpEnsemble(v);
@@ -752,6 +793,7 @@ function switchJpEnsemble(v){
     setJpEnsemble(v, true);
     return;
   }
+  if (state.notes && state.notes.length) snapshot();
   setJpEnsemble(v, true);
   if (!state.notes || !state.notes.length) return;
   /* 先撤掉旧版式 SVG，让本地排版立刻按新版式显示；后端在线时再让后端重排成出版级 SVG。 */
@@ -794,6 +836,7 @@ function setHandMode(mode, persist){
 function switchHandMode(mode){
   if (mode !== 'both' && mode !== 'right' && mode !== 'left') mode = 'both';
   if (mode === state.handMode) return;
+  if (state.notes && state.notes.length) snapshot();
   if (BACKEND_OK === false){
     setHandMode(mode, true);
     if (!state.notes || !state.notes.length) return;   // 还没谱：记住选择，等谱出来再生效
@@ -835,6 +878,7 @@ function setHandSpan(v, persist){
 function switchHandSpan(v){
   v = normHandSpan(v);
   if (v === (state.handSpan || 12)) return;
+  if (state.notes && state.notes.length) snapshot();
   if (BACKEND_OK === false){
     setHandSpan(v, true);
     if (!state.notes || !state.notes.length) return;
@@ -921,6 +965,7 @@ function transposeScore(semis){
     return;
   }
   if (editBusy){ toastEdit('上一拍还在重排，稍等一下再点'); return }
+  snapshot();
   var ki = keyNameToPc(state.keyName || 'C');
   var npc = ((ki.pc + semis) % 12 + 12) % 12;
   var ent = (ki.minor ? MINOR_KEY_BY_PC : MAJOR_KEY_BY_PC)[npc] || (ki.minor ? ['Cm', -3] : ['C', 0]);
@@ -945,8 +990,8 @@ function transposeScore(semis){
   state.keyFlat = ksig.flat;
   var mk = document.getElementById('mKey');
   if (mk) mk.textContent = keyLabelText(ent[0]) + (ki.minor ? ' 小调' : ' 大调');
-  // 所有音都换了个位置：改谱面板选中的音与撤销栈作废，免得撤销回退到旧调的音
-  editSel = null; editCur = -1; editHist.length = 0; editRedo.length = 0;
+  // 所有音都换了个位置：改谱面板选中作废，但撤销栈保留（Ctrl+Z 可整体撤回移调）
+  editSel = null; editCur = -1;
   editAddMode = false; nePinned = null;
   var d0 = document.getElementById('noteEdit'); if (d0){ d0.style.display = 'none'; d0.classList.remove('ne-addmode') }
   if (typeof syncUndoFab === 'function') syncUndoFab();
@@ -1517,6 +1562,41 @@ function splitHands(notes, spanMax){
       if (seenC[keyC]) continue;
       seenC[keyC] = 1;
       cands.push([cc, allFree && leftCnt > 0 && leftCnt < m]);
+    }
+    /* v0.80.0 修（与 server/hands.py 逐位一致）：本组有手动锁定、但所有尊重锁定的切法都会
+       让单手同刻跨度超过上限时，放宽本组锁定，改选跨度最小的切分；单音 / 正常和弦锁定不变。 */
+    var hasAnyFix = false;
+    for (var qf = 0; qf < m; qf++) if (fixes[qf]) hasAnyFix = true;
+    if (hasAnyFix){
+      var minLockMaxSpan = 1e9;
+      for (var ck0 = 0; ck0 < cands.length; ck0++){
+        var ckk = cands[ck0][0], mmax = 0;
+        for (var hh0 = 1; hh0 <= 2; hh0++){
+          var loK = null, hiK = null;
+          for (var qk = 0; qk < m; qk++){
+            if (ckk[qk] !== hh0) continue;
+            var mk = midis[qk];
+            if (loK === null || mk < loK) loK = mk;
+            if (hiK === null || mk > hiK) hiK = mk;
+          }
+          if (loK !== null && hiK !== null && hiK - loK > mmax) mmax = hiK - loK;
+        }
+        if (mmax < minLockMaxSpan) minLockMaxSpan = mmax;
+      }
+      if (minLockMaxSpan > MAX_SPAN){
+        var rawUnlocked = [bc0.slice()];
+        for (var cutU = 0; cutU <= m; cutU++){
+          var cu = [];
+          for (var qU = 0; qU < m; qU++) cu.push(qU < cutU ? 2 : 1);
+          rawUnlocked.push(cu);
+        }
+        for (var ru = 0; ru < rawUnlocked.length; ru++){
+          var keyU = rawUnlocked[ru].join(',');
+          if (seenC[keyU]) continue;
+          seenC[keyU] = 1;
+          cands.push([rawUnlocked[ru], false]);
+        }
+      }
     }
     var expanded = [];
     for (var si = 0; si < states.length; si++){
@@ -2383,6 +2463,66 @@ async function hftDetectRaw(audioBuffer, onProgress, isCancelled){
   }
 }
 
+/* v0.80.0：资源护栏（本地高精度识别预检 + 存储余量提醒；转谱阶段超时看门狗见 startPipe） */
+var _rgStorageP = null;
+function _rgStorageInfo(){
+  if (!_rgStorageP){
+    try {
+      _rgStorageP = (navigator.storage && navigator.storage.estimate)
+        ? navigator.storage.estimate().catch(function(){ _rgStorageP = null; return {} })
+        : Promise.resolve({});
+    } catch (e) { _rgStorageP = Promise.resolve({}); }
+  }
+  return _rgStorageP;
+}
+function _rgNotify(msg){
+  try { if (typeof toastEdit === 'function') toastEdit(msg); } catch (e) {}
+}
+async function _rgPreflightHft(dur, forced){
+  var mem = +(navigator.deviceMemory || 0), cores = +(navigator.hardwareConcurrency || 0);
+  var st = {};
+  try { st = await _rgStorageInfo() } catch (e) {}
+  var freeGB = (st.quota && st.usage != null) ? Math.max(0, (st.quota - st.usage) / 1073741824) : -1;
+  if (forced && dur > HFT_AUTO_MAX_SEC && mem && mem < 4){
+    return { ok: false, reason: '设备内存约 ' + mem + 'GB，长曲强制高精度容易卡死' };
+  }
+  if (freeGB >= 0 && freeGB < 0.04){
+    return { ok: false, reason: '可用存储不足 40MB，高精度模型缓存可能写不进去' };
+  }
+  if (mem && mem <= 2 && dur > HFT_AUTO_MAX_SEC){
+    return { ok: false, reason: '设备内存约 ' + mem + 'GB，长曲自动改用快速复音识别更稳' };
+  }
+  return { ok: true };
+}
+async function _rgBootCheck(){
+  var st = {};
+  try { st = await _rgStorageInfo() } catch (e) {}
+  if (!st.quota || st.usage == null) return;
+  var freeMB = (st.quota - st.usage) / 1048576;
+  if (freeMB < 80){
+    var last = 0;
+    try { last = +(localStorage.getItem('ps_rgWarnAt') || 0) } catch (e) {}
+    if (Date.now() - last > 6 * 3600 * 1000){
+      try { localStorage.setItem('ps_rgWarnAt', String(Date.now())) } catch (e) {}
+      _rgNotify('存储空间只剩 ' + Math.max(0, Math.round(freeMB)) + ' MB，建议清理旧曲谱或缓存，避免转谱卡住');
+    }
+  }
+}
+window.PSResourceGuard = {
+  preflightHft: _rgPreflightHft,
+  snapshot: async function(){
+    var st = {};
+    try { st = await _rgStorageInfo() } catch (e) {}
+    return {
+      deviceMemoryGB: +(navigator.deviceMemory || 0),
+      cores: +(navigator.hardwareConcurrency || 0),
+      storageFreeMB: st.quota ? Math.round((st.quota - (st.usage || 0)) / 1048576) : -1,
+      hftChunkSec: HFT_CHUNK_SEC, hftAutoMaxSec: HFT_AUTO_MAX_SEC
+    };
+  }
+};
+setTimeout(function(){ try { _rgBootCheck() } catch (e) {} }, 2500);
+
 async function detectAudio(audioBuffer, onProgress, isCancelled){
   var mode = (function(){
     var el = document.getElementById('polySel');
@@ -2393,6 +2533,14 @@ async function detectAudio(audioBuffer, onProgress, isCancelled){
   /* 自动模式：WebGPU 可用且音频不超过 HFT_AUTO_MAX_SEC 秒时走高精度 hFT；
      长曲（6 分钟在弱 GPU 上要十几分钟）自动走基本音高快速模型，也可以手动强制 hFT。 */
   var wantHft = gpu && (mode === 'hft' || dur <= HFT_AUTO_MAX_SEC);
+  if (wantHft){
+    var _rg = await _rgPreflightHft(dur, mode === 'hft');
+    if (!_rg.ok){
+      wantHft = false;
+      if (onProgress) onProgress(0.135, _rg.reason + '，已自动降级为快速复音识别…');
+      try { _rgNotify(_rg.reason + '，已自动降级为快速复音识别'); } catch (e0) {}
+    }
+  }
   if (wantHft){
     if (mode === 'hft' && dur > HFT_AUTO_MAX_SEC && onProgress){
       onProgress(0.13, '强制高精度长曲将分 ' + _hftChunkList(Math.ceil(dur * HFT_SR)).length + ' 段识别，耗时较长，可随时取消…');
@@ -3356,41 +3504,42 @@ function _jppTieY(it, yy, layer){
   return cy - top - 2.0;
 }
 function _jppTiePath(x1, y1, x2, y2){
+  // v0.80.0：与后端口径一致——小拱弧（可见约 4~6px），跨小节不再画成横跨半行的大弧
   var span = Math.max(1.0, Math.abs(x2 - x1));
   var dy = Math.abs(y2 - y1);
   if (dy > 7.0){
-    var h0 = Math.max(5.0, Math.min(10.0, span * 0.28));
+    var h0 = Math.max(4.0, Math.min(8.0, span * 0.18));
     var ytop = Math.min(y1, y2) - h0;
     return 'M' + _jppR1(x1) + ' ' + _jppR1(y1) + ' C' + _jppR1(x1 + span * 0.35) + ' ' + _jppR1(ytop) +
            ', ' + _jppR1(x2 - span * 0.35) + ' ' + _jppR1(ytop) + ', ' + _jppR1(x2) + ' ' + _jppR1(y2);
   }
-  var h = Math.max(6.0, Math.min(13.0, span * 0.45));
+  var h = Math.max(5.0, Math.min(8.0, span * 0.18));
   return 'M' + _jppR1(x1) + ' ' + _jppR1(y1) + ' C' + _jppR1(x1 + span * 0.28) + ' ' + _jppR1(y1 - h) +
          ', ' + _jppR1(x2 - span * 0.28) + ' ' + _jppR1(y2 - h) + ', ' + _jppR1(x2) + ' ' + _jppR1(y2);
 }
-function _jppDrawItem(it, y, ink, drawUnder, accent){
-  var x = _jppDigitX(it), fa = accent || ink, p = [], i;
+function _jppDrawItem(it, y, ink, drawUnder, accent, color){
+  var x = _jppDigitX(it), fa = accent || ink, fc = color || ink, p = [], i;
   var cx = x + JPP.DIGIT_W / 2;
   for (i = 0; i < it.digits.length; i++){
     var cy = _jppLayerY(it, y, i);
     if (it.accs[i]){
-      p.push('<text x="' + _jppR1(x - 1.0) + '" y="' + _jppR1(cy - 7.0) + '" font-size="12.5" font-weight="500" fill="' + ink +
+      p.push('<text x="' + _jppR1(x - 1.0) + '" y="' + _jppR1(cy - 7.0) + '" font-size="12.5" font-weight="500" fill="' + fc +
              '" text-anchor="end">' + _svgEsc(it.accs[i]) + '</text>');
     }
     var nid = i < it.nids.length ? it.nids[i] : -1;
     var dnAttr = nid >= 0 ? ' data-n="' + nid + '"' : '';
-    p.push('<text x="' + _jppR1(cx) + '" y="' + _jppR1(cy) + '" font-size="20" font-weight="600" fill="' + ink +
+    p.push('<text x="' + _jppR1(cx) + '" y="' + _jppR1(cy) + '" font-size="20" font-weight="600" fill="' + fc +
            '" text-anchor="middle"' + dnAttr + '>' + it.digits[i] + '</text>');
     var octv = it.octs[i];
     if (octv > 0){
       var upN = Math.min(octv, 3);
       for (var k = 0; k < upN; k++)
-        p.push('<circle cx="' + _jppR1(cx) + '" cy="' + _jppR1(cy - 17 - k * JPP.DOT_STEP) + '" r="' + JPP.DOT_R + '" fill="' + ink + '"/>');
+        p.push('<circle cx="' + _jppR1(cx) + '" cy="' + _jppR1(cy - 17 - k * JPP.DOT_STEP) + '" r="' + JPP.DOT_R + '" fill="' + fc + '"/>');
     } else if (octv < 0){
       var base = i === 0 ? (cy + (it.under ? (8 + it.under * 4.6 + 6) : 12.5)) : (cy + 12.5);
       var dnN = Math.min(-octv, 3);
       for (var k2 = 0; k2 < dnN; k2++)
-        p.push('<circle cx="' + _jppR1(cx) + '" cy="' + _jppR1(base + k2 * JPP.DOT_STEP) + '" r="' + JPP.DOT_R + '" fill="' + ink + '"/>');
+        p.push('<circle cx="' + _jppR1(cx) + '" cy="' + _jppR1(base + k2 * JPP.DOT_STEP) + '" r="' + JPP.DOT_R + '" fill="' + fc + '"/>');
     }
   }
   if (it.arp){
@@ -3406,14 +3555,14 @@ function _jppDrawItem(it, y, ink, drawUnder, accent){
       pts.push('L' + _jppR1(xw + dx) + ' ' + _jppR1(yy0));
     }
     pts.push('L' + _jppR1(xw) + ' ' + _jppR1(yb));
-    p.push('<path d="' + pts.join(' ') + '" fill="none" stroke="' + ink +
+    p.push('<path d="' + pts.join(' ') + '" fill="none" stroke="' + fc +
            '" stroke-width="1.15" stroke-linejoin="round" opacity=".82"/>');
   }
   if (drawUnder){
     for (var l = 0; l < it.under; l++){
       var yy = y + 8 + l * 4.6;
       p.push('<line x1="' + _jppR1(x) + '" y1="' + _jppR1(yy) + '" x2="' + _jppR1(x + JPP.DIGIT_W) + '" y2="' + _jppR1(yy) +
-             '" stroke="' + ink + '" stroke-width="1.4"/>');
+             '" stroke="' + fc + '" stroke-width="1.4"/>');
     }
   }
   if (it.gr && it.gr.length){
@@ -3423,12 +3572,12 @@ function _jppDrawItem(it, y, ink, drawUnder, accent){
       var gd = it.gr[gi];
       var gx = cx - Math.min(13.0, 5.0 + stepG * 0.7) - (it.gr.length - 1 - gi) * stepG;
       var gy = topG - 13;
-      p.push('<text x="' + _jppR1(gx) + '" y="' + _jppR1(gy) + '" font-size="11" fill="' + ink +
+      p.push('<text x="' + _jppR1(gx) + '" y="' + _jppR1(gy) + '" font-size="11" fill="' + fc +
              '" text-anchor="middle">' + _svgEsc(gd[0]) + '</text>');
-      if (gd[1] > 0) p.push('<circle cx="' + _jppR1(gx) + '" cy="' + _jppR1(gy - 8) + '" r="1.1" fill="' + ink + '"/>');
-      else if (gd[1] < 0) p.push('<circle cx="' + _jppR1(gx) + '" cy="' + _jppR1(gy + 9) + '" r="1.1" fill="' + ink + '"/>');
+      if (gd[1] > 0) p.push('<circle cx="' + _jppR1(gx) + '" cy="' + _jppR1(gy - 8) + '" r="1.1" fill="' + fc + '"/>');
+      else if (gd[1] < 0) p.push('<circle cx="' + _jppR1(gx) + '" cy="' + _jppR1(gy + 9) + '" r="1.1" fill="' + fc + '"/>');
       p.push('<path d="M' + _jppR1(gx - 4.5) + ' ' + _jppR1(gy + 2.4) + ' Q' + _jppR1(gx) + ' ' + _jppR1(gy + 5.4) + ' ' +
-             _jppR1(gx + 4.5) + ' ' + _jppR1(gy + 2.4) + '" fill="none" stroke="' + ink + '" stroke-width="0.8"/>');
+             _jppR1(gx + 4.5) + ' ' + _jppR1(gy + 2.4) + '" fill="none" stroke="' + fc + '" stroke-width="0.8"/>');
     }
   }
   if (it.orn){
@@ -3436,15 +3585,15 @@ function _jppDrawItem(it, y, ink, drawUnder, accent){
     var mk = marks[it.orn];
     if (mk){
       var topO = _jppLayerY(it, y, _jppTopLayer(it));
-      p.push('<text x="' + _jppR1(cx) + '" y="' + _jppR1(topO - 24) + '" font-size="9.5" fill="' + ink +
+      p.push('<text x="' + _jppR1(cx) + '" y="' + _jppR1(topO - 24) + '" font-size="9.5" fill="' + fc +
              '" text-anchor="middle" font-style="italic">' + mk + '</text>');
     }
   }
-  if (it.dot) p.push('<circle cx="' + _jppR1(x + JPP.DIGIT_W + 3.5) + '" cy="' + _jppR1(y - 6) + '" r="2.0" fill="' + ink + '"/>');
+  if (it.dot) p.push('<circle cx="' + _jppR1(x + JPP.DIGIT_W + 3.5) + '" cy="' + _jppR1(y - 6) + '" r="2.0" fill="' + fc + '"/>');
   for (var d = 0; d < it.dashes; d++){
     var xx = x + JPP.DIGIT_W + (it.dot ? JPP.DOT_W : 0) + d * JPP.DASH_W;
     p.push('<line x1="' + _jppR1(xx + 2) + '" y1="' + _jppR1(y - 6) + '" x2="' + _jppR1(xx + JPP.DASH_W - 6) + '" y2="' + _jppR1(y - 6) +
-           '" stroke="' + ink + '" stroke-width="1.9"/>');
+           '" stroke="' + fc + '" stroke-width="1.9"/>');
   }
   return p;
 }
@@ -3576,6 +3725,9 @@ function renderJianpuProLocal(opts){
   var tonic = _jppTonic(keyName);
   if (/m$/.test(String(keyName).trim()) || /min/.test(String(keyName))) tonic = (tonic + 3) % 12;
   var ink = '#1A1D23', faint = '#A5A9B3', accent = '#2F5BD0', paper = '#FFFFFF';
+  var handHint = (opts.handHint !== undefined) ? !!opts.handHint : (state.handHint !== false);
+  var leftInk = handHint ? '#1E3A5F' : ink;
+  var jointInk = handHint ? '#C2410C' : ink;
   var title = String(state.title || '未命名');
   if (hand !== 'both'){
     var suf = hand === 'right' ? '右手分谱' : '左手分谱';
@@ -3641,7 +3793,7 @@ function renderJianpuProLocal(opts){
   }
   var hasLyrics = false;
   if (lyrBars) lyrBars.forEach(function(br){ (br || []).forEach(function(it){ if (it.lyric != null && !it.rest) hasLyrics = true }) });
-  var padTop = (chordJ.length ? 16 : 0) + (marksJ.voltas.length ? 20 : 0) + (marksJ.jumps.length ? 22 : 0);
+  var padTop = (chordJ.length ? 20 : 0) + (marksJ.voltas.length ? 20 : 0) + (marksJ.jumps.length ? 22 : 0);
   var padBot = hasLyrics ? 24 : 0;
   var W = 1120, ml = 58, mr = 46, avail = W - ml - mr, i, j;
   var minWs = [];
@@ -3686,7 +3838,7 @@ function renderJianpuProLocal(opts){
       x += barGeo[mi].w;
     }
   });
-  var headerH = title ? 100 : 68;
+  var headerH = title ? 94 : 68;
   var layoutLines = [];
   for (var lix = 0; lix < lines.length; lix++){
     var a0 = lines[lix][0], b0 = lines[lix][1], rItems = [], lItems = [];
@@ -3698,9 +3850,9 @@ function renderJianpuProLocal(opts){
     var hasR = rItems.some(function(z){ return !z.rest });
     var hasL = lItems.some(function(z){ return !z.rest });
     var top = 8.0 + (hasR ? rv.up : lv.up) + 8 + padTop;
-    var gap = (twoStaff && hasL) ? (rv.dn + lv.up + 18) : 0;
+    var gap = (twoStaff && hasL) ? (rv.dn + lv.up + 16) : 0;
     var bot = (twoStaff && hasL) ? lv.dn : (hasR ? rv.dn : (hasL ? lv.dn : 0.0));
-    var lh = top + gap + bot + (gap > 0 ? 26 : 20) + padBot;
+    var lh = top + gap + bot + (gap > 0 ? 22 : 18) + padBot;
     layoutLines.push({ a: a0, b: b0, rItems: rItems, lItems: lItems, rv: rv, lv: lv,
                        hasR: hasR, hasL: hasL, top: top, gap: gap, bot: bot, lh: lh });
   }
@@ -3710,17 +3862,18 @@ function renderJianpuProLocal(opts){
   var sig = '1=' + _jppKeyLetter(tonic, keyName) + '　' + beats + '/' + unit + '　♩=' + Math.round(state.bpm || 100);
   var buf = [];
   if (title){
-    var fs = title.length <= 18 ? 22 : 19;
-    buf.push('<text x="' + _jppR1(W / 2) + '" y="44" font-size="' + fs + '" font-weight="700" fill="' + ink +
+    var fs = title.length <= 18 ? 21 : 18.5;
+    buf.push('<text x="' + _jppR1(W / 2) + '" y="40" font-size="' + fs + '" font-weight="700" fill="' + ink +
              '" text-anchor="middle">' + _svgEsc(title) + '</text>');
-    buf.push('<text x="' + _jppR1(W / 2) + '" y="64" font-size="11" fill="' + faint +
+    buf.push('<text x="' + _jppR1(W / 2) + '" y="59" font-size="10.5" fill="' + faint +
              '" text-anchor="middle" letter-spacing="3">简　谱' +
              (ens > 1 ? (' · 多手联弹（每手 ' + ens + ' 行）') : '') + '</text>');
   }
-  buf.push('<text x="' + ml + '" y="' + (headerH - 14) + '" font-size="13.5" fill="' + ink +
+  buf.push('<text x="' + ml + '" y="' + (headerH - 12) + '" font-size="12.5" fill="' + ink +
            '" fill-opacity=".72">' + _svgEsc(sig) + '</text>');
-  buf.push('<text x="' + (W - mr) + '" y="' + (headerH - 14) + '" font-size="10.5" fill="' + faint +
-           '" text-anchor="end" letter-spacing="1">谱刻 PICKSCORE</text>');
+  var legend = (handHint && twoStaff) ? '橙=合手 · 蓝=左手 · 谱刻 PICKSCORE' : '谱刻 PICKSCORE';
+  buf.push('<text x="' + (W - mr) + '" y="' + (headerH - 12) + '" font-size="10" fill="' + faint +
+           '" text-anchor="end" letter-spacing="' + ((handHint && twoStaff) ? '.4' : '1') + '">' + legend + '</text>');
   var tieCarry = { r: {}, l: {} };
   var y = headerH;
   for (var li2 = 0; li2 < layoutLines.length; li2++){
@@ -3728,7 +3881,7 @@ function renderJianpuProLocal(opts){
     var yr = y + L.top, yl = yr + L.gap;
     var hasR = L.hasR, hasL = L.hasL;
     var twoRows = !!(twoStaff && hasR && hasL && L.gap > 0);
-    var sysTop = hasR ? (yr - L.rv.up - 6) : (yl - L.lv.up - 6);
+    var sysTop = hasR ? (yr - L.rv.up - 10) : (yl - L.lv.up - 10);
     var sysBot = (twoStaff && hasL) ? (yl + L.bot + 6) : (hasR ? (yr + L.bot + 6) : (yl + L.bot + 6));
     if (twoRows){
       var mid = (sysTop + sysBot) / 2, kk = Math.min(26, (sysBot - sysTop) / 4);
@@ -3767,7 +3920,7 @@ function renderJianpuProLocal(opts){
       }
     }
     // v0.74.0：系统上方三层（和弦 / 跳房子 / 跳转记号），自系统顶向上叠，互不覆盖
-    var laneOff = 8.0;
+    var laneOff = 12.0;   // v0.80.0：给延音小弧留呼吸位（8→12）
     if (chordJ.length){
       var chordY = sysTop - laneOff, chordRight = -1e9;
       for (var cbi = a; cbi < b; cbi++){
@@ -3811,6 +3964,15 @@ function renderJianpuProLocal(opts){
     var rows = [];
     if (hasR) rows.push({ ms: mR, yy: yr, voff: L.rv.offs, rk: 'r' });
     if (hasL) rows.push({ ms: mL, yy: yl, voff: L.lv.offs, rk: 'l' });
+    // v0.80.0：合手（左右手同时落键）起音集合
+    var jointOnsets = {};
+    if (twoStaff && handHint && hasR && hasL){
+      var rOn = {}, lOn = {};
+      L.rItems.forEach(function(it){ if (!it.rest) rOn[it.start] = 1 });
+      L.lItems.forEach(function(it){ if (!it.rest) lOn[it.start] = 1 });
+      Object.keys(rOn).forEach(function(k){ if (lOn[k]) jointOnsets[k] = 1 });
+    }
+    var jointBg = [], bgIdx = buf.length;
     // 曲速记号（rit. / accel.）如果本地条目里有，标在段首上方
     var tm = state.tempoMarks || null;
     for (var rrow = 0; rrow < rows.length; rrow++){
@@ -3848,14 +4010,20 @@ function renderJianpuProLocal(opts){
             var yyv = yy + voff[vi], x2 = _jppCenter(first), y2 = _jppTieY(first, yyv, 0);
             var pv = carry[key], x1t, y1t;
             if (pv === null){ x1t = ml + 2.0; y1t = y2; } else { x1t = pv.x; y1t = pv.y; }
-            buf.push('<path d="' + _jppTiePath(x1t, y1t, x2, y2) + '" fill="none" stroke="' + ink +
+            var ty = Math.min(y1t, y2);
+            buf.push('<path d="' + _jppTiePath(x1t, ty, x2, ty) + '" fill="none" stroke="' + ink +
                      '" stroke-width="1.2" opacity=".8"/>');
           }
         });
         vkeys.forEach(function(vi){
           var vitems = vg[vi], yyv = yy + (voff[vi] || 0);
           vitems.forEach(function(it){
-            var parts = _jppDrawItem(it, yyv, ink, false, accent);
+            var ci = ink;
+            if (handHint){
+              if (!it.rest && jointOnsets[it.start]) ci = jointInk;
+              else if (rk === 'l') ci = leftInk;
+            }
+            var parts = _jppDrawItem(it, yyv, ci, false, accent);
             for (var q = 0; q < parts.length; q++) buf.push(parts[q]);
           });
           _jppBeamRuns(vitems).forEach(function(run){
@@ -3875,19 +4043,27 @@ function renderJianpuProLocal(opts){
             var grp = trips[tk];
             if (grp.length < 3) return;
             grp.sort(function(x1, x2){ return x1.x - x2.x });
-            var mx = (_jppCenter(grp[0]) + _jppCenter(grp[grp.length - 1])) / 2;
+            var xa = _jppCenter(grp[0]), xb = _jppCenter(grp[grp.length - 1]), mx = (xa + xb) / 2;
             var up = Math.max.apply(null, grp.map(function(z){ return _jppUpExtent(z) }));
-            buf.push('<text x="' + _jppR1(mx) + '" y="' + _jppR1(yyv - up - 3) + '" font-size="11" font-style="italic" fill="' +
-                     accent + '" text-anchor="middle" opacity=".9">3</text>');
+            var yt = yyv - up - 6.5;
+            buf.push('<path d="M' + _jppR1(xa) + ' ' + _jppR1(yt + 3.2) + ' L' + _jppR1(xa) + ' ' + _jppR1(yt) +
+                     ' L' + _jppR1(xb) + ' ' + _jppR1(yt) + ' L' + _jppR1(xb) + ' ' + _jppR1(yt + 3.2) +
+                     '" fill="none" stroke="' + accent + '" stroke-width="0.9" opacity=".72"/>');
+            buf.push('<text x="' + _jppR1(mx) + '" y="' + _jppR1(yt - 3.0) + '" font-size="11.5" font-weight="700" fill="' +
+                     accent + '" text-anchor="middle" opacity=".95">3</text>');
           });
           Object.keys(tupls).forEach(function(uk){
             var nt = parseInt(uk.split('|')[0], 10), grp = tupls[uk];
             if (grp.length < nt) return;
             grp.sort(function(x1, x2){ return x1.x - x2.x });
-            var mx = (_jppCenter(grp[0]) + _jppCenter(grp[grp.length - 1])) / 2;
+            var xa = _jppCenter(grp[0]), xb = _jppCenter(grp[grp.length - 1]), mx = (xa + xb) / 2;
             var up = Math.max.apply(null, grp.map(function(z){ return _jppUpExtent(z) }));
-            buf.push('<text x="' + _jppR1(mx) + '" y="' + _jppR1(yyv - up - 3) + '" font-size="11" font-style="italic" fill="' +
-                     accent + '" text-anchor="middle" opacity=".9">' + nt + '</text>');
+            var yt = yyv - up - 6.5;
+            buf.push('<path d="M' + _jppR1(xa) + ' ' + _jppR1(yt + 3.2) + ' L' + _jppR1(xa) + ' ' + _jppR1(yt) +
+                     ' L' + _jppR1(xb) + ' ' + _jppR1(yt) + ' L' + _jppR1(xb) + ' ' + _jppR1(yt + 3.2) +
+                     '" fill="none" stroke="' + accent + '" stroke-width="0.9" opacity=".72"/>');
+            buf.push('<text x="' + _jppR1(mx) + '" y="' + _jppR1(yt - 3.0) + '" font-size="11.5" font-weight="700" fill="' +
+                     accent + '" text-anchor="middle" opacity=".95">' + nt + '</text>');
           });
         });
         // 小节内同音延音弧
@@ -3897,7 +4073,8 @@ function renderJianpuProLocal(opts){
             var pv2 = vitems[t1 - 1], cu = vitems[t1];
             if (pv2.rest || cu.rest || Math.abs(pv2.end - cu.start) > 1e-6) continue;
             if (pv2.digits.length !== 1 || cu.digits.length !== 1 || pv2.midi[0] !== cu.midi[0]) continue;
-            buf.push('<path d="' + _jppTiePath(_jppCenter(pv2), _jppTieY(pv2, yyv, 0), _jppCenter(cu), _jppTieY(cu, yyv, 0)) +
+            var ty2 = Math.min(_jppTieY(pv2, yyv, 0), _jppTieY(cu, yyv, 0));
+            buf.push('<path d="' + _jppTiePath(_jppCenter(pv2), ty2, _jppCenter(cu), ty2) +
                      '" fill="none" stroke="' + ink + '" stroke-width="1.1" opacity=".8"/>');
           }
         });
@@ -3925,6 +4102,21 @@ function renderJianpuProLocal(opts){
       });
       tieCarry[rk] = carry;
     }
+    // v0.80.0：合手起音处的淡色对齐条（插在数字之前、系统边界之后，画在底层）
+    if (Object.keys(jointOnsets).length){
+      var jpX = {};
+      L.rItems.concat(L.lItems).forEach(function(it){
+        if (!it.rest && jointOnsets[it.start]) (jpX[it.start] = jpX[it.start] || []).push(_jppCenter(it));
+      });
+      Object.keys(jpX).forEach(function(k){
+        var xs = jpX[k], sum = 0, k2;
+        for (k2 = 0; k2 < xs.length; k2++) sum += xs[k2];
+        var cx = sum / xs.length;
+        jointBg.push('<rect x="' + _jppR1(cx - 6.5) + '" y="' + _jppR1(sysTop + 1) + '" width="13" height="' +
+                     _jppR1(Math.max(4, sysBot - sysTop - 2)) + '" rx="6.5" fill="' + jointInk + '" opacity=".10"/>');
+      });
+      for (var jbi = jointBg.length - 1; jbi >= 0; jbi--) buf.splice(bgIdx, 0, jointBg[jbi]);
+    }
     // v0.74.0：歌词（系统下方一行，居中贴住旋律列；相邻字自动避让，与后端 jianpu.py 同规则）
     if (hasLyrics && lyrBars){
       var lyrArr = [];
@@ -3948,7 +4140,7 @@ function renderJianpuProLocal(opts){
   }
   var h = Math.max(totalH, 140);
   return '<svg xmlns="http://www.w3.org/2000/svg" width="' + W + '" height="' + Math.round(h) + '" viewBox="0 0 ' + W + ' ' + Math.round(h) +
-         '" data-jp-layout="' + (ens > 1 ? ('ensemble-' + ens) : 'std-v2') +
+         '" data-jp-layout="' + (ens > 1 ? ('ensemble-' + ens) : 'std-v2') + '" data-jp-arc="v3" data-jp-joint="v2' +
          '" font-family="' + JPP.FONT + '"><rect width="' + W + '" height="' + Math.round(h) + '" fill="' + paper + '"/>' +
          buf.join('\n') + '</svg>';
 }
@@ -4124,6 +4316,7 @@ function renderJianpuView(force){
     }
     bindJpEdit();          /* v0.36.0：简谱上的数字可点，直接改音 */
     paintJpSel();
+    if (typeof applySuspHighlight === 'function') applySuspHighlight();
     return;
   }
   if (!state.notes || !state.notes.length){
@@ -4147,7 +4340,8 @@ function renderJianpuView(force){
                       + '|' + (q0.orn || '') + '|' + ((q0.gr || []).join('+'));
     }
     var key0 = parts.join(';') + '|' + JSON.stringify(state.chords || []) + '|' + (state.lyrics || '') +
-               '|' + JSON.stringify(state.marks || null) + '|' + JSON.stringify(state.tempoMarks || null);
+               '|' + JSON.stringify(state.marks || null) + '|' + JSON.stringify(state.tempoMarks || null) +
+               '|hh=' + (state.handHint !== false ? '1' : '0');
     var svg0;
     if (renderJianpu._memoPro && renderJianpu._memoPro.key === key0){
       svg0 = renderJianpu._memoPro.svg;
@@ -4163,6 +4357,7 @@ function renderJianpuView(force){
     }
     bindJpEdit();
     paintJpSel();
+    if (typeof applySuspHighlight === 'function') applySuspHighlight();
   }catch(e){
     try{
       var barLen2 = Math.max(4, Math.round((state.timeSig && state.timeSig.beats || 4) * 4
@@ -4637,6 +4832,91 @@ function clickedChordNoteIdx(abcelem, rec, ev){
   return ns[0];
 }
 
+/* v0.80.0：五线谱单击标记只染被点中的那一个音头。
+   abcjs 的 clickListener 会把它自己那一整列和弦（所有音头 + 附点）染成 selectionColor（默认纯红），
+   所以在 paintPage 把 selectionColor 设成谱面墨色（不可见），再在这里按点击目标只给单个音头（及其附点）加类。 */
+var _staffPickEls = [], _staffPickGroup = null, _staffPickRec = null, _staffPickAbc = null;
+function clearStaffPick(){
+  for (var i = 0; i < _staffPickEls.length; i++){
+    try { _staffPickEls[i].classList.remove('ps-staff-pick') } catch (e) {}
+  }
+  _staffPickEls = [];
+}
+function _markStaffHead(head){
+  if (!head) return;
+  head.classList.add('ps-staff-pick');
+  _staffPickEls.push(head);
+  var prev = head.previousElementSibling;
+  while (prev && prev.getAttribute && prev.getAttribute('data-name') === 'dots.dot'){
+    prev.classList.add('ps-staff-pick');
+    _staffPickEls.push(prev);
+    prev = prev.previousElementSibling;
+  }
+}
+function _staffPickLocate(ev){
+  /* abcjs 把 mouseup 绑在整张 <svg> 上，ev.target 常常是 svg 而不是音头；
+     先看 target，再用坐标 elementFromPoint，最后按点击位置找最近的音头。 */
+  var t = ev && ev.target, node = null, under = null;
+  var cx = (ev && isFinite(ev.clientX)) ? ev.clientX : ((ev && ev.changedTouches && ev.changedTouches[0]) ? ev.changedTouches[0].clientX : NaN);
+  var cy = (ev && isFinite(ev.clientY)) ? ev.clientY : ((ev && ev.changedTouches && ev.changedTouches[0]) ? ev.changedTouches[0].clientY : NaN);
+  if (t && t.closest) node = t.closest('path.abcjs-notehead') || t.closest('.abcjs-note');
+  if (!node && isFinite(cx) && document.elementFromPoint){
+    under = document.elementFromPoint(cx, cy);
+    if (under && under.closest) node = under.closest('path.abcjs-notehead') || under.closest('.abcjs-note');
+  }
+  if (node){
+    var g = node.closest('.abcjs-note') || (node.classList && node.classList.contains('abcjs-note') ? node : null);
+    if (g) return { group: g, head: (node.matches && node.matches('path.abcjs-notehead')) ? node : null };
+  }
+  if (isFinite(cx) && document.querySelectorAll){
+    var heads = document.querySelectorAll('#staffView path.abcjs-notehead'), best = null, bd = 1e9;
+    for (var i = 0; i < heads.length; i++){
+      var r = heads[i].getBoundingClientRect();
+      if (!r.width && !r.height) continue;
+      var dx = (cx - (r.left + r.width / 2)), dy = (cy - (r.top + r.height / 2));
+      var d = Math.sqrt(dx * dx + dy * dy);
+      if (d < bd){ bd = d; best = heads[i]; }
+    }
+    if (best && bd <= 26) return { group: best.closest('.abcjs-note'), head: best };
+  }
+  return null;
+}
+function _pickStaffHead(group, abcelem, rec, idx, clickedHead){
+  if (clickedHead && (!group || group.contains(clickedHead))) return clickedHead;
+  if (!group) return null;
+  var heads = group.querySelectorAll('path.abcjs-notehead');
+  if (!heads.length) return null;
+  var ns = (rec && rec.n) ? rec.n : [], k = ns.indexOf(idx);
+  if (k < 0) k = 0;
+  var ps = (abcelem && abcelem.pitches) || [];
+  if (ps[k] && ps[k].name){
+    for (var i = 0; i < heads.length; i++) if (heads[i].getAttribute('data-name') === ps[k].name) return heads[i];
+  }
+  return heads[Math.min(k, heads.length - 1)] || null;
+}
+function paintStaffPick(ev, rec, idx, abcelem){
+  clearStaffPick();
+  var loc = _staffPickLocate(ev);
+  if (!loc || !loc.group) return;
+  _staffPickGroup = loc.group; _staffPickRec = rec || null; _staffPickAbc = abcelem || null;
+  _markStaffHead(_pickStaffHead(loc.group, abcelem, rec, idx, loc.head));
+}
+function repaintStaffPickByCur(){
+  if (!_staffPickGroup || !_staffPickRec) return;
+  var head = _pickStaffHead(_staffPickGroup, _staffPickAbc, _staffPickRec, editCur, null);
+  if (!head) return;
+  clearStaffPick();
+  _markStaffHead(head);
+}
+(function(){
+  if (document._psStaffPickDocBound) return;
+  document._psStaffPickDocBound = 1;
+  document.addEventListener('pointerdown', function(ev){
+    var t = ev.target;
+    if (t && t.closest && (t.closest('.abcjs-note') || t.closest('#noteEdit') || t.closest('#neKbd'))) return;
+    if (typeof clearStaffPick === 'function') clearStaffPick();
+  }, true);
+})();
 function scoreClick(host, abcelem, ev){
   if (!state.abcMap || !state.abcMap.tokens) return;
   var c = abcelem && abcelem.startChar;
@@ -4678,10 +4958,12 @@ function scoreClick(host, abcelem, ev){
     editSel = { idxs: curSel, v: v, bar: best.bar };
     editCur = (editCur >= 0 && curSel.indexOf(editCur) >= 0) ? editCur : rec.n[0];
     showNoteEditor(ev.clientX, ev.clientY);
+    paintStaffPick(ev, rec, editCur, abcelem);
     return;
   }
   editSel = { idxs: rec.n.slice(), v: v, bar: best.bar };
   showNoteEditor(ev ? ev.clientX : 0, ev ? ev.clientY : 0);
+  paintStaffPick(ev, rec, editCur, abcelem);
 }
 
 /* v0.38.0：abcjs 生成的 <svg width="520" height="310" style="transform:scale(1.02)"> 没有 viewBox，
@@ -4722,6 +5004,8 @@ function paintPage(el){
       paddingleft: 0,
       paddingright: 0,
       add_classes: true,
+      /* v0.80.0：不让 abcjs 把整列和弦涂成纯红；单击单音红标由 paintStaffPick 只画被点的那一个音头 */
+      selectionColor: '#1B1E26',
       clickListener: function(abcelem, tuneNumber, classes, analysis, drag, mouseEvent){
         scoreClick(el, abcelem, mouseEvent);
       }
@@ -4742,6 +5026,8 @@ function renderScore(abc){
   if (!host) return;
   if (!window.ABCJS) throw new Error('排版库没加载上，检查一下网络');
   state.abc = abc;
+  if (typeof clearStaffPick === 'function') clearStaffPick();
+  _staffPickGroup = null; _staffPickRec = null; _staffPickAbc = null;
   if (scoreObserver){ scoreObserver.disconnect(); scoreObserver = null }
   host.innerHTML = '';
   // 大谱表一行占两条五线，横放 4 小节刚好；单声部的老谱面还是 8 小节
@@ -5110,17 +5396,18 @@ var DUR_FACTORS = [['全',4],['二分',2],['四分',1],['八分',0.5],['十六',
 var DUR_NAMES = { '4':'全音符', '6':'附点全音符', '2':'二分音符', '3':'附点二分音符', '1':'四分音符',
   '1.5':'附点四分音符', '0.5':'八分音符', '0.75':'附点八分音符', '0.25':'十六分音符',
   '0.375':'附点十六分音符', '0.125':'三十二分音符', '0.1875':'附点三十二分音符' };
-var editCur = -1, editRedo = [], kbdLo = 48;     // 和弦里正在编辑的那个音的索引 / 重做栈 / 键盘最左 C 的 midi
+var editCur = -1, editRedo = [], kbdLo = 48;     // 和弦里正在编辑的那个音的索引 / 重做栈 / 小键盘 24 键窗口最左键 midi（A0–C8 内）
+var KBD_SPAN = 24;                               // v0.80.0：小键盘窗口覆盖 24 个半音（范围内逐键布局，不再按固定 C 起始）
 var editAddMode = false;                         // v0.79.0：加音模式（在键盘/MIDI 上按哪个音，就在当前拍加哪个单音）
 var nePinned = null, neDrag = null;              // v0.79.0：改谱面板被用户拖动后的固定位置
 var editClip = null;                             // v0.29.0 复制的小节：{ notes:[相对小节起点的音], barLen, fromBar }
 function editClampMidi(m){ return Math.max(21, Math.min(108, Math.round(m))) }
 function fitKbdLoFor(m){
+  /* v0.80.0：真实钢琴 A0(21)–C8(108)，24 键窗口起点可落在 21..85；当前音尽量放在窗口中间偏左，边界自动贴边 */
   m = editClampMidi(m);
-  var lo = Math.floor(m / 12) * 12 - 12;
-  /* C0（12）–B2 能覆盖 A0；C7–B8 能覆盖 C8；确保任何合法音高都能在 2 个八度内找到 */
-  return Math.max(12, Math.min(96, lo));
+  return Math.max(21, Math.min(108 - KBD_SPAN + 1, m - 12));
 }
+function kbdLoClamp(lo){ return Math.max(21, Math.min(108 - KBD_SPAN + 1, Math.round(lo == null ? 48 : lo))) }
 
 /* 一小节几格（4/4 = beats*4/unit*gsub = 16）；和后端 build_abc / jianpu 的 bar_len 同口径 */
 function barLenUnits(){
@@ -5186,8 +5473,9 @@ function ensureEditor(){
     '<div class="ne-kbd" id="neKbd"></div>' +
     '<div class="ne-kbdnav">' +
       '<button data-op="kbd-" title="键盘左移一个八度">‹ 八度</button>' +
-      '<span id="neKbdLbl">C3 – B4</span>' +
+      '<span id="neKbdLbl">A0 – C8</span>' +
       '<button data-op="kbd+" title="键盘右移一个八度">八度 ›</button>' +
+      '<button data-op="kbd0" title="把键盘窗口移回当前选中的音">定位当前音</button>' +
     '</div>' +
     '<div class="ne-row ne-midi" id="neMidiRow">' +
       '<span class="ne-lb">MIDI 键盘</span>' +
@@ -5290,26 +5578,37 @@ function ensureEditor(){
 function drawKbd(){
   var box = document.getElementById('neKbd');
   if (!box) return;
-  var WS = [0,2,4,5,7,9,11], BS = [1,3,6,8,10], PW = [0,1,2,3,4];
-  var w = 100 / 14, html = '';
-  for (var o = 0; o < 2; o++){
-    for (var k = 0; k < 7; k++){
-      var m = kbdLo + o * 12 + WS[k];
-      html += '<div class="ne-key wk" data-m="' + m + '" style="left:' + ((o * 7 + k) * w).toFixed(3) +
-              '%;width:' + w.toFixed(3) + '%">' +
-              (WS[k] === 0 ? '<span class="ne-klab">C' + (Math.floor(m / 12) - 1) + '</span>' : '') + '</div>';
-    }
-    for (var j = 0; j < 5; j++){
-      var mb = kbdLo + o * 12 + BS[j];
-      var lf = ((o * 7 + PW[j]) + 1) * w - w * 0.32;
-      html += '<div class="ne-key bk" data-m="' + mb + '" style="left:' + lf.toFixed(3) +
-              '%;width:' + (w * 0.64).toFixed(3) + '%"></div>';
-    }
+  /* v0.80.0：真实钢琴布局 —— 24 个连续半音（A0–C8 内），按绝对音高判断黑白键；
+     白键顺序排布，黑键挂在「前一个白键」右侧（每八度 2+3 分组），不再用错误的 PW=[0,1,2,3,4]。 */
+  kbdLo = kbdLoClamp(kbdLo);
+  var WHITE_PC = { 0:1, 2:1, 4:1, 5:1, 7:1, 9:1, 11:1 };
+  var ws = [], wi = {}, i, m;
+  for (i = 0; i < KBD_SPAN; i++){
+    m = kbdLo + i;
+    if (WHITE_PC[((m % 12) + 12) % 12]){ wi[m] = ws.length; ws.push(m) }
+  }
+  var w = 100 / Math.max(1, ws.length), html = '';
+  for (i = 0; i < ws.length; i++){
+    m = ws[i];
+    var pcW = ((m % 12) + 12) % 12;
+    html += '<div class="ne-key wk" data-m="' + m + '" style="left:' + (i * w).toFixed(3) +
+            '%;width:' + w.toFixed(3) + '%">' +
+            (pcW === 0 ? '<span class="ne-klab">C' + (Math.floor(m / 12) - 1) + '</span>' : '') + '</div>';
+  }
+  for (i = 0; i < KBD_SPAN; i++){
+    m = kbdLo + i;
+    var pcB = ((m % 12) + 12) % 12;
+    if (WHITE_PC[pcB]) continue;
+    var prevW = wi[m - 1];
+    if (prevW == null) continue;   /* 理论不会发生：黑键左侧必有白键 */
+    var lf = (prevW + 1) * w - w * 0.32;
+    html += '<div class="ne-key bk" data-m="' + m + '" style="left:' + lf.toFixed(3) +
+            '%;width:' + (w * 0.64).toFixed(3) + '%"></div>';
   }
   box.innerHTML = html;
   if (typeof midi !== 'undefined' && midi) midi._paint = null;   /* v0.58.0：小键盘 DOM 重建，高亮缓存失效 */
   var lbl = document.getElementById('neKbdLbl');
-  if (lbl) lbl.textContent = 'C' + (Math.floor(kbdLo / 12) - 1) + ' – B' + (Math.floor((kbdLo + 23) / 12) - 1);
+  if (lbl) lbl.textContent = midiName(kbdLo) + ' – ' + midiName(kbdLo + KBD_SPAN - 1) + '（A0–C8 内）';
   paintKbd();
 }
 
@@ -5333,6 +5632,7 @@ function refreshEditor(){
   if (!d) return;
   var xs = selIdxs();
   if (!xs.length){
+    if (typeof clearStaffPick === 'function') clearStaffPick();
     d.style.display = 'none'; d.classList.remove('ne-addmode'); editAddMode = false;
     if (typeof paintJpSel === 'function') paintJpSel();
     if (typeof syncUndoFab === 'function') syncUndoFab();
@@ -5456,19 +5756,159 @@ function showNoteEditor(x, y){
   if (typeof syncUndoFab === 'function') syncUndoFab();
 }
 
+function _editSnapObj(){
+  return {
+    notes: (state.notes || []).map(cloneNote), timeSig: state.timeSig || null,
+    keyName: state.keyName || 'C', keyFifths: state.keyFifths || 0,
+    chords: state.chords || [], lyrics: state.lyrics || '', marks: state.marks || null,
+    jpEnsemble: normJpEnsemble(state.jpEnsemble || 1),
+    handMode: state.handMode || 'both', barsPerLine: state.barsPerLine || 0,
+    handSpan: state.handSpan || 12, finger: !!state.finger, handHint: state.handHint !== false, bpm: state.bpm || 100
+  };
+}
+function _applyEditSnap(o){
+  if (!o || typeof o !== 'object') return;
+  if (Array.isArray(o.notes)) state.notes = o.notes;
+  if (o.timeSig) state.timeSig = o.timeSig;
+  if (o.keyName != null) state.keyName = o.keyName;
+  if (o.keyFifths != null) state.keyFifths = o.keyFifths;
+  if (Array.isArray(o.chords)) state.chords = o.chords;
+  if (typeof o.lyrics === 'string') state.lyrics = o.lyrics;
+  if ('marks' in o) state.marks = normMarks(o.marks);
+  if (o.jpEnsemble != null) state.jpEnsemble = normJpEnsemble(o.jpEnsemble);
+  if (o.handMode) state.handMode = (o.handMode === 'right' || o.handMode === 'left') ? o.handMode : 'both';
+  if (o.barsPerLine != null){ var bp = parseInt(o.barsPerLine, 10) || 0; state.barsPerLine = (bp >= 2 && bp <= 12) ? bp : 0; }
+  if (o.handSpan != null) state.handSpan = normHandSpan(o.handSpan);
+  if (typeof o.finger === 'boolean') state.finger = o.finger;
+  if (typeof o.handHint === 'boolean') state.handHint = o.handHint;
+  if (o.bpm) state.bpm = o.bpm;
+  _syncEditUI();
+}
+function _syncEditUI(){
+  try { setHandMode(state.handMode || 'both', false) } catch (e) {}
+  try { setJpBars(state.barsPerLine || 0, false) } catch (e) {}
+  try { setHandSpan(state.handSpan || 12, false) } catch (e) {}
+  try { setFinger(!!state.finger, false) } catch (e) {}
+  try { setHandHint(state.handHint !== false, false) } catch (e) {}
+  try { syncJpEnsembleUI() } catch (e) {}
+  try { updateTrShow() } catch (e) {}
+  var mk = document.getElementById('mKey');
+  if (mk) mk.textContent = keyLabelText(state.keyName || 'C');
+}
+/* ===================== v0.80.0：改谱草稿自动保存 / 恢复 =====================
+   每次改谱（含撤销/重做/移调/歌词反复/左右手/多手设置）延迟 350ms 写 localStorage 草稿，
+   按曲谱 id（无 id 时按标题）隔离；打开同一首时比较完整可编辑签名，不同就提示恢复。
+   草稿损坏 / 非法 / 配额满一律静默忽略，不阻塞打开曲谱。 */
+var DRAFT_PREFIX = 'ps_draft_v2_';
+var _draftTimer = null;
+function draftKeyFor(){
+  var id = state.scoreId || '';
+  return DRAFT_PREFIX + (id ? ('s:' + id) : ('t:' + (state.title || '未命名')));
+}
+function _editableSig(){
+  return JSON.stringify(_editSnapObj());
+}
+function draftSaveNow(){
+  if (!state.notes || !state.notes.length) return false;
+  try {
+    var o = _editSnapObj();
+    o.v = 2; o.savedAt = Date.now(); o.scoreId = state.scoreId || ''; o.title = state.title || ''; o.sig = _editableSig();
+    localStorage.setItem(draftKeyFor(), JSON.stringify(o));
+    return true;
+  } catch (e) { return false; }
+}
+function scheduleDraftSave(){
+  if (_draftTimer){ clearTimeout(_draftTimer); _draftTimer = null; }
+  _draftTimer = setTimeout(function(){ _draftTimer = null; draftSaveNow() }, 350);
+  if (typeof scheduleSuspiciousScan === 'function') scheduleSuspiciousScan();
+}
+function _validDraftObj(o){
+  if (!o || typeof o !== 'object' || o.v !== 2) return false;
+  if (!Array.isArray(o.notes) || !o.notes.length || o.notes.length > 50000) return false;
+  for (var i = 0; i < o.notes.length; i++){
+    var n = o.notes[i];
+    if (!n || typeof n !== 'object') return false;
+    if (!isFinite(+n.midi) || +n.midi < 21 || +n.midi > 108) return false;
+    if (!isFinite(+n.start) || +n.start < 0 || !isFinite(+n.dur) || +n.dur <= 0) return false;
+  }
+  return true;
+}
+function readDraftForCurrent(){
+  try {
+    var raw = localStorage.getItem(draftKeyFor());
+    if (!raw) return null;
+    var o = JSON.parse(raw);
+    if (!_validDraftObj(o)) return null;
+    return o;
+  } catch (e) { return null; }
+}
+function hideDraftBar(){
+  var b = document.getElementById('draftBar'); if (b) b.hidden = true;
+}
+function checkDraftForCurrent(){
+  var b = document.getElementById('draftBar');
+  if (!b) return;
+  var d = readDraftForCurrent();
+  if (!d || d.sig === _editableSig()){ hideDraftBar(); return; }
+  var txt = document.getElementById('draftTxt');
+  if (txt){
+    var when = d.savedAt ? new Date(d.savedAt).toLocaleString() : '上次';
+    var notes = Array.isArray(d.notes) ? d.notes.length : 0;
+    txt.textContent = '发现上次未保存的改谱草稿（' + notes + ' 个音 · ' + when + '），是否恢复？';
+  }
+  b.hidden = false;
+}
+function restoreDraft(){
+  var d = readDraftForCurrent();
+  if (!d){ hideDraftBar(); return false; }
+  var before = snapNow();
+  if (d.sig) {
+    editHist.push(before);
+    if (editHist.length > 60) editHist.shift();
+    editRedo.length = 0;
+  }
+  _applyEditSnap(d);
+  state.jianpuSvg = null;       // 让后端 / 本地按恢复后的音符与设置重排
+  editSel = null; editCur = -1; editAddMode = false; nePinned = null; neDrag = null;
+  var de = document.getElementById('noteEdit');
+  if (de){ de.style.display = 'none'; de.classList.remove('ne-addmode', 'ne-dragging') }
+  if (typeof paintJpSel === 'function') paintJpSel();
+  if (typeof syncUndoFab === 'function') syncUndoFab();
+  hideDraftBar();
+  if (typeof toastEdit === 'function') toastEdit('已恢复上次改谱草稿');
+  if (BACKEND_OK === false){
+    if (typeof _rebuildLocalScore === 'function' && _rebuildLocalScore()){ try { localSaveCurrent() } catch (e) {} }
+    else if (typeof renderJianpuView === 'function') renderJianpuView(true);
+  } else if (state.notes && state.notes.length){
+    if (typeof rebuildScore === 'function') rebuildScore('正在按恢复的草稿重排…', true);
+  }
+  scheduleDraftSave();
+  return true;
+}
+function discardDraft(){
+  try { localStorage.removeItem(draftKeyFor()) } catch (e) {}
+  hideDraftBar();
+  if (typeof toastEdit === 'function') toastEdit('已丢弃上次草稿');
+}
+(function(){
+  function bind(){
+    var r = document.getElementById('draftRestore'), d = document.getElementById('draftDiscard');
+    if (r && !r._bound){ r._bound = 1; r.addEventListener('click', function(ev){ ev.preventDefault(); restoreDraft() }) }
+    if (d && !d._bound){ d._bound = 1; d.addEventListener('click', function(ev){ ev.preventDefault(); discardDraft() }) }
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', bind);
+  else bind();
+  setTimeout(bind, 40);
+})();
+
 function snapshot(){
-  editHist.push(JSON.stringify({
-    notes: state.notes, timeSig: state.timeSig || null,
-    keyName: state.keyName || 'C', keyFifths: state.keyFifths || 0
-  }));
-  if (editHist.length > 24) editHist.shift();
+  editHist.push(JSON.stringify(_editSnapObj()));
+  if (editHist.length > 60) editHist.shift();
   editRedo.length = 0;
+  if (typeof scheduleDraftSave === 'function') scheduleDraftSave();
 }
 function snapNow(){
-  return JSON.stringify({
-    notes: state.notes, timeSig: state.timeSig || null,
-    keyName: state.keyName || 'C', keyFifths: state.keyFifths || 0
-  });
+  return JSON.stringify(_editSnapObj());
 }
 /* v0.79.0：判断重排回执是否过期用的状态签名。忽略试听/分轨临时挂上的 _h，
    否则改谱期间只要触发过一次试听就会被误判为「状态又变了」而丢掉回执。 */
@@ -5480,10 +5920,7 @@ function editStateSig(){
 }
 function restoreSnap(s){
   var o = JSON.parse(s);
-  state.notes = o.notes;
-  if (o.timeSig) state.timeSig = o.timeSig;
-  if (o.keyName != null) state.keyName = o.keyName;
-  if (o.keyFifths != null) state.keyFifths = o.keyFifths;
+  _applyEditSnap(o);
 }
 
 /* v0.54.0：统一读取系统「减少动态效果」偏好；JS 驱动的动画和滚动也一起降级 */
@@ -5852,13 +6289,14 @@ function syncUndoFab(){
 function undoEdit(){
   if (!editHist.length){ toastEdit('没有可以撤销的改动'); return false }
   editRedo.push(snapNow());
-  if (editRedo.length > 24) editRedo.shift();
+  if (editRedo.length > 60) editRedo.shift();
   restoreSnap(editHist.pop());
   editSel = null; editCur = -1; editAddMode = false; nePinned = null; neDrag = null;
   var d = document.getElementById('noteEdit');
   if (d){ d.style.display = 'none'; d.classList.remove('ne-addmode', 'ne-dragging') }
   if (typeof paintJpSel === 'function') paintJpSel();
   syncUndoFab();
+  if (typeof scheduleDraftSave === 'function') scheduleDraftSave();
   rebuildSoon('已撤销');
   return true;
 }
@@ -5866,13 +6304,14 @@ function undoEdit(){
 function redoEdit(){
   if (!editRedo.length){ toastEdit('没有可以重做的改动'); return false }
   editHist.push(snapNow());
-  if (editHist.length > 24) editHist.shift();
+  if (editHist.length > 60) editHist.shift();
   restoreSnap(editRedo.pop());
   editSel = null; editCur = -1; editAddMode = false; nePinned = null; neDrag = null;
   var d = document.getElementById('noteEdit');
   if (d){ d.style.display = 'none'; d.classList.remove('ne-addmode', 'ne-dragging') }
   if (typeof paintJpSel === 'function') paintJpSel();
   syncUndoFab();
+  if (typeof scheduleDraftSave === 'function') scheduleDraftSave();
   rebuildSoon('已重做');
   return true;
 }
@@ -5922,6 +6361,7 @@ function doEdit(op){
   if (op === 'close'){
     d.style.display = 'none'; editSel = null; editCur = -1; editAddMode = false;
     nePinned = null; neDrag = null; d.classList.remove('ne-addmode', 'ne-dragging');
+    if (typeof clearStaffPick === 'function') clearStaffPick();
     if (typeof paintJpSel === 'function') paintJpSel();
     if (typeof syncUndoFab === 'function') syncUndoFab();
     return;
@@ -5937,8 +6377,14 @@ function doEdit(op){
     return;
   }   /* v0.51.0：面板内直接连 MIDI 键盘，离线也能先连；v0.55.0 顺手解锁音频 */
   if (!BACKEND_OK){ toastEdit('改谱要电脑后端在跑：点右上角「连接电脑」，或在电脑端启动谱刻'); return }
-  if (op === 'kbd-'){ kbdLo = Math.max(12, kbdLo - 12); drawKbd(); return }
-  if (op === 'kbd+'){ kbdLo = Math.min(96, kbdLo + 12); drawKbd(); return }
+  if (op === 'kbd-'){ kbdLo = kbdLoClamp(kbdLo - 12); drawKbd(); return }
+  if (op === 'kbd+'){ kbdLo = kbdLoClamp(kbdLo + 12); drawKbd(); return }
+  if (op === 'kbd0'){
+    var cix = selIdx();
+    kbdLo = (cix >= 0 && state.notes[cix]) ? fitKbdLoFor(state.notes[cix].midi) : 48;
+    drawKbd();
+    return;
+  }
   /* 拍号 / 调号不属于「某个音」，不用选中音符：直接改 state 再重排。
      自动判拍号、调号在弱起、散板、复拍子上会错，留一个手改的出口比死磕算法划算。 */
   if (op.indexOf('ts-') === 0){
@@ -5975,6 +6421,7 @@ function doEdit(op){
     var ci = parseInt(op.slice(5), 10);
     if (xs.indexOf(ci) >= 0) editCur = ci;
     refreshEditor();
+    if (typeof repaintStaffPickByCur === 'function') repaintStaffPickByCur();
     return;
   }
   if (op.indexOf('pitch:') === 0){
@@ -6053,6 +6500,7 @@ function rebuildScore(msg, silent, autoSave, done){
       barsPerLine: state.barsPerLine || 0,
       handSpan: state.handSpan || 12,
       finger: !!state.finger,
+      handHint: state.handHint !== false,
       lyrics: state.lyrics || '',
       marks: state.marks || {},
       jpEnsemble: normJpEnsemble(state.jpEnsemble || 1)
@@ -6087,6 +6535,7 @@ function rebuildScore(msg, silent, autoSave, done){
     renderScore(state.abc);
     renderJianpuView();
     if (state.view === 'pro') renderPro();
+    if (typeof scheduleSuspiciousScan === 'function') scheduleSuspiciousScan();
     var mn = document.getElementById('mNotes');
     if (mn) mn.textContent = state.notes.length;
     var sec = (state.duration || 0) * (60 / (state.bpm || 100)) / gsub();
@@ -6202,6 +6651,7 @@ function printJianpu(){
       barsPerLine: state.barsPerLine || 0,
       handSpan: state.handSpan || 12,
       finger: !!state.finger,
+      handHint: state.handHint !== false,
       lyrics: state.lyrics || '',
       marks: state.marks || {},
       jpEnsemble: normJpEnsemble(state.jpEnsemble || 1)
@@ -6504,6 +6954,7 @@ var TIMBRES = {
 var synth = {
   playing:false, pending:false, paused:false, loadToken:0, timer:null, master:null,
   t0:0, base:0,                  // 本次起播的音频基准时钟与起播秒（暂停后恢复跟播要复用）
+  endedNaturally:false,          // 仅当本次播放自然放到末尾（不是切音色/拖进度/手动停）才置 true
   timbre:'piano', speed:1, metronome:false, loop:false, loopPass:0,
   lookahead:1.8, pumpMs:90, lateStarts:0, lateMaxMs:0,
   keyEvs:null                    // v0.30.0：本次试听亮键排程 [{t, e, midi, hand}]（相对 t0）
@@ -6732,6 +7183,11 @@ function warmReal(){
 /* v0.74.0：连接 MIDI 时就把当前音色 / 谱面用到的真实采样预热到低延迟上下文，
    第一下按键不再等 fetch + decode，避免「刚连上第一声慢半拍」的假高延迟。 */
 function warmTapSamples(){
+  /* v0.80.0：MIDI 音色扩展启用时，连接即预载当前音色的 88 键全音域（30 组锚点），
+     不再只载谱面用到的音，避免弹着弹着掉回合成音。关闭扩展时保留旧的谱面音预热。 */
+  if (typeof midiExt !== 'undefined' && midiExt && midiExt.enabled && typeof midiExtPreload === 'function'){
+    return midiExtPreload(synth.timbre || 'piano').catch(function(){ return 0 });
+  }
   var ctx = previewTapCtx();
   if (!ctx || !REAL_ON || isRealOff(synth.timbre) || typeof fetch !== 'function') return Promise.resolve(0);
   var mids = [], seen = {}, i, m;
@@ -6850,6 +7306,7 @@ function togglePlay(){
     if (synth.paused) resumeAudio(); else pauseAudio();
     return;
   }
+  if (wf.editOn) wfEditSet(false);   /* 试听时退出瀑布流改谱，回到常规下落动画 */
   synth.loopPass = 0;
   playNoteSequence();
 }
@@ -6887,6 +7344,7 @@ function stopAudio(){
   synth.loadToken = (synth.loadToken || 0) + 1;   /* 让还在路上的音色请求作废 */
   synth.pending = false;
   synth.paused = false;
+  synth.endedNaturally = false;
   if (synth.timer){ clearInterval(synth.timer); synth.timer = null }
   var ctx = audioCtx, m = synth.master;
   synth.playing = false;
@@ -7369,17 +7827,51 @@ function pedalReleaseOf(midi){
    - 真实样本只有 ~2 s：踏板要撑得比采样长（hold > 0.9×durPlay）时，让阻尼收尾必须在采样放完前结束：
      收尾终点 z = min(hold+rel, 0.97×durPlay)，收尾时长 r = min(rel, 0.6×z)，保持到 z−r 再按指数收到 0.0001 ——
      顺着采样自己的自然余振，末尾像正常抬踏板那样阻尼收干净，不硬切、不循环。 */
-function voiceEnvPlan(peak, hold, rel, real, durPlay){
-  var ev = [['set', 0.0001, 0], ['lin', peak, 0.006]];
+function voiceEnvPlan(peak, hold, rel, real, durPlay, atk){
+  var a = (atk > 0) ? atk : 0.006;
+  var ev = [['set', 0.0001, 0], ['lin', peak, a]];
   var h = hold, r = rel;
   if (real && durPlay && hold > durPlay * 0.9){
     var z = Math.min(hold + rel, durPlay * 0.97);
     r = Math.min(rel, Math.max(0.05, z * 0.6));
-    h = Math.max(0.006, z - r);
+    h = Math.max(a, z - r);
   }
-  if (h > 0.006) ev.push(['set', peak, h]);
+  if (h > a) ev.push(['set', peak, h]);
   ev.push(['exp', 0.0001, h + r]);
   return ev;
+}
+/* v0.80.0：持续型音色（弦乐/管乐/管风琴）不跟钢琴踏板延音，按记谱时值收音 + 淡出，
+   否则连奏音+踏板+长混响会糊成一片。
+   v0.80.x：v0.80.0 的 0.09~0.14 s 短收尾 + 0.93×时值截断太急，听起来像合成器门控、断得突兀还“突突突”。
+   这里改成：整音长 + 小连奏重叠，0.22~0.36 s 指数收尾（自然衔接、不发糊）；
+   短音起音跳过 SoundFont 样本的慢起音段，避免每个音都重新“呜”一下；长音改用 5 s 持续样本（旧 2 s 样本会被腰斩）。 */
+var SUSTAIN_TIMBRES = { strings:1, violin:1, cello:1, church_organ:1, flute:1, clarinet:1 };
+var SUSTAIN_ARTIC = {
+  strings:      { rel: 0.36, skip: 0.16, wet: 0.14, atk: 0.014 },
+  violin:       { rel: 0.32, skip: 0.11, wet: 0.14, atk: 0.014 },
+  cello:        { rel: 0.34, skip: 0.22, wet: 0.14, atk: 0.014 },
+  church_organ: { rel: 0.24, skip: 0.08, wet: 0.12, atk: 0.014 },
+  flute:        { rel: 0.24, skip: 0.07, wet: 0.14, atk: 0.014 },
+  clarinet:     { rel: 0.22, skip: 0.05, wet: 0.13, atk: 0.014 }
+};
+function timbreIsSustained(tb){ return !!SUSTAIN_TIMBRES[tb] }
+function timbreReleaseOf(tb){
+  var a = SUSTAIN_ARTIC[tb];
+  return a ? a.rel : 0.12;
+}
+function timbreWetOf(tb, fallback){
+  var a = SUSTAIN_ARTIC[tb];
+  return (a && a.wet != null) ? a.wet : fallback;
+}
+function timbreAttackOf(tb, fallback){
+  var a = SUSTAIN_ARTIC[tb];
+  return (a && a.atk != null) ? a.atk : fallback;
+}
+function timbreSkipOf(tb, noteLen){
+  var a = SUSTAIN_ARTIC[tb];
+  if (!a || !(a.skip > 0)) return 0;
+  /* 短音/十六分连奏跳过样本自带的慢起音；长音只略过最前端，保留自然起音 */
+  return noteLen < 0.60 ? a.skip : a.skip * 0.35;
 }
 /* 单个音要不要循环（纯函数）：
    need = 记谱时值或踏板延音要响得比采样还长（0.85×durPlay）。
@@ -7399,6 +7891,7 @@ function playNoteSequence(opt){
     return;
   }
   if (synth.playing){ stopAudio(); return; }
+  synth.endedNaturally = false;
 
   var ctx = ensureCtx();
   if (!ctx){ alert('这个浏览器不支持 Web Audio，试听用不了。'); return }
@@ -7408,6 +7901,10 @@ function playNoteSequence(opt){
      realBank，查不到就全退回合成了（用户看到的：取了音色，放出来还是合成音）。 */
   var tb = synth.timbre;
   var T = TIMBRES[tb] || TIMBRES.piano;
+  var sustainedTb = timbreIsSustained(tb);
+  /* v0.80.x：听歌模式是「整首顺序播放」，必须无视主界面的循环复选框 / A–B 段，
+     否则用户练琴时勾过「循环」或填过 A–B，听歌模式就会整首/某一段无限重播，看起来像卡在单曲循环。 */
+  var inListen = !!(typeof listen !== 'undefined' && listen && listen.playing);
   var tl = playbackTimeline(), tm = tl.tm, bars = tl.bars;
   var all = buildEvents(state.notes, tm);
   if (!all.length){ alert('没有可发声的音符。'); return }
@@ -7417,7 +7914,7 @@ function playNoteSequence(opt){
 
   /* v0.29.0：勾选「循环」且 A–B 都填好 → 只在这一段反复练（配合速度滑块慢练）。
      起播点在段外（点谱 / 拖进度 / 从头播）自动从 A 小节开始。 */
-  var ab = synth.loop ? getABRange(tm, bars) : null;
+  var ab = (!inListen && synth.loop) ? getABRange(tm, bars) : null;
 
   /* 从某处起播（点谱跳转 / 换速度后接着放）：只保留还没结束的音，时间轴往前挪。
      传小节号最稳 —— 换速度后旧的秒数在新时间轴上不是同一个位置。 */
@@ -7425,7 +7922,7 @@ function playNoteSequence(opt){
   if (opt.fromBar != null) base = Math.max(0, tm.tOf(Math.max(0, opt.fromBar) * tm.barLen));
   else if (opt.from) base = Math.max(0, opt.from);
   if (ab && (base < ab.la - 0.02 || base >= ab.lb - 0.02)) base = ab.la;
-  var hmode = state.handMode || 'both';
+  var hmode = inListen ? 'both' : (state.handMode || 'both');
   var evs = prepareEvents(all, base, hmode);
   if (ab){
     var evsLoop = [];
@@ -7497,8 +7994,9 @@ function playNoteSequence(opt){
   function startPlayback(){
   var mobilePerf = _isMobileRuntime();
   var master = ctx.createGain();
+  var listenMasterVol = (inListen && typeof listen !== 'undefined' && listen) ? (0.92 * Math.max(0, Math.min(100, Number(listen.vol) || 0)) / 100) : 0.92;
   master.gain.setValueAtTime(0.0001, ctx.currentTime);
-  master.gain.linearRampToValueAtTime(0.92, ctx.currentTime + 0.16);
+  master.gain.linearRampToValueAtTime(Math.max(0.0001, listenMasterVol), ctx.currentTime + 0.16);
 
   var comp = ctx.createDynamicsCompressor();
   comp.threshold.value = -15; comp.knee.value = 24; comp.ratio.value = 3.4;
@@ -7508,7 +8006,7 @@ function playNoteSequence(opt){
   /* 湿声给足一点：纯干声听起来「涩」，像贴脸弹。真实采样本身带厅堂，所以只补一层
      长得像音乐厅的尾巴（3.2 s，衰减慢），量到 0.18 不糊。
      v0.68.3：移动端卷积混响改 2.6 s 单声道 IR，卷积 CPU 减半，避免和弦密集时音频线程掉帧。 */
-  var wet = ctx.createGain(); wet.gain.value = 0.18;
+  var wet = ctx.createGain(); wet.gain.value = sustainedTb ? timbreWetOf(tb, 0.14) : 0.18;
   var conv = ctx.createConvolver(); conv.buffer = makeImpulse(ctx, mobilePerf ? 2.6 : 3.2, 2.4, mobilePerf ? 1 : 2);
 
   master.connect(dry); dry.connect(comp);
@@ -7610,9 +8108,9 @@ function playNoteSequence(opt){
 
     /* 这个音落在时间轴第几秒、在不在踏板里（踩着 → 一直响到抬脚那一刻；换踏板的缝 ≤0.22s 也算踩住） */
     var hs = st - t0;
-    var pe = pedSpans.length ? pedalEnd(hs + 0.02) : -1;
+    var pe = (pedSpans.length && !sustainedTb) ? pedalEnd(hs + 0.02) : -1;
     var pedSus = pe > hs + 0.05;
-    var hold = Math.max(0.18, noteLen * 1.05 + 0.06);
+    var hold = sustainedTb ? Math.max(0.12, noteLen + 0.045) : Math.max(0.18, noteLen * 1.05 + 0.06);
     if (pedSus) hold = Math.max(hold, pe - hs + 0.04);
     if (hold > 18) hold = 18;              /* 给阻尼收尾留余地，最晚 ~19 s 一定收干净 */
 
@@ -7622,36 +8120,46 @@ function playNoteSequence(opt){
        听感就是嗡嗡嗡。真实样本不循环（见 voiceEnvPlan 的淡出）。 */
     var needLong = noteLen > dur * 0.85 || (pedSus && hold > dur * 0.85);
     var relPed = pedSus ? pedalReleaseOf(e.midi) : 0.18;
-    if (needLong && !pick.real && (T.sustain || 0) < 0.55){
+    if (!sustainedTb && needLong && !pick.real && (T.sustain || 0) < 0.55){
       var want = Math.min(6.5, Math.ceil((Math.min(hold, 18) + relPed + 0.35) * 2) / 2);
       if (want > buf.duration + 0.05){
         var lb = getSample(ctx, T, e.midi, want);
         if (lb && lb.duration > buf.duration){ buf = lb; dur = buf.duration / rate }
       }
     }
+    /* v0.80.x：持续型音色真实样本的起音很慢（大提琴要 ~0.25 s 才到正常音量），
+       短音/十六分连奏若不跳过这段，每个音都只听到“呜”一下的起音 + 快速收尾，就会“突突突”。
+       跳过样本最前端（按样本秒，BufferSource.start(when, offset)），长音保留多一点自然起音。 */
+    var skip = 0;
+    if (sustainedTb && pick.real && buf.duration > 0.8){
+      skip = timbreSkipOf(tb, noteLen);
+      if (skip > buf.duration * 0.35) skip = buf.duration * 0.35;
+    }
+    var playDur = Math.max(0.2, (buf.duration - skip) / rate);
     var g = ctx.createGain();
     var src = ctx.createBufferSource();
     src.buffer = buf;
     if (rate !== 1) src.playbackRate.value = rate;
 
     /* 长音合成音色（弦乐）走采样内置的无缝整周期循环；其余一律不循环 */
-    var lp = voiceLoopPlan(dur, noteLen, hold, buf._loopB > buf._loopA, pick.real);
+    var lp = voiceLoopPlan(playDur, noteLen, hold, buf._loopB > buf._loopA, pick.real);
     var looped = !!lp.loop;
     if (looped){
       src.loop = true;
       src.loopStart = (buf._loopA || 0) / buf.sampleRate;
       src.loopEnd = (buf._loopB || 0) / buf.sampleRate;
     }
-    if (!looped && !pick.real && hold > dur - 0.03) hold = Math.max(0.18, dur - 0.03);
+    if (!looped && !pick.real && hold > playDur - 0.03) hold = Math.max(0.18, playDur - 0.03);
 
     /* 有阻尼的收尾：按记谱时值 / 踏板保持（hold），再指数衰减。
        v0.33.0：音量逐级减弱来自「采样自身的指数衰减」（钢琴谐波各有衰减时间常数，高次泛音衰减更快），
        增益只在最后松键 / 抬踏板时按音高收尾（低音余振长、高音短）；真实样本撑过头时按包络淡出。 */
     var rel;
-    if (pedSus) rel = pedalReleaseOf(e.midi);
-    else rel = ((dur - hold) > 0.12) ? 0.28 : 0.12;
+    if (sustainedTb) rel = timbreReleaseOf(tb);
+    else if (pedSus) rel = pedalReleaseOf(e.midi);
+    else rel = ((playDur - hold) > 0.12) ? 0.28 : 0.12;
 
-    var envPlan = voiceEnvPlan(peak, hold, rel, pick.real, dur);
+    var envPlan = voiceEnvPlan(peak, hold, rel, pick.real, playDur, sustainedTb ? timbreAttackOf(tb, 0.014) : 0.006);
     envPlan.forEach(function(ev){
       var tt = st + ev[2];
       if (ev[0] === 'set') g.gain.setValueAtTime(ev[1], tt);
@@ -7660,7 +8168,7 @@ function playNoteSequence(opt){
     });
 
     src.connect(g); g.connect(e.hand === 2 ? gL : (e.hand === 1 ? gR : (e.midi >= HAND_SPLIT ? gR : gL)));
-    src.start(st);
+    if (skip > 0.001) src.start(st, skip); else src.start(st);
     var envEnd = envPlan[envPlan.length - 1][2];
     src.stop(st + Math.min(20, Math.max(envEnd, 0.2) + 0.06));
   }
@@ -7718,13 +8226,15 @@ function playNoteSequence(opt){
     }
     if (!(ab && synth.loop) && idx >= evs.length && ctx.currentTime > t0 + endAt + 0.6){
       if (synth.timer){ clearInterval(synth.timer); synth.timer = null }
-      if (synth.loop){
+      /* 听歌模式永远顺序放完（不跟主试听循环），这样列表/单曲/随机模式都由 listenOnEnded 统一接管 */
+      if (!inListen && synth.loop){
         stopAudio();
         var ltok2 = synth.loadToken;
         setTimeout(function(){ if (synth.loop && synth.loadToken === ltok2) playNoteSequence() }, 160);
         return;
       }
       stopAudio();
+      synth.endedNaturally = true;     /* 只有这一条路径算自然曲终，听歌模式据此切下一首 */
     }
   }
   pump();
@@ -10215,7 +10725,157 @@ function midiRenderActivity(){
     }
   }
   bleMidiPanelSchedule();
+  if (typeof midiFabLive === 'function') midiFabLive();
+  if (typeof midiExtRenderLatency === 'function') midiExtRenderLatency();
 }
+
+/* ---------- v0.80.0：全局常驻 MIDI 状态胶囊 + 按键检查 ----------
+   状态源与 #midiBar / #midiPanel 相同（midi / midi.ble / NATIVE_MIDI），所有页面与滚动位置都可见。 */
+var _midiFabTimer = null;
+function _midiFabModel(){
+  var ble = (midi && midi.ble) || {};
+  var connected = !!(midi && (midi.connected || ble.connected));
+  var busy = !!(midi && (midi.connecting || ble.connecting || ble.reconnecting || ble.restoring));
+  var err = (midi && midi.error) || ble.error || '';
+  var name = connected
+    ? ((ble.connected ? (ble.deviceName || '蓝牙 MIDI 键盘') : (midi.deviceName || (midi.input && midi.input.name) || 'MIDI 键盘')))
+    : '';
+  var way = '';
+  if (ble.connected) way = ble.native ? '蓝牙 MIDI（安卓原生）' : '蓝牙 MIDI（网页 BLE）';
+  else if (NATIVE_MIDI && NATIVE_MIDI.connected) way = NATIVE_MIDI.mode === 'usb' ? 'USB / 系统 MIDI（安卓原生）' : '蓝牙 MIDI（安卓原生）';
+  else if (connected) way = midi.transport === 'ble' ? '蓝牙 MIDI' : 'USB / 系统 MIDI（Web MIDI）';
+  var st = connected ? 'on' : (busy ? 'busy' : (err ? 'err' : 'off'));
+  var txt = connected ? ('MIDI 已连接 · ' + (name.length > 14 ? name.slice(0, 13) + '…' : name))
+          : busy ? (ble.reconnecting ? 'MIDI 重连中…' : (ble.restoring ? 'MIDI 恢复连接…' : 'MIDI 连接中…'))
+          : err ? 'MIDI 连接失败' : 'MIDI 未连接';
+  return { connected: connected, busy: busy, err: err, name: name, way: way, st: st, txt: txt };
+}
+function _midiFabAgo(ts){
+  if (!ts) return '';
+  var s = Math.max(0, (Date.now() - ts) / 1000);
+  if (s < 1.2) return '刚刚';
+  if (s < 60) return Math.floor(s) + ' 秒前';
+  if (s < 3600) return Math.floor(s / 60) + ' 分钟前';
+  return Math.floor(s / 3600) + ' 小时前';
+}
+function midiFabLive(){
+  var pop = document.getElementById('midiFabPop');
+  if (!pop || pop.hidden) return;
+  midiFabPopulate();
+}
+function midiFabPopulate(){
+  var m = _midiFabModel();
+  var set = function(id, t){ var e = document.getElementById(id); if (e) e.textContent = t; };
+  set('mfpBadge', m.connected ? '已连接' : (m.busy ? '连接中' : (m.err ? '失败' : '未连接')));
+  var bd = document.getElementById('mfpBadge');
+  if (bd){ bd.classList.toggle('on', m.st === 'on'); bd.classList.toggle('busy', m.st === 'busy'); bd.classList.toggle('err', m.st === 'err'); }
+  set('mfpDevice', m.name || '--');
+  set('mfpWay', m.way || '--');
+  var msgAt = (midi && midi.lastMsgAt) || 0;
+  set('mfpLast', m.connected ? (msgAt ? (_midiFabAgo(msgAt) + '（' + (midi.lastMsgKind || 'MIDI 消息') + '）') : '尚未收到信号') : '未连接');
+  var nt = (midi && midi.lastNote) != null
+    ? ((typeof noteName === 'function' ? noteName(midi.lastNote) : String(midi.lastNote)) + ' · 力度 ' + (midi.lastVel || 0))
+    : '';
+  set('mfpTest', m.connected ? (nt ? ('正常收到 ' + nt) : '等待按一下琴键…') : '连接后按几下琴键试试');
+  var lat = '--';
+  try {
+    var c = previewTapCtx();
+    if (c){
+      var b = (c.baseLatency || 0) * 1000, o = (c.outputLatency || 0) * 1000;
+      if (b || o) lat = '≈ ' + Math.round(b + o) + ' ms（不含系统/蓝牙）';
+    }
+  } catch(e){}
+  set('mfpLat', lat);
+  var warn = document.getElementById('mfpWarn');
+  if (warn){
+    var w = '';
+    if (!m.connected && !m.busy && !_nativeMidiAvailable() && !midiIsSecure()) w = '当前地址不是 HTTPS / localhost，浏览器不允许连接 MIDI 键盘。';
+    else if (!m.connected && !m.busy && midi.error) w = midi.error;
+    else if (!m.connected && !m.busy && midi.ble && midi.ble.error) w = midi.ble.error;
+    else if (m.connected && msgAt && (Date.now() - msgAt) > 30000) w = '已连接但 30 秒没收到按键信号；如果键盘没反应，请确认键盘没自动休眠，或重新检测 / 重连。';
+    warn.hidden = !w; warn.textContent = w;
+  }
+  var btn = document.getElementById('mfpConn');
+  if (btn){
+    btn.textContent = m.connected ? '重新检测' : (m.busy ? '连接中…' : '连接 MIDI');
+    btn.disabled = m.busy;
+  }
+  var detail = document.getElementById('mfpDetail');
+  if (detail) detail.hidden = !m.connected;
+}
+function midiFabRender(){
+  var fab = document.getElementById('midiFab');
+  if (!fab) return;
+  var supported = (typeof midiIsSupported === 'function' && midiIsSupported())
+               || (typeof bleMidiSupported === 'function' && bleMidiSupported())
+               || (typeof _nativeMidiAvailable === 'function' && _nativeMidiAvailable());
+  var m = _midiFabModel();
+  /* 支持 MIDI 的设备才显示常驻胶囊；不支持的环境隐藏，避免误导 */
+  if (!supported && !m.connected && !m.busy){ fab.hidden = true; var p0 = document.getElementById('midiFabPop'); if (p0) p0.hidden = true; return }
+  fab.hidden = false;
+  fab.classList.toggle('on', m.st === 'on');
+  fab.classList.toggle('busy', m.st === 'busy');
+  fab.classList.toggle('err', m.st === 'err');
+  var tx = document.getElementById('midiFabTxt'); if (tx) tx.textContent = m.txt;
+  var sig = document.getElementById('midiFabSig');
+  if (sig){
+    if (m.connected){
+      var msgAt = midi.lastMsgAt || 0;
+      var ago = msgAt ? _midiFabAgo(msgAt) : '';
+      sig.textContent = msgAt ? ('信号 ' + ago) : '等待按键';
+      sig.className = 'midi-fab-sig' + (msgAt ? ' live' : ' idle');
+      sig.title = msgAt ? ('最近一次收到 MIDI 信号：' + new Date(msgAt).toLocaleTimeString() + ' · ' + (midi.lastMsgKind || 'MIDI')) : '已连接，但还没收到按键信号';
+    } else { sig.textContent = ''; sig.className = 'midi-fab-sig' }
+  }
+  fab.title = m.txt + ' · 点击查看状态、最近信号与按键检查';
+  fab.setAttribute('aria-expanded', document.getElementById('midiFabPop') && !document.getElementById('midiFabPop').hidden ? 'true' : 'false');
+  midiFabPopulate();
+}
+function midiFabInit(){
+  var fab = document.getElementById('midiFab'), pop = document.getElementById('midiFabPop');
+  if (!fab || !pop || fab._bound) return;
+  fab._bound = true;
+  var close = function(){ pop.hidden = true; fab.setAttribute('aria-expanded', 'false'); };
+  fab.addEventListener('click', function(ev){
+    ev.preventDefault(); ev.stopPropagation();
+    var willOpen = pop.hidden;
+    pop.hidden = !willOpen;
+    fab.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+    if (willOpen) midiFabPopulate();
+  });
+  var x = document.getElementById('mfpClose'); if (x) x.addEventListener('click', function(ev){ ev.preventDefault(); close() });
+  document.addEventListener('pointerdown', function(ev){
+    if (pop.hidden) return;
+    if (ev.target && (fab.contains(ev.target) || pop.contains(ev.target))) return;
+    close();
+  });
+  document.addEventListener('keydown', function(ev){ if (ev.key === 'Escape' && !pop.hidden) close() });
+  var conn = document.getElementById('mfpConn');
+  if (conn) conn.addEventListener('click', function(ev){
+    ev.preventDefault();
+    try { if (typeof midiConnect === 'function') midiConnect(); } catch(e){}
+    midiFabPopulate();
+  });
+  var detail = document.getElementById('mfpDetail');
+  if (detail) detail.addEventListener('click', function(ev){
+    ev.preventDefault();
+    close();
+    try {
+      var bar = document.getElementById('midiBar'), ib = document.getElementById('midiInfoBtn');
+      if (bar && bar.scrollIntoView) bar.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      if (ib && typeof bleMidiPanelShow === 'function') bleMidiPanelShow(true);
+    } catch(e){}
+  });
+  if (!_midiFabTimer) _midiFabTimer = setInterval(function(){
+    var p = document.getElementById('midiFabPop');
+    if (p && !p.hidden) midiFabPopulate();
+    var s = document.getElementById('midiFabSig');
+    if (s && midi && midi.connected && midi.lastMsgAt) s.textContent = '信号 ' + _midiFabAgo(midi.lastMsgAt);
+  }, 1000);
+  midiFabRender();
+}
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', midiFabInit);
+else setTimeout(midiFabInit, 0);
 
 /* ---- MIDI 试音声部（v0.55.0）：按住即延音，松键收尾；多个音可同时响（和弦）；踏板踩下时松键不立即收尾 ---- */
 function midiVoiceCleanup(note, v){
@@ -10271,6 +10931,16 @@ function midiVoiceStart(note, vel){
   if (!ctx) return null;
   var tb = (typeof synth !== 'undefined' && synth && synth.timbre) || 'piano';
   var T = TIMBRES[tb] || TIMBRES.piano;
+  /* v0.80.0：MIDI 音色扩展开启时，缺锚点先异步补载；预载全部完成后任意 88 键都走真实采样。
+     先查 realBank 再决定是否生成合成兜底：加载中既不合成发声，也不白白构造几十 KB 的合成缓冲。 */
+  var aNeed = anchorMidi(note), realKey = tb + '|' + aNeed;
+  if (!realBank[realKey] && typeof midiExt !== 'undefined' && midiExt && midiExt.enabled && REAL_ON){
+    if (midiExt.failed && midiExt.failed[aNeed]) return null;
+    var preloading = !!(midiExt.loading && midiExt.timbre === tb);
+    if (!preloading) midiExtLoadOne(tb, aNeed, ctx);
+    /* 未加载完的键宁可暂时不发声并继续显示加载进度，也不静默用合成音顶替 */
+    return null;
+  }
   var pick = pickSample(ctx, T, tb, note);
   var buf = pick.buf, rate = pick.rate || 1;
   if (!buf) return null;
@@ -10434,6 +11104,7 @@ function midiRender(){
   midiRenderActivity();
   bleMidiPanelSchedule();
   if (typeof practice !== 'undefined' && practice && practice.on && typeof practiceRender === 'function') practiceRender();
+  if (typeof midiFabRender === 'function') midiFabRender();
 }
 
 /* 枚举/选择输入设备：优先保留当前还插着的设备；否则按上次选择（localStorage）/ 第一个设备 */
@@ -10522,9 +11193,21 @@ function midiConnect(){
 function midiHandleMessage(ev){
   var d = ev && ev.data;
   if (!d || d.length < 2) return;
+  midi.lastMsgAt = Date.now();
+  var st0 = d[0] & 0xF0, a0 = d[1] & 0x7F;
+  midi.lastMsgKind = (st0 === 0x90 && d.length > 2 && (d[2] & 0x7F) > 0) ? 'Note On'
+    : (st0 === 0x80 || (st0 === 0x90 && d.length > 2 && (d[2] & 0x7F) === 0)) ? 'Note Off'
+    : (st0 === 0xB0 && a0 === 64) ? '延音踏板' : 'MIDI 消息';
   var st = d[0] & 0xF0, ch = d[0] & 0x0F, a = d[1] & 0x7F, b = d.length > 2 ? (d[2] & 0x7F) : 0;
   if (ch === 9) return;                              /* 通道 10：鼓轨，不参与改音 / 跟练 */
-  if (st === 0x90 && b > 0){ midiNoteOn(a, b); return }
+  if (st === 0x90 && b > 0){
+    var _pt0 = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+    midiNoteOn(a, b);
+    var _pt1 = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+    midi.lastProcMs = Math.max(0, _pt1 - _pt0);
+    if (typeof midiExt !== 'undefined' && midiExt && midiExt.open && typeof midiExtRenderLatency === 'function') midiExtRenderLatency();
+    return;
+  }
   if (st === 0x80 || (st === 0x90 && b === 0)){ midiNoteOff(a); return }
   if (st === 0xB0){
     if (a === 64){ midiSetPedal(b >= 64); return }  /* v0.55.0：CC64 延音踏板：>=64 踩下，<64 抬起 */
@@ -10539,7 +11222,7 @@ function midiSetPedal(down){
     var keys = Object.keys(midi.pedalHeld || {});
     midi.pedalHeld = {};
     keys.forEach(function(k){
-      if (!(midi.held[k] > 0)) midiVoiceRelease(+k, 0.24);
+      if (!(midi.held[k] > 0)) midiVoiceRelease(+k, timbreIsSustained(synth.timbre) ? timbreReleaseOf(synth.timbre) : 0.24);
     });
   }
   midiPaintHeld();
@@ -10568,7 +11251,7 @@ function midiAdvanceTo(idx){
   editSel = { idxs: [idx], v: editSel.v || 1, bar: Math.floor((nn.start || 0) / barLenUnits()) };
   editCur = idx;
   if (nn.midi < kbdLo || nn.midi > kbdLo + 23){
-    kbdLo = Math.max(24, Math.min(84, Math.floor(nn.midi / 12) * 12 - 12));
+    kbdLo = fitKbdLoFor(nn.midi);
   }
   refreshEditor();
   if (typeof paintJpSel === 'function') paintJpSel();
@@ -10598,6 +11281,7 @@ function midiNoteOn(note, vel){
   midi.vels[note] = vel;
   midi.lastNote = note;
   midi.lastVel = vel;
+  midi.lastNoteAt = Date.now();
   function flushVisual(){
     /* v0.74.0：先出声、再刷新按键高亮 / 徽章，避免 DOM 查询挡在起音前面 */
     midiPaintHeld();
@@ -10643,10 +11327,10 @@ function midiNoteOff(note){
   if (midi.held[note] <= 0){
     delete midi.held[note];
     delete midi.vels[note];
-    if (midi.pedal){
-      midi.pedalHeld[note] = vv;                     /* 踏板踩着：松键不熄灭、不立刻收尾 */
+    if (midi.pedal && !timbreIsSustained(synth.timbre)){
+      midi.pedalHeld[note] = vv;                     /* 踏板踩着：松键不熄灭、不立刻收尾（持续型音色除外） */
     } else {
-      midiVoiceRelease(note, 0.18);
+      midiVoiceRelease(note, timbreIsSustained(synth.timbre) ? timbreReleaseOf(synth.timbre) : 0.18);
     }
   }
   midiPaintHeld();
@@ -11229,6 +11913,14 @@ function wfPreviewEvs(){
 
 function wfDrawIdle(){
   if (!wf.on) return;
+  if (wf.editOn){
+    if (!wfResize()){
+      if (!wf.retryT) wf.retryT = setTimeout(function(){ wf.retryT = 0; if (wf.on && wf.editOn) wfEditDraw() }, 180);
+      return;
+    }
+    wfEditDraw();
+    return;
+  }
   if (!wfResize()){
     /* 画布还没布局好（容器隐藏 / 刚开始加载）：稍后重试，直到量得到尺寸 */
     if (!wf.retryT) wf.retryT = setTimeout(function(){ wf.retryT = 0; if (wf.on && !synth.playing) wfDrawIdle() }, 180);
@@ -11265,6 +11957,7 @@ function wfOnScreen(){
 }
 function wfTick(rel){
   if (!wf.on) return;
+  if (wf.editOn) return;
   if (!wf.W && !wfResize()) return;
   if (wf.dirty){ wfResize(); wf.dirty = false; wf.lastRel = null; wf._visMs = null }
   if (!wf.evs.length){
@@ -11288,6 +11981,7 @@ function wfTick(rel){
 
 function wfSetOn(on, persist){
   wf.on = !!on;
+  if (!wf.on && wf.editOn) wfEditSet(false);
   var wrap = document.getElementById('wfWrap'), chk = document.getElementById('wfChk');
   if (wrap) wrap.classList.toggle('off', !wf.on);
   if (chk && chk.checked !== wf.on) chk.checked = wf.on;
@@ -11302,6 +11996,618 @@ function wfRender(){
   if (synth.playing) return;
   wfDrawIdle();
 }
+
+/* ---------- v0.80.0：瀑布流改谱模式（在瀑布流里选音 / 拖起音 / 拖时值 / 双击插音 / 批量设左右手） ---------- */
+wf.editOn = false; wf.editPps = 88; wf.editT0 = 0; wf.editDrag = null; wf.editPts = {};
+function wfEditBarBeats(){
+  var ts = state.timeSig || { beats: 4, unit: 4 };
+  return Math.max(1, (ts.beats || 4) * 4 / (ts.unit || 4));
+}
+function wfEditGeom(){
+  var cv = document.getElementById('wfCv');
+  if (!cv || !wfResize()) return null;
+  return { W: wf.W, H: wf.H, top: 24, bot: wf.H - 34, pps: wf.editPps, t0: wf.editT0, g: wf.geom };
+}
+function wfEditHands(){
+  var notes = state.notes || [];
+  try { return splitHands(notes, normHandSpan(state.handSpan || 12)) } catch (e) { return [] }
+}
+function wfEditRects(ge){
+  ge = ge || wfEditGeom(); if (!ge) return [];
+  var notes = state.notes || [], hs = wfEditHands();
+  var gsubV = gsub(), out = [];
+  for (var i = 0; i < notes.length; i++){
+    var n = notes[i], k = ge.g.keys[n.midi];
+    if (!k) continue;
+    var tb = n.start / gsubV, db = Math.max(1 / gsubV, n.dur / gsubV);
+    /* v0.80.0：改谱瀑布流与试听瀑布流同向 —— 靠底部琴键是较早时间，越往上越晚，音符自上而下掉落。
+       起音在矩形底边、结束在顶边，所以 y（顶边）= 结束时刻的位置，yBot = 起音时刻的位置。 */
+    var yBot = ge.bot - (tb - ge.t0) * ge.pps;
+    var h = Math.max(10, db * ge.pps);
+    var y = yBot - h;
+    if (y > ge.bot + 20 || y + h < ge.top - 20) continue;
+    var pad = k.white ? k.w * 0.07 : 0;
+    out.push({ idx: i, n: n, x: k.x + pad, y: y, yBot: yBot, w: k.w - pad * 2, h: h, white: !!k.white, hand: (hs[i] === 2 ? 2 : 1) });
+  }
+  out.sort(function(a, b){ return (a.white ? 0 : 1) - (b.white ? 0 : 1) || a.idx - b.idx });
+  return out;
+}
+/* v0.80.0：倚音在瀑布流改谱里也要看得见。
+   倚音不是独立音符，存在主音的 n.gr（MIDI 数组）里；之前改谱只遍历 state.notes，
+   所以谱面和试听瀑布流都有那个小倚音，改谱瀑布流却完全看不到。
+   这里给每个倚音算出紧贴主音下方（更早时间）的小条：虚线浅色 + 音符名，点击选中它的主音。 */
+function wfEditGraceRects(ge){
+  ge = ge || wfEditGeom(); if (!ge) return [];
+  var notes = state.notes || [], hs = wfEditHands();
+  var gsubV = gsub(), out = [];
+  for (var i = 0; i < notes.length; i++){
+    var n = notes[i];
+    if (!n.gr || !n.gr.length) continue;
+    var tb = n.start / gsubV, db = Math.max(1 / gsubV, n.dur / gsubV);
+    var yBot = ge.bot - (tb - ge.t0) * ge.pps;
+    if (yBot < ge.top - 30 || yBot > ge.bot + 30) continue;
+    var lead = Math.min(0.16, Math.max(0.08, db * 0.16));
+    var totalH = Math.max(11, lead * ge.pps);
+    var cnt = Math.min(3, n.gr.length), gap = 1.5;
+    var gh = Math.max(6.5, (totalH - (cnt - 1) * gap) / Math.max(1, cnt));
+    for (var gi = 0; gi < cnt; gi++){
+      var gm = n.gr[gi], gk = ge.g.keys[gm];
+      if (!gk) continue;
+      /* 越早的倚音越靠下（靠近底部琴键）；最后一个紧贴主音起音点下方 */
+      var gy = yBot + 2 + (cnt - 1 - gi) * (gh + gap);
+      if (gy > ge.bot + 20 || gy + gh < ge.top - 20) continue;
+      var gpad = gk.white ? gk.w * 0.10 : gk.w * 0.04;
+      out.push({ idx: i, gi: gi, note: n, midi: gm, x: gk.x + gpad, y: gy, yBot: gy + gh,
+                 w: gk.w - gpad * 2, h: gh, white: !!gk.white, hand: (hs[i] === 2 ? 2 : 1) });
+    }
+  }
+  return out;
+}
+function wfEditHit(x, y){
+  var ge = wfEditGeom();
+  /* v0.80.0：倚音小条也能点——它挂在主音的 n.gr 上，点中按主音选中（不单独改音高，和谱面/试听同源） */
+  var grs = wfEditGraceRects(ge);
+  for (var gi = grs.length - 1; gi >= 0; gi--){
+    var g0 = grs[gi];
+    if (x >= g0.x - 2 && x <= g0.x + g0.w + 2 && y >= g0.y - 2 && y <= g0.y + g0.h + 2){
+      var rs0 = wfEditRects(ge), main = null;
+      for (var k0 = 0; k0 < rs0.length; k0++) if (rs0[k0].idx === g0.idx){ main = rs0[k0]; break; }
+      if (!main) main = { idx: g0.idx, n: g0.note, x: g0.x, y: g0.y, yBot: g0.yBot, w: g0.w, h: g0.h, white: g0.white, hand: g0.hand };
+      return { r: main, edge: 'start' };
+    }
+  }
+  var rs = wfEditRects(ge);
+  for (var i = rs.length - 1; i >= 0; i--){
+    var r = rs[i];
+    if (x >= r.x - 2 && x <= r.x + r.w + 2 && y >= r.y - 2 && y <= r.y + r.h + 2){
+      /* 新方向：矩形顶边是结束/时值手柄，下部（含底边起音）拖动整体平移 */
+      return { r: r, edge: (y <= r.y + Math.min(7, r.h * 0.35)) ? 'dur' : 'start' };
+    }
+  }
+  return null;
+}
+function wfEditKeyAt(x){
+  var g = wf.geom; if (!g) return -1;
+  var best = -1, bw = 1e9;
+  for (var m = VKB_LO; m <= VKB_HI; m++){
+    var k = g.keys[m]; if (!k) continue;
+    if (x >= k.x && x <= k.x + k.w){
+      if (!k.white){ if (k.w < bw){ bw = k.w; best = m } }
+      else if (best < 0 || wf.geom.keys[best] && !wf.geom.keys[best].white){ if (best < 0) best = m }
+    }
+  }
+  if (best >= 0) return best;
+  /* 落在白键缝隙时找最近键 */
+  var md = 1e9;
+  for (var m2 = VKB_LO; m2 <= VKB_HI; m2++){
+    var k2 = g.keys[m2]; if (!k2) continue;
+    var d = Math.abs(x - (k2.x + k2.w / 2));
+    if (d < md){ md = d; best = m2 }
+  }
+  return best;
+}
+function wfEditInfo(){
+  var el = document.getElementById('wfEditInfo'); if (!el) return;
+  var xs = selIdxs();
+  var barBeats = wfEditBarBeats(), span = (wf.H ? (wf.H - 58) / wf.editPps : 8);
+  var bLo = Math.floor(wf.editT0 / barBeats) + 1, bHi = Math.floor((wf.editT0 + span) / barBeats) + 1;
+  var vis = '时间轴：第 ' + bLo + (bHi > bLo ? ('–' + bHi) : '') + ' 小节（下方早 · 上方晚）· 每次滚动 ' + span.toFixed(1) + ' 拍';
+  if (!xs.length){ el.textContent = '点音符选中 · 拖音符改起音 · 拖下边缘改时值 · 双击空白插音 · 滚轮缩放 · ' + vis; return; }
+  var hs = wfEditHands();
+  var base = state.notes[xs[0]];
+  var hd = (parseInt(base.fixHand, 10) === 1) ? '右手（手动）' : (parseInt(base.fixHand, 10) === 2 ? '左手（手动）' : ('自动 ' + (hs[xs[0]] === 2 ? '左手' : '右手')));
+  var grTxt = (base.gr && base.gr.length) ? (' · 倚音 ' + base.gr.map(function(m){ return noteName(m) }).join(' ')) : '';
+  var pre = xs.length > 1 ? ('已选 ' + xs.length + ' 个音 · ') : '';
+  el.textContent = pre + (xs.length === 1 ? ('第 ' + (Math.floor(base.start / barLenUnits()) + 1) + ' 小节 · ' + noteName(base.midi) + ' · 时值 ' + durLabel(base.dur) + ' · ' + hd + grTxt + ' · ') : '') + (wf.editBoxMode ? '框选模式：拖框选多个音 · ' : 'Shift+点可多选 · ') + vis;
+}
+function wfEditDraw(){
+  if (!wf.editOn) return;
+  var ge = wfEditGeom(); if (!ge) return;
+  var c = wf.ctx, W = ge.W, H = ge.H, top = ge.top, bot = ge.bot, pps = ge.pps, t0 = ge.t0, g = ge.g;
+  c.setTransform(wf.dpr, 0, 0, wf.dpr, 0, 0);
+  c.globalAlpha = 1; c.globalCompositeOperation = 'source-over';
+  c.fillStyle = '#0A1526'; c.fillRect(0, 0, W, H);
+  var barBeats = wfEditBarBeats(), visBeats = (bot - top) / pps;
+  /* 新方向：t0 是最底部的较早时间，越往画布上方时间越晚（与试听瀑布流同向） */
+  var b0 = Math.max(0, Math.floor(t0 / barBeats)), b1 = Math.floor((t0 + visBeats) / barBeats) + 1;
+  var beatPx = pps, gsubV = gsub();
+  c.font = '10px system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif';
+  c.textAlign = 'left'; c.textBaseline = 'middle';
+  /* 拍线 / 小节线 + 小节号：每个小节的时间区间在它下边界线的上方 */
+  for (var b = b0; b <= b1; b++){
+    var yy = bot - (b * barBeats - t0) * pps;
+    if (yy >= top - 2 && yy <= bot + 2){
+      c.strokeStyle = 'rgba(140,190,255,.22)'; c.lineWidth = 1;
+      c.beginPath(); c.moveTo(0, Math.round(yy) + 0.5); c.lineTo(W, Math.round(yy) + 0.5); c.stroke();
+      c.fillStyle = '#6C88B4'; c.fillText('第 ' + (b + 1) + ' 小节', 4, Math.max(top + 8, yy - 8));
+    }
+    for (var s = 1; s < barBeats; s++){
+      var yb = bot - (b * barBeats + s - t0) * pps;
+      if (yb < top || yb > bot) continue;
+      c.strokeStyle = 'rgba(110,150,210,.08)'; c.lineWidth = 1;
+      c.beginPath(); c.moveTo(0, Math.round(yb) + 0.5); c.lineTo(W, Math.round(yb) + 0.5); c.stroke();
+    }
+  }
+  /* 竖向八度 C 线 */
+  for (var mC = 24; mC <= 108; mC += 12){
+    var kc = g.keys[mC]; if (!kc) continue;
+    c.strokeStyle = 'rgba(120,170,230,.06)'; c.beginPath(); c.moveTo(kc.x + 0.5, top); c.lineTo(kc.x + 0.5, bot); c.stroke();
+  }
+  /* 音符块 */
+  var rs = wfEditRects(ge), selMap = {};
+  selIdxs().forEach(function(i){ selMap[i] = 1 });
+  for (var pass = 0; pass < 2; pass++){
+    for (var i = 0; i < rs.length; i++){
+      var r = rs[i]; if ((r.white ? 0 : 1) !== pass) continue;
+      var isSel = !!selMap[r.idx];
+      if (r.y > bot + 40 || r.y + r.h < top - 20) continue;
+      var grd = c.createLinearGradient(0, r.y, 0, r.y + r.h);
+      if (r.hand === 2){ grd.addColorStop(0, '#7FB1FF'); grd.addColorStop(0.45, '#5B95F0'); grd.addColorStop(1, '#3B76D8'); }
+      else { grd.addColorStop(0, '#7BF0D8'); grd.addColorStop(0.45, '#3FD4B5'); grd.addColorStop(1, '#1E9E88'); }
+      c.fillStyle = grd;
+      wfRR(c, r.x, r.y, r.w, r.h, Math.min(6, r.w * 0.28));
+      c.fill();
+      c.strokeStyle = isSel ? '#FFFFFF' : 'rgba(6,18,32,.55)';
+      c.lineWidth = isSel ? 2.4 : 1; c.stroke();
+      if (isSel){
+        /* 新方向：顶边（结束时刻）是改时值手柄，白条画在顶边 */
+        c.fillStyle = 'rgba(255,255,255,.9)';
+        wfRR(c, r.x + 2, Math.min(bot - 4, r.y + 1), r.w - 4, 4, 2); c.fill();
+        c.strokeStyle = 'rgba(255,255,255,.28)'; c.lineWidth = 1;
+        c.strokeRect(Math.round(r.x) + 0.5, Math.round(r.y) + 0.5, Math.round(r.w) - 1, Math.round(r.h) - 1);
+        var nsel = state.notes[r.idx];
+        if (nsel && nsel.fixHand){ c.fillStyle = '#fff'; c.font = '700 9px system-ui'; c.textAlign = 'center'; c.fillText(nsel.fixHand === 1 ? 'R' : 'L', r.x + r.w / 2, Math.min(bot - 8, r.y + 13)); }
+      }
+      if (r.w >= 20 && r.h >= 13){
+        c.fillStyle = 'rgba(4,16,28,.78)';
+        c.font = (isSel ? '700 ' : '600 ') + Math.min(11, Math.max(9, r.w * 0.22)) + 'px system-ui, -apple-system, "Microsoft YaHei", sans-serif';
+        c.textAlign = 'center'; c.textBaseline = 'middle';
+        var txt = noteName(r.n.midi);
+        c.save(); c.beginPath(); c.rect(r.x + 1, Math.max(top, r.y + (isSel ? 5 : 1)), r.w - 2, Math.max(8, r.h - (isSel ? 6 : 2))); c.clip();
+        c.fillText(txt, r.x + r.w / 2, r.y + r.h / 2 + 1);
+        c.restore();
+      }
+    }
+  }
+  /* 倚音小条：挂在主音下方（更早时间），虚线浅色 + 音名，选中主音时一起高亮 */
+  var grs = wfEditGraceRects(ge);
+  for (var gidx = 0; gidx < grs.length; gidx++){
+    var g0 = grs[gidx], gsel = !!selMap[g0.idx];
+    var ggrd = c.createLinearGradient(0, g0.y, 0, g0.y + g0.h);
+    if (g0.hand === 2){ ggrd.addColorStop(0, 'rgba(127,177,255,.82)'); ggrd.addColorStop(1, 'rgba(59,118,216,.82)'); }
+    else { ggrd.addColorStop(0, 'rgba(123,240,216,.82)'); ggrd.addColorStop(1, 'rgba(30,158,136,.82)'); }
+    c.fillStyle = ggrd;
+    wfRR(c, g0.x, g0.y, g0.w, g0.h, Math.min(4, g0.w * 0.25)); c.fill();
+    c.setLineDash(gsel ? [4, 2] : [2.5, 2]);
+    c.strokeStyle = gsel ? '#FFFFFF' : (g0.hand === 2 ? 'rgba(200,226,255,.98)' : 'rgba(200,255,242,.98)');
+    c.lineWidth = gsel ? 2 : 1.2;
+    wfRR(c, g0.x + 0.5, g0.y + 0.5, g0.w - 1, g0.h - 1, Math.min(4, g0.w * 0.24)); c.stroke();
+    c.setLineDash([]);
+    if (g0.w >= 13 && g0.h >= 8){
+      c.fillStyle = 'rgba(4,16,28,.88)';
+      c.font = '700 ' + Math.min(8.5, Math.max(7.5, g0.h * 0.78)) + 'px system-ui, -apple-system, "Microsoft YaHei", sans-serif';
+      c.textAlign = 'center'; c.textBaseline = 'middle';
+      c.save(); c.beginPath(); c.rect(g0.x, g0.y, g0.w, g0.h); c.clip();
+      c.fillText(noteName(g0.midi), g0.x + g0.w / 2, g0.y + g0.h / 2 + 0.5);
+      c.restore();
+    }
+  }
+  /* 框选矩形 */
+  if (wf.editBox){
+    var bxr = wf.editBox;
+    var bxx = Math.min(bxr.x0, bxr.x1), byy = Math.min(bxr.y0, bxr.y1);
+    var bxw = Math.abs(bxr.x1 - bxr.x0), bxh = Math.abs(bxr.y1 - bxr.y0);
+    c.fillStyle = 'rgba(91,123,234,.18)';
+    c.fillRect(bxx, Math.max(top, byy), bxw, Math.max(0, Math.min(bot, byy + bxh) - Math.max(top, byy)));
+    c.strokeStyle = '#9DB8FF'; c.lineWidth = 1.2;
+    c.setLineDash([4, 3]);
+    c.strokeRect(bxx + 0.5, Math.max(top, byy) + 0.5, bxw, Math.max(0, Math.min(bot, byy + bxh) - Math.max(top, byy)));
+    c.setLineDash([]);
+  }
+  /* 底部迷你 88 键条（标出选中音高） */
+  var ky = H - 30, kh = 24;
+  c.fillStyle = '#0E1C30'; c.fillRect(0, H - 34, W, 34);
+  for (var mw = VKB_LO; mw <= VKB_HI; mw++){
+    var kw = g.keys[mw]; if (!kw || !kw.white) continue;
+    c.fillStyle = 'rgba(226,238,252,.9)'; c.fillRect(kw.x + 0.5, ky, kw.w - 1, kh);
+    c.strokeStyle = 'rgba(20,40,64,.35)'; c.lineWidth = 1; c.strokeRect(kw.x + 0.5, ky + 0.5, kw.w - 1, kh - 1);
+  }
+  for (var mb = VKB_LO; mb <= VKB_HI; mb++){
+    var kb = g.keys[mb]; if (!kb || kb.white) continue;
+    var litB = false;
+    for (var si = 0; si < rs.length; si++) if (rs[si].n.midi === mb && selMap[rs[si].idx]){ litB = true; break }
+    c.fillStyle = litB ? '#6FE3C4' : '#091321'; c.fillRect(kb.x, ky, kb.w, kh * 0.62);
+  }
+  for (var sw = 0; sw < rs.length; sw++){
+    if (!selMap[rs[sw].idx]) continue;
+    var m2 = rs[sw].n.midi, ks = g.keys[m2]; if (!ks) continue;
+    if (ks.white){ c.fillStyle = 'rgba(62,212,181,.75)'; c.fillRect(ks.x + 1, ky + 1, ks.w - 2, kh - 2); }
+  }
+  /* 顶栏提示 */
+  c.fillStyle = 'rgba(10,21,38,.92)'; c.fillRect(0, 0, W, top);
+  c.fillStyle = '#8FB8EA'; c.textAlign = 'left'; c.textBaseline = 'middle';
+  c.font = '600 11px system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif';
+  c.fillText('瀑布流改谱 · 自上而下掉落（下方早 · 上方晚）· 拖音符移动 · 拖上沿改时值 · 虚线小条=倚音 · 滚轮缩放 · Shift+滚轮翻页', 8, top / 2 + 0.5);
+  /* 时间轴右侧：底部最早小节 ~ 顶部最晚小节 */
+  c.textAlign = 'right'; c.fillStyle = '#6C88B4';
+  var bHeadLo = Math.floor(t0 / barBeats) + 1, bHeadHi = Math.floor((t0 + (bot - top) / pps) / barBeats) + 1;
+  c.fillText('第 ' + bHeadLo + (bHeadHi > bHeadLo ? ('–' + bHeadHi) : '') + ' 小节', W - 8, top / 2 + 0.5);
+  wfEditInfo();
+}
+function wfEditClampT0(t0){
+  var span = (wf.H ? (wf.H - 58) / wf.editPps : 8);
+  var maxT = Math.max(0, ((state.notes && state.notes.length) ? Math.max.apply(null, state.notes.map(function(n){ return (n.start + n.dur) / gsub() })) : 0) + span * 0.4);
+  return Math.max(0, Math.min(maxT, t0));
+}
+function wfEditScrollToSel(){
+  var xs = selIdxs();
+  if (!xs.length) return;
+  var n = state.notes[xs[0]], span = (wf.H ? (wf.H - 58) / wf.editPps : 8);
+  /* 新方向：选中的音放在画布偏下（靠近底部琴键），上方留给后续要掉下来的音 */
+  wf.editT0 = wfEditClampT0((n.start / gsub()) - span * 0.65);
+}
+function wfEditSet(on){
+  on = !!on;
+  wf.editOn = on;
+  wf.editBoxMode = false; wf.editBox = null;
+  var bar = document.getElementById('wfEditBar'), btn = document.getElementById('wfEditBtn'), cv = document.getElementById('wfCv'), bx = document.getElementById('wfEBox');
+  if (bar) bar.hidden = !on;
+  if (cv) cv.classList.toggle('editing', on);
+  if (bx){ bx.classList.remove('on'); bx.textContent = '框选' }
+  if (btn) btn.textContent = on ? '退出瀑布流改谱' : '瀑布流改谱';
+  if (on){
+    try { stopAudio() } catch (e) {}
+    if (document.getElementById('wfWrap')) document.getElementById('wfWrap').classList.remove('off');
+    wf.on = true; wf.dirty = true;
+    if (wfResize()) wfEditScrollToSel();
+    wfEditDraw();
+  } else {
+    wf.editDrag = null; wf.editPts = {};
+    try { wfDrawIdle() } catch (e2) {}
+  }
+}
+function wfEditZoom(factor, anchorY){
+  var ge = wfEditGeom(); if (!ge) return;
+  var np = Math.max(28, Math.min(340, wf.editPps * factor));
+  if (np === wf.editPps){ wfEditDraw(); return; }
+  var y = (anchorY != null) ? anchorY : (ge.top + ge.bot) / 2;
+  /* 新方向：指针下对应的时间 = t0 + (bot - y) / pps */
+  var beatAt = wf.editT0 + (ge.bot - y) / wf.editPps;
+  wf.editPps = np;
+  wf.editT0 = wfEditClampT0(beatAt - (ge.bot - y) / np);
+  wfEditDraw();
+}
+(function(){
+  function bind(){
+    var cv = document.getElementById('wfCv'), btn = document.getElementById('wfEditBtn');
+    if (!cv || cv._wfEditBound) return;
+    cv._wfEditBound = 1;
+    if (btn && !btn._wfEditBound){ btn._wfEditBound = 1; btn.addEventListener('click', function(ev){ ev.preventDefault(); wfEditSet(!wf.editOn) }) }
+    function on(id, fn){
+      var el = document.getElementById(id);
+      if (el && !el._wfEditBound){ el._wfEditBound = 1; el.addEventListener('click', function(ev){ ev.preventDefault(); fn() }) }
+    }
+    on('wfEditExit', function(){ wfEditSet(false) });
+    on('wfEZoomIn', function(){ wfEditZoom(1.25) });
+    on('wfEZoomOut', function(){ wfEditZoom(0.8) });
+    on('wfEPrev', function(){ var ge = wfEditGeom(); if (ge){ wf.editT0 = wfEditClampT0(wf.editT0 - (ge.bot - ge.top) / ge.pps * 0.8); wfEditDraw() } });
+    on('wfENext', function(){ var ge = wfEditGeom(); if (ge){ wf.editT0 = wfEditClampT0(wf.editT0 + (ge.bot - ge.top) / ge.pps * 0.8); wfEditDraw() } });
+    on('wfEHandR', function(){ if (!selIdxs().length) return; doEdit(selIdxs().length > 1 ? 'batch:hand1' : 'hand:1'); wfEditDraw() });
+    on('wfEHandL', function(){ if (!selIdxs().length) return; doEdit(selIdxs().length > 1 ? 'batch:hand2' : 'hand:2'); wfEditDraw() });
+    on('wfEHandAuto', function(){ if (!selIdxs().length) return; doEdit(selIdxs().length > 1 ? 'batch:hand0' : 'hand:0'); wfEditDraw() });
+    on('wfEBox', function(){
+      wf.editBoxMode = !wf.editBoxMode;
+      wf.editBox = null;
+      var bx = document.getElementById('wfEBox');
+      if (bx){ bx.classList.toggle('on', wf.editBoxMode); bx.textContent = wf.editBoxMode ? '框选中…' : '框选'; }
+      wfEditDraw();
+    });
+    on('wfEDurPlus', function(){ if (!selIdxs().length) return; doEdit(selIdxs().length > 1 ? 'batch:dur2' : 'dur:2'); wfEditDraw() });
+    on('wfEDurMinus', function(){ if (!selIdxs().length) return; doEdit(selIdxs().length > 1 ? 'batch:durHalf' : 'dur:0.5'); wfEditDraw() });
+    on('wfEDel', function(){ if (!selIdxs().length) return; doEdit('del'); setTimeout(function(){ if (wf.editOn) wfEditDraw() }, 20) });
+
+    function pt(cv, ev){
+      var r = cv.getBoundingClientRect();
+      return { x: ev.clientX - r.left, y: ev.clientY - r.top };
+    }
+    function groupKeyOf(i){
+      var n = state.notes[i]; if (!n) return '';
+      if (n.trip) return 'trip|' + n.trip + '|' + (n.tb || 0) + '|' + (n.voice || 0);
+      if (n.tupl) return 'tupl|' + n.tupl + '|' + (n.tb || 0) + '|' + (n.voice || 0);
+      return '';
+    }
+    function clearGroupOf(i){
+      var k = groupKeyOf(i); if (!k) return;
+      for (var j = 0; j < state.notes.length; j++){
+        if (groupKeyOf(j) === k){ delete state.notes[j].trip; delete state.notes[j].tupl; delete state.notes[j].tpos; delete state.notes[j].tb; }
+      }
+    }
+    function beginHitDrag(hit, dr){
+      var idx = hit.r.idx;
+      var cur = selIdxs();
+      if (cur.indexOf(idx) < 0 || cur.length <= 1){
+        editSel = { idxs: [idx], v: 1, bar: Math.floor((state.notes[idx].start || 0) / barLenUnits()) };
+      }
+      editCur = idx;
+      var sels = selIdxs();
+      /* 拖起音时，三连音 / 五连音 / 七连音整组一起平移，避免组内成员散架 */
+      if (hit.edge === 'start'){
+        var chosen = {}; sels.forEach(function(i){ chosen[i] = 1 });
+        sels.slice().forEach(function(i){
+          var gk = groupKeyOf(i);
+          if (!gk) return;
+          state.notes.forEach(function(n2, j){ if (j !== i && groupKeyOf(j) === gk) chosen[j] = 1 });
+        });
+        var expanded = Object.keys(chosen).map(Number);
+        if (expanded.length > sels.length){
+          sels = expanded;
+          editSel = { idxs: expanded, v: expanded.length, bar: Math.floor((state.notes[idx].start || 0) / barLenUnits()) };
+        }
+      }
+      var orig = {};
+      sels.forEach(function(i){ orig[i] = { start: state.notes[i].start, dur: state.notes[i].dur, tb: state.notes[i].tb } });
+      dr.mode = hit.edge; dr.idx = idx; dr.orig = orig; dr.moved = false; dr.snapped = false;
+      refreshEditor();
+    }
+    function openEditorForPointer(ev){
+      var posX = Math.max(8, Math.min(window.innerWidth - 320, ev.clientX - 150));
+      var posY = Math.max(8, Math.min(window.innerHeight - 420, ev.clientY + 18));
+      try { showNoteEditor(posX, posY) } catch (e) {}
+    }
+    cv.addEventListener('wheel', function(ev){
+      if (!wf.editOn) return;
+      ev.preventDefault();
+      var p = pt(cv, ev);
+      if (ev.shiftKey){
+        var ge = wfEditGeom(); if (!ge) return;
+        var span = (ge.bot - ge.top) / ge.pps;
+        wf.editT0 = wfEditClampT0(wf.editT0 + (ev.deltaY > 0 ? 0.2 : -0.2) * span);
+        wfEditDraw();
+      } else {
+        wfEditZoom(Math.exp(-ev.deltaY * 0.0015), p.y);
+      }
+    }, { passive: false });
+    cv.addEventListener('pointerdown', function(ev){
+      if (!wf.editOn) return;
+      if (ev.button != null && ev.button !== 0) return;
+      try { cv.setPointerCapture(ev.pointerId) } catch (e) {}
+      var p = pt(cv, ev);
+      wf.editPts[ev.pointerId] = { x: p.x, y: p.y };
+      var ids = Object.keys(wf.editPts);
+      if (ids.length === 2){
+        var a = wf.editPts[ids[0]], b = wf.editPts[ids[1]];
+        wf.editPinch = { d: Math.max(10, Math.hypot(a.x - b.x, a.y - b.y)), pps: wf.editPps, t0: wf.editT0, my: (a.y + b.y) / 2, cx: (a.x + b.x) / 2 };
+        wf.editDrag = null;
+        return;
+      }
+      if (ids.length > 2) return;
+      var ge = wfEditGeom(); if (!ge) return;
+      if (p.y < ge.top || p.y > ge.bot){ wf.editDrag = { mode: 'none' }; return }
+      var hit = wfEditHit(p.x, p.y);
+      if (hit){
+        var idx = hit.r.idx;
+        var nowMulti = ev.shiftKey || ev.ctrlKey || ev.metaKey;
+        var cur = (editSel && editSel.idxs) ? editSel.idxs.slice() : [];
+        if (nowMulti){
+          var pos = cur.indexOf(idx);
+          if (pos >= 0 && hit.edge === 'start' && !ev.altKey) cur.splice(pos, 1); else if (pos < 0) cur.push(idx);
+          editSel = cur.length ? { idxs: cur, v: cur.length, bar: Math.floor((state.notes[idx].start || 0) / barLenUnits()) } : null;
+          editCur = idx;
+          wf.editDrag = { mode: 'select', idx: idx };
+          refreshEditor(); wfEditDraw();
+          return;
+        }
+        var drH = { mode: 'pending', idx: idx, x0: p.x, y0: p.y, downX: ev.clientX, downY: ev.clientY, hit: hit, timer: null };
+        wf.editDrag = drH;
+        if (ev.pointerType === 'touch' || ev.pointerType === 'pen'){
+          /* 手机/触屏：先点选，长按 260ms 才进入拖动，避免和页面滚动/误触打架 */
+          drH.timer = setTimeout(function(){
+            if (wf.editDrag !== drH || !wf.editOn) return;
+            drH.timer = null;
+            beginHitDrag(hit, drH);
+            wfEditDraw();
+            try { if (navigator.vibrate) navigator.vibrate(8) } catch (e) {}
+          }, 260);
+          wfEditDraw();
+        } else {
+          beginHitDrag(hit, drH);
+          wfEditDraw();
+        }
+        return;
+      }
+      var drE = { mode: wf.editBoxMode ? 'box' : 'empty', y0: p.y, x0: p.x, downX: ev.clientX, downY: ev.clientY };
+      if (wf.editBoxMode) wf.editBox = { x0: p.x, y0: p.y, x1: p.x, y1: p.y };
+      wf.editDrag = drE;
+      if (wf.editBoxMode) wfEditDraw();
+    });
+    cv.addEventListener('pointermove', function(ev){
+      if (!wf.editOn) return;
+      var p = pt(cv, ev);
+      if (wf.editPts[ev.pointerId]) wf.editPts[ev.pointerId] = { x: p.x, y: p.y };
+      if (wf.editPinch && Object.keys(wf.editPts).length >= 2){
+        var ge0 = wfEditGeom(); if (!ge0) return;
+        var ids = Object.keys(wf.editPts), a = wf.editPts[ids[0]], b = wf.editPts[ids[1]];
+        var d = Math.max(10, Math.hypot(a.x - b.x, a.y - b.y));
+        var np = Math.max(28, Math.min(340, wf.editPinch.pps * d / wf.editPinch.d));
+        var beatMid = wf.editPinch.t0 + (ge0.bot - wf.editPinch.my) / wf.editPinch.pps;
+        var cym = (a.y + b.y) / 2;
+        wf.editPps = np;
+        wf.editT0 = wfEditClampT0(beatMid - (ge0.bot - cym) / np);
+        wfEditDraw();
+        return;
+      }
+      var dr = wf.editDrag; if (!dr || dr.mode === 'none' || dr.mode === 'select') return;
+      if (dr.mode === 'pending'){
+        if (dr.timer && (Math.abs(p.x - dr.x0) > 8 || Math.abs(p.y - dr.y0) > 8)){
+          clearTimeout(dr.timer); dr.timer = null;
+          dr.mode = 'empty'; dr.y0 = p.y; dr.x0 = p.x; dr.downX = ev.clientX; dr.downY = ev.clientY;
+        } else return;
+      }
+      var ge = wfEditGeom(); if (!ge) return;
+      if (dr.mode === 'box'){
+        wf.editBox = { x0: dr.x0, y0: dr.y0, x1: p.x, y1: p.y };
+        wfEditDraw();
+        return;
+      }
+      if (dr.mode === 'empty'){
+        var dy = p.y - dr.y0;
+        if (Math.abs(dy) > 6){
+          /* 新方向：把画面往下拖 = 看更晚（上方）；t0 增大内容下移 */
+          wf.editT0 = wfEditClampT0(wf.editT0 + dy / ge.pps);
+          dr.y0 = p.y; wfEditDraw();
+        }
+        return;
+      }
+      var ddy = p.y - dr.y0;
+      if (!dr.moved){
+        if (Math.abs(ddy) < 3 && Math.abs(p.x - dr.x0) < 4) return;
+        dr.moved = true;
+        snapshot();
+      }
+      var gsubV = gsub();
+      if (!dr.snapped){
+        dr.snapped = true;
+        if (dr.mode === 'dur') clearGroupOf(dr.idx);
+      }
+      /* 新方向：画布越往下时间越早，所以往下拖 / 往下拉 = 时间减少；往上拖 = 时间增加 */
+      var deltaBeats = -ddy / ge.pps;
+      var deltaUnits = Math.round(deltaBeats * gsubV);
+      if (dr.mode === 'start'){
+        for (var i in dr.orig){ var ns = Math.max(0, Math.round(dr.orig[i].start + deltaUnits)); var n = state.notes[i]; if (!n) continue; var diff = ns - dr.orig[i].start; n.start = ns; if (dr.orig[i].tb != null) n.tb = dr.orig[i].tb + diff; }
+        dr.snapUnits = deltaUnits;
+      } else if (dr.mode === 'dur'){
+        var idx = dr.idx, nn = state.notes[idx]; if (!nn) return;
+        var nd = Math.max(1, Math.round(dr.orig[idx].dur + deltaUnits));
+        nn.dur = nd;  /* 断组处理已在第一次移动时 clearGroupOf 完成 */
+      }
+      wfEditDraw();
+    });
+    function endPointer(ev){
+      if (!wf.editOn) return;
+      var p = pt(cv, ev);
+      delete wf.editPts[ev.pointerId];
+      if (wf.editPinch){ if (Object.keys(wf.editPts).length < 2) wf.editPinch = null; return; }
+      var dr = wf.editDrag; wf.editDrag = null; if (!dr) return;
+      if (dr.timer){ clearTimeout(dr.timer); dr.timer = null; }
+      if (dr.mode === 'none' || dr.mode === 'select') return;
+      if (dr.mode === 'pending'){
+        var hitP = dr.hit;
+        if (hitP){
+          editSel = { idxs: [hitP.r.idx], v: 1, bar: Math.floor((state.notes[hitP.r.idx].start || 0) / barLenUnits()) };
+          editCur = hitP.r.idx;
+          refreshEditor();
+          openEditorForPointer(ev);
+        }
+        wfEditDraw();
+        return;
+      }
+      if (dr.mode === 'box'){
+        wf.editBox = null;
+        var geB = wfEditGeom();
+        if (geB){
+          var x1 = Math.min(dr.x0, p.x), x2 = Math.max(dr.x0, p.x);
+          var y1 = Math.max(geB.top, Math.min(dr.y0, p.y)), y2 = Math.min(geB.bot, Math.max(dr.y0, p.y));
+          var picked = [];
+          if (x2 - x1 > 3 && y2 - y1 > 3){
+            var rrs = wfEditRects(geB);
+            rrs.forEach(function(r){
+              if (r.x + r.w >= x1 && r.x <= x2 && r.y + r.h >= y1 && r.y <= y2){
+                if (picked.indexOf(r.idx) < 0) picked.push(r.idx);
+              }
+            });
+          }
+          if (picked.length){
+            editSel = { idxs: picked, v: picked.length, bar: Math.floor((state.notes[picked[0]].start || 0) / barLenUnits()) };
+            editCur = picked[0];
+            try { toastEdit('框选到 ' + picked.length + ' 个音，可批量设右手 / 左手 / 自动分') } catch (e) {}
+          } else {
+            editSel = null; editCur = -1;
+          }
+          refreshEditor();
+        }
+        wfEditDraw();
+        return;
+      }
+      if (dr.mode === 'empty'){
+        var ge = wfEditGeom(); if (!ge) return;
+        var mx = Math.abs(ev.clientX - dr.downX), mdy = Math.abs(ev.clientY - dr.downY);
+        if (mx < 5 && mdy < 5){
+          /* 点空白：清空选择 */
+          editSel = null; editCur = -1; refreshEditor(); wfEditDraw();
+        }
+        return;
+      }
+      if (!dr.moved){
+        /* 单点选中：打开屏幕钢琴改谱面板 */
+        openEditorForPointer(ev);
+        wfEditDraw();
+        return;
+      }
+      var msgs = [];
+      if (dr.mode === 'start') msgs.push('已移动起音到第 ' + (Math.floor(state.notes[dr.idx].start / barLenUnits()) + 1) + ' 小节');
+      else msgs.push('已把时值改为 ' + durLabel(state.notes[dr.idx].dur));
+      rebuildSoon('瀑布流改谱：' + msgs.join('，'), refreshEditor);
+      scheduleDraftSave();
+      setTimeout(function(){ if (wf.editOn) wfEditDraw() }, 30);
+    }
+    cv.addEventListener('pointerup', endPointer);
+    cv.addEventListener('pointercancel', function(ev){
+      delete wf.editPts[ev.pointerId];
+      if (Object.keys(wf.editPts).length < 2) wf.editPinch = null;
+      if (wf.editDrag && wf.editDrag.timer){ clearTimeout(wf.editDrag.timer); wf.editDrag.timer = null; }
+      wf.editDrag = null; wf.editBox = null;
+    });
+    cv.addEventListener('dblclick', function(ev){
+      if (!wf.editOn) return;
+      ev.preventDefault();
+      var ge = wfEditGeom(); if (!ge) return;
+      var p = pt(cv, ev);
+      if (p.y < ge.top || p.y > ge.bot) return;
+      var m = wfEditKeyAt(p.x); if (m < 21 || m > 108) return;
+      var beat = wf.editT0 + (ge.bot - p.y) / ge.pps;
+      var gsubV = gsub();
+      var st = Math.max(0, Math.round(beat * gsubV));
+      if (state.notes.some(function(n){ return n.midi === m && n.start === st })){
+        try { toastEdit('这个位置已经有 ' + noteName(m) + ' 了') } catch (e) {}
+        return;
+      }
+      snapshot();
+      var nn = { midi: m, start: st, dur: gsubV };
+      state.notes.push(nn);
+      editSel = { idxs: [state.notes.length - 1], v: 1, bar: Math.floor(st / barLenUnits()) };
+      editCur = state.notes.length - 1;
+      refreshEditor();
+      rebuildSoon('瀑布流改谱：在第 ' + (Math.floor(st / barLenUnits()) + 1) + ' 小节插入 ' + noteName(m), refreshEditor);
+      scheduleDraftSave();
+      if (typeof playNoteSequence === 'function'){ try { playNoteSequence([m], 0.25) } catch (e2) {} }
+      setTimeout(function(){ if (wf.editOn) wfEditDraw() }, 30);
+    });
+    /* 离开 / 切走页面时如果改谱模式还开着：停止改谱、不丢改动（改动已随每次拖动 / 双击写入 notes 并重排） */
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', bind);
+  else bind();
+  setTimeout(bind, 70);
+})();
 
 function wfInit(){
   var on0 = true;
@@ -11386,6 +12692,36 @@ var pipeTimer = null;
 var pipeBusy = false;      /* v0.65.0：上一次 /api/progress 还没回来就不再叠请求，避免死地址时越堆越卡 */
 var pipeGen = 0;   /* v0.24.2：每次 startPipe/stopPipe +1；在途的 /api/progress 响应回来发现代数不对就丢弃（否则取消后还会把旧文案写回去） */
 var pipeSeen = {}, pipeT0 = 0, pipeAudio = 0, pipeIdx = -1, pipeHold = false;
+var pipeLastStage = '', pipeStageAt = 0, pipeWatchdogHits = 0, pipeNetFails = 0;
+/* v0.80.0 资源护栏：转谱阶段超时看门狗（长时间无进展自动取消并释放槽位 / 内存） */
+function _pipeStageLabel(st){
+  for (var i = 0; i < PIPE.length; i++) if (PIPE[i].k === st) return PIPE[i].t;
+  return st || '处理';
+}
+function _pipeStageLimit(st, audioSec){
+  if (st === 'transcribe') return Math.max(240, (audioSec || 0) * 4.5 + 180);
+  if (st === 'separate') return Math.max(180, (audioSec || 0) * 2 + 90);
+  if (st === 'beat' || st === 'onset') return 240;
+  if (st === 'upload' || st === 'decode') return 120;
+  return 120;
+}
+function _pipeWatchdogCheck(job, st, audioSec){
+  var now = Date.now();
+  if (st && st !== pipeLastStage){ pipeLastStage = st; pipeStageAt = now; return false }
+  if (!pipeStageAt){ pipeStageAt = now; return false }
+  var lim = _pipeStageLimit(st, audioSec) * 1000;
+  if (now - pipeStageAt <= lim) return false;
+  pipeWatchdogHits++;
+  var secs = Math.round((now - pipeStageAt) / 1000);
+  var runningSame = !!(JOB.cur && String(JOB.cur.job || '') === String(job));
+  if (runningSame){
+    cancelActiveJob('任务在「' + _pipeStageLabel(st) + '」阶段 ' + secs + ' 秒没有进展，已自动取消并释放资源（可重新选文件再试）');
+  } else {
+    try { postCancel(job, 0) } catch (e) {}
+    stopPipe();
+  }
+  return true;
+}
 
 
 var FIX_COST = 12, TAIL_COST2 = 10;   /* 固定开销：模型加载与调度；收尾：拍点/定调/排版 */
@@ -11456,6 +12792,7 @@ function startPipe(job){
   stopPipe();
   var myGen = pipeGen;
   pipeSeen = {}; pipeT0 = Date.now(); pipeAudio = 0; pipeIdx = -1; pipeHold = false;
+  pipeLastStage = ''; pipeStageAt = Date.now(); pipeNetFails = 0;
   drawPipe('upload', '上传音频…', null, 0);
   var wrap = document.getElementById('prog');
   if (wrap && wrap.scrollIntoView) wrap.scrollIntoView({block: 'center', behavior: _scrollBehavior()});
@@ -11466,9 +12803,11 @@ function startPipe(job){
       .then(function(r){ return r.json() })
       .then(function(d){
         pipeBusy = false;
+        pipeNetFails = 0;
         if (myGen !== pipeGen) return;      /* 已 stopPipe / 已开新任务：在途响应作废 */
         if (!d || !d.stage || pipeHold || d.cancelled) return;
         if (d.extra && d.extra.audioSec) pipeAudio = d.extra.audioSec;
+        if (_pipeWatchdogCheck(job, d.stage, pipeAudio)) return;
         if (pipeSeen[d.stage] == null) pipeSeen[d.stage] = (Date.now() - pipeT0) / 1000;
         /* 识别阶段一结束就用地道实测时间校准倍率，下次开跑更准 */
         if (d.stage === 'onset' && pipeSeen.transcribe != null && pipeAudio > 3){
@@ -11476,7 +12815,20 @@ function startPipe(job){
           if (spent > 0) pipeRateSave(spent / pipeAudio);
         }
         drawPipe(d.stage, d.label, d.extra, d.elapsed);
-      }).catch(function(){ pipeBusy = false; });
+      }).catch(function(){
+        pipeBusy = false;
+        if (myGen !== pipeGen) return;
+        pipeNetFails++;
+        /* 断网/切后台短暂失联：不立刻放弃任务，继续轮询恢复；超过约 12 秒失败给可见提示 */
+        if (pipeNetFails >= 12){
+          if (pipeNetFails === 12 || pipeNetFails % 20 === 0){
+            try {
+              var pr = document.getElementById('progTxt') || document.querySelector('#prog .pstage');
+              if (pr) pr.textContent = '网络连接中断，正在重试（任务仍在电脑端运行，恢复后自动继续）';
+            } catch (e0) {}
+          }
+        }
+      });
   }, 450);
 }
 
@@ -12954,9 +14306,12 @@ function applyBackendResult(data, title){
   state.shareToken = data.shareToken || '';      // v0.35.0：当前曲谱的分享 token（没分享 = 空）
   /* v0.26.0：换谱后改谱面板与撤销 / 重做栈一起作废（否则撤销会退回上一首的音符） */
   editSel = null; editCur = -1; editHist.length = 0; editRedo.length = 0;
+  state.suspActive = null;
   editAddMode = false; nePinned = null; neDrag = null;
   (function(){ var _d = document.getElementById('noteEdit'); if (_d){ _d.style.display = 'none'; _d.classList.remove('ne-addmode', 'ne-dragging') } })();
   if (typeof syncUndoFab === 'function') syncUndoFab();
+  if (typeof checkDraftForCurrent === 'function') checkDraftForCurrent();
+  if (typeof scanSuspicious === 'function') scheduleSuspiciousScan();
 
   document.getElementById('resTitle').textContent = state.title;
   document.getElementById('mNotes').textContent = state.notes.length;
@@ -14458,6 +15813,7 @@ function applyJpPub(){
   var r = _jpPubRead();
   var same = (r.lyrics === (state.lyrics || '')) &&
              (JSON.stringify(r.marks || {}) === JSON.stringify(state.marks || {}));
+  if (!same && state.notes && state.notes.length) snapshot();
   state.lyrics = r.lyrics;
   state.marks = r.marks;
   closeJpPub();
@@ -14668,6 +16024,11 @@ function initUI(){
     fgChk.checked = !!state.finger;
     fgChk.addEventListener('change', function(){ switchFinger(fgChk.checked) });
   }
+  var hhChk = document.getElementById('handHintChk');
+  if (hhChk){
+    hhChk.checked = state.handHint !== false;
+    hhChk.addEventListener('change', function(){ switchHandHint(hhChk.checked) });
+  }
   var trD = document.getElementById('trDown'), trU = document.getElementById('trUp');
   if (trD) trD.addEventListener('click', function(){ transposeScore(-1) });
   if (trU) trU.addEventListener('click', function(){ transposeScore(1) });
@@ -14847,6 +16208,16 @@ function initUI(){
   // 试听快捷键：空格 = 播放 / 暂停，Esc = 停止，← / → = 上一小节 / 下一小节（播放中）
   document.addEventListener('keydown', function(ev){
     if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
+    /* v0.80.x：听歌模式全屏面板打开时，空格/方向键/Esc 不能落到主试听的 togglePlay/stopAudio 上：
+       空格改由听歌播放器自己切换播放（不绕过 listen.playing / 暂停位置记忆），Esc 只交给面板关闭。 */
+    var lm = document.getElementById('listenMask');
+    if (lm && !lm.hidden){
+      if (ev.code === 'Space' || ev.key === ' ' || ev.key === 'Spacebar'){
+        ev.preventDefault();
+        if (typeof listenToggle === 'function') listenToggle();
+      }
+      return;
+    }
     var tg = ev.target || {};
     var tag = String(tg.tagName || '').toLowerCase();
     if (tag === 'input' || tag === 'textarea' || tag === 'select' || tg.isContentEditable) return;
@@ -14886,6 +16257,7 @@ function initUI(){
         setTimeout(function(){ if (synth.loadToken === t2) playNoteSequence() }, 60);
       }
       else setTimeout(warmReal, 60);
+      if (typeof midiExtOnTimbreChange === 'function') midiExtOnTimbreChange(tSel.value);
     });
   }
   var rc = document.getElementById('realChk');
@@ -15038,7 +16410,7 @@ function initPwa(){
       bi.hidden = false;
       if (_isAndroidPhone()){
         bi.textContent = '下载 APK';
-        bi.title = '下载安卓安装包（APK，约 6.5 MB）';
+        bi.title = '下载安卓安装包（APK，约 60 MB）';
         bi.classList.remove('ready');
       } else if (_pwaDeferredPrompt) bi.classList.add('ready');
     }
@@ -15073,7 +16445,21 @@ function initPwa(){
       });
     }
   }
-  if ('serviceWorker' in navigator && !nativeApp){
+  /* v0.80.0：本地开发（127.0.0.1 / localhost）不注册 Service Worker。
+     旧版 SW 对 app.js / modules/ps-*.js 是缓存优先（stale-while-revalidate），改完前端刷新一次仍会拿到旧脚本；
+     本地联调直接走网络，并把历史遗留的 SW 与缓存清掉，避免“改了但页面没变”。线上 GitHub Pages / PWA 不受影响。 */
+  var _isLoopback = /^(localhost|127\.0\.0\.1|\[?::1\]?)$/i.test(location.hostname || '');
+  if (_isLoopback && 'serviceWorker' in navigator){
+    try {
+      navigator.serviceWorker.getRegistrations().then(function(rs){
+        (rs || []).forEach(function(r){ try { r.unregister(); } catch (e) {} });
+      }).catch(function(){});
+      if (window.caches && caches.keys) caches.keys().then(function(ks){
+        (ks || []).forEach(function(k){ if (k.indexOf('pickscore-pwa-') === 0) { try { caches.delete(k); } catch (e) {} } });
+      }).catch(function(){});
+    } catch (e) {}
+  }
+  if ('serviceWorker' in navigator && !nativeApp && !_isLoopback){
     try {
       navigator.serviceWorker.register('./sw.js').then(function(reg){
         try { reg.update(); } catch (e) {}
@@ -15529,6 +16915,321 @@ function _renderDemoBoot(){
   }catch(e){}
   document.getElementById('result').classList.add('on');
 }
+/* ===================== v0.80.0：MIDI 音色扩展（独立模块） =====================
+   把当前音色的 88 键（A0–C8）真实采样一次性预载到低延迟试音上下文：
+   - 30 组锚点（21..108 每 3 半音）覆盖全部 88 键，每键 ±1 半音内变调，全部走真实采样；
+   - 预载完成后 midiVoiceStart 不再退回合成音（除非用户关闭扩展/真实音色开关）；
+   - 模块内显示逐键覆盖、延迟拆分（音频输出缓冲 / MIDI 输入处理）与低延迟上下文信息。 */
+var MIDI_EXT_ANCHORS = (function(){ var a = []; for (var m = 21; m <= 108; m += 3) a.push(m); return a })();
+var MIDI_EXT_STORE = 'ps_midiExtCfg';
+var midiExt = {
+  enabled: true, latFirst: false, timbre: '', loading: false, total: MIDI_EXT_ANCHORS.length,
+  done: 0, fail: 0, failed: {}, gen: 0, ready: false, lastProcMs: null,
+  open: false, _p: null, _stripBuilt: false, _btOut: false, _outChecked: false
+};
+try {
+  var _meCfg = JSON.parse(localStorage.getItem(MIDI_EXT_STORE) || '{}');
+  if (_meCfg && typeof _meCfg.enabled === 'boolean') midiExt.enabled = _meCfg.enabled;
+  if (_meCfg && typeof _meCfg.latFirst === 'boolean') midiExt.latFirst = _meCfg.latFirst;
+} catch (e) {}
+function midiExtSaveCfg(){
+  try { localStorage.setItem(MIDI_EXT_STORE, JSON.stringify({ enabled: !!midiExt.enabled, latFirst: !!midiExt.latFirst })) } catch (e) {}
+}
+/* 检测是否正通过蓝牙耳机/音箱输出：浏览器只能从 audiooutput 的设备名判断（需已授权），
+   识别到蓝牙时明确提示蓝牙本身会额外增加 100–300 ms，避免用户误以为是软件延迟。 */
+function midiExtCheckOutputs(){
+  midiExt._outChecked = false; midiExt._btOut = false;
+  if (!navigator.mediaDevices || typeof navigator.mediaDevices.enumerateDevices !== 'function'){ midiExtRenderLatency(); return Promise.resolve(false) }
+  return navigator.mediaDevices.enumerateDevices().then(function(list){
+    var bt = (list || []).filter(function(d){ return d.kind === 'audiooutput' && /蓝牙|bluetooth|airpods|buds|beats|jbl|bose|sony wh|freebuds|redmi buds|oppo enco|qcy/i.test(d.label || '') });
+    midiExt._btOut = bt.length > 0;
+    midiExt._btOutName = bt.length ? bt[0].label : '';
+    midiExt._outChecked = true;
+    midiExtRenderLatency();
+    return midiExt._btOut;
+  }).catch(function(){ midiExt._outChecked = true; midiExtRenderLatency(); return false });
+}
+function midiExtCoverage(tb){
+  tb = tb || synth.timbre || 'piano';
+  var keys = 0, anchors = 0;
+  MIDI_EXT_ANCHORS.forEach(function(a){ if (realBank[tb + '|' + a]) anchors++ });
+  for (var m = 21; m <= 108; m++){ if (realBank[tb + '|' + anchorMidi(m)]) keys++ }
+  return { keys: keys, anchors: anchors, totalAnchors: MIDI_EXT_ANCHORS.length, ready: keys === 88 && anchors === MIDI_EXT_ANCHORS.length };
+}
+function midiExtLoadOne(tb, anchor, ctx){
+  ctx = ctx || previewTapCtx();
+  if (!ctx) return Promise.resolve(false);
+  if (realBank[tb + '|' + anchor]) return Promise.resolve(true);
+  return loadSample(ctx, tb, anchor).then(function(){
+    delete midiExt.failed[anchor];
+    if (midiExt.open) midiExtRender();
+    return true;
+  }, function(){
+    midiExt.failed[anchor] = 1;
+    if (midiExt.open) midiExtRender();
+    return false;
+  });
+}
+function midiExtPreload(tb, force){
+  tb = tb || synth.timbre || 'piano';
+  if (!REAL_ON || typeof fetch !== 'function'){ if (midiExt.open) midiExtRender(); return Promise.resolve({ done: 0, fail: 0, skipped: true }) }
+  if (!midiExt.enabled && !force){ if (midiExt.open) midiExtRender(); return Promise.resolve({ done: 0, fail: 0, skipped: true }) }
+  var ctx = previewTapCtx();
+  if (!ctx){ if (midiExt.open) midiExtRender(); return Promise.resolve({ done: 0, fail: 0, noCtx: true }) }
+  if (midiExt.loading && midiExt.timbre === tb && !force && midiExt._p) return midiExt._p;
+  var gen = ++midiExt.gen;
+  midiExt.timbre = tb; midiExt.loading = true; midiExt.done = 0; midiExt.fail = 0;
+  midiExt.failed = {}; midiExt.ready = false;
+  midiExtRender();
+  /* 常用中音区优先，尽早让第一下按键也有真实音色 */
+  var q = MIDI_EXT_ANCHORS.slice().sort(function(a, b){
+    return (Math.abs(a - 60) - Math.abs(b - 60)) || (a - b);
+  });
+  var nPar = _isMobileRuntime() ? 2 : 4;
+  function worker(){
+    if (gen !== midiExt.gen || !q.length) return Promise.resolve();
+    var a = q.shift();
+    var p = realBank[tb + '|' + a] ? Promise.resolve(true) : loadSample(ctx, tb, a).then(function(){ return true }, function(){ return false });
+    return p.then(function(ok){
+      if (gen !== midiExt.gen) return;
+      if (ok) delete midiExt.failed[a];
+      else { midiExt.failed[a] = 1; midiExt.fail++; }
+      midiExt.done++;
+      midiExtRender();
+      return worker();
+    });
+  }
+  var ws = [];
+  for (var i = 0; i < nPar; i++) ws.push(worker());
+  var pp = Promise.all(ws).then(function(){
+    if (gen !== midiExt.gen) return { stale: true };
+    midiExt.loading = false;
+    var cov = midiExtCoverage(tb);
+    midiExt.ready = cov.ready && midiExt.fail === 0;
+    if (midiExt.ready) delete realOff[tb];
+    midiExtRender();
+    if (typeof midiFabPopulate === 'function') midiFabPopulate();
+    return { done: midiExt.done, fail: midiExt.fail, coverage: cov, ready: midiExt.ready };
+  });
+  midiExt._p = pp;
+  return pp;
+}
+function midiExtOnTimbreChange(tb){
+  tb = tb || synth.timbre || 'piano';
+  if (midiExt.open) midiExtSyncControls();
+  if (midiExt.enabled && (midi.connected || midiExt.open)) midiExtPreload(tb);
+  else midiExtRender();
+}
+function midiExtBuildStrip(){
+  var box = document.getElementById('meKeys');
+  if (!box || midiExt._stripBuilt) return;
+  midiExt._stripBuilt = true;
+  var html = '';
+  for (var m = 21; m <= 108; m++){
+    var pc = m % 12, black = (pc === 1 || pc === 3 || pc === 6 || pc === 8 || pc === 10);
+    html += '<i class="mk' + (black ? ' bk' : '') + '" data-m="' + m + '" title="' + midiName(m) + '"></i>';
+  }
+  box.innerHTML = html;
+}
+function midiExtPaintStrip(tb){
+  midiExtBuildStrip();
+  var box = document.getElementById('meKeys');
+  if (!box) return;
+  var kids = box.children;
+  for (var i = 0; i < kids.length; i++){
+    var m = +kids[i].getAttribute('data-m');
+    var ok = !!realBank[tb + '|' + anchorMidi(m)];
+    if (kids[i]._ok !== ok){ kids[i]._ok = ok; kids[i].classList.toggle('rd', ok) }
+  }
+}
+function midiExtSyncControls(){
+  var sel = document.getElementById('meTimbre');
+  var tb = synth.timbre || 'piano';
+  if (sel && sel.options.length){
+    if (document.activeElement !== sel && sel.value !== tb) sel.value = tb;
+  }
+  var chk = document.getElementById('meEnable');
+  if (chk) chk.checked = !!midiExt.enabled;
+}
+function midiExtRenderLatency(){
+  var mask = document.getElementById('midiExtMask');
+  if (!mask || mask.hidden) return;
+  var set = function(id, txt){ var e = document.getElementById(id); if (e && e.textContent !== txt) e.textContent = txt };
+  var tag = '未连接';
+  var ble = midi && midi.ble ? midi.ble : {};
+  if (midi && midi.connected) tag = '已连接 · ' + (midi.transport === 'ble' || ble.connected ? '蓝牙直连' : 'USB / 系统 MIDI');
+  else if (midi && midi.connecting) tag = '连接中…';
+  set('meLatTag', tag);
+  var ctxTxt = '未创建（打开模块或按琴键后建立）', outMs = null, outTxt = '--';
+  try {
+    var c = (typeof tapCtx !== 'undefined' && tapCtx && tapCtx.state !== 'closed') ? tapCtx : null;
+    if (c){
+      var bl = (typeof c.baseLatency === 'number') ? c.baseLatency : NaN;
+      var ol = (typeof c.outputLatency === 'number') ? c.outputLatency : NaN;
+      var hasOut = !isNaN(bl) || !isNaN(ol);
+      if (hasOut) outMs = ((isNaN(bl) ? 0 : bl) + (isNaN(ol) ? 0 : ol)) * 1000;
+      ctxTxt = 'interactive 低延迟 · ' + (c.sampleRate || '--') + ' Hz · ' + c.state;
+      outTxt = hasOut
+        ? (outMs.toFixed(1) + ' ms（base ' + (isNaN(bl) ? '--' : (bl * 1000).toFixed(1)) + ' + output ' + (isNaN(ol) ? '--' : (ol * 1000).toFixed(1)) + '）')
+        : '浏览器未提供缓冲数值';
+    }
+  } catch (e) {}
+  set('meLatCtx', ctxTxt);
+  set('meLatOut', outTxt);
+  var lf = document.getElementById('meLatFirst');
+  if (lf) lf.checked = !!midiExt.latFirst;
+  var warn = document.getElementById('meOutWarn');
+  if (warn){
+    if (midiExt._btOut) warn.textContent = '检测到蓝牙音频输出' + (midiExt._btOutName ? '（' + midiExt._btOutName + '）' : '') + '：蓝牙耳机/音箱本身会额外增加约 100–300 ms 延迟，建议改用有线耳机或设备扬声器；已开启「延迟优先」时停止主试听释放低延迟通道。';
+    else if (midiExt._outChecked && !midiExt._btOut) warn.textContent = '当前输出不是蓝牙设备（或浏览器未返回设备名）；若使用蓝牙耳机，仍可能有 100–300 ms 额外延迟。';
+    else warn.textContent = '无法读取输出设备名称；若使用蓝牙耳机，通常额外增加 100–300 ms，建议有线耳机/设备扬声器。';
+    warn.className = 'me-lat-tip' + (midiExt._btOut ? ' bt' : '');
+  }
+  var proc = (midi && typeof midi.lastProcMs === 'number') ? midi.lastProcMs : null;
+  var bleProc = (midi && midi.ble && midi.ble.stats && midi.ble.stats.procN) ? midi.ble.stats.procLast : null;
+  var inTxt = '待按键';
+  if (bleProc != null) inTxt = '蓝牙包 ' + bleProc.toFixed(2) + ' ms' + (proc != null ? ' · 起音 ' + proc.toFixed(2) + ' ms' : '');
+  else if (proc != null) inTxt = '起音 ' + proc.toFixed(2) + ' ms';
+  set('meLatIn', inTxt);
+  var totalTxt = '--';
+  if (outMs != null) totalTxt = '≈ ' + (outMs + (proc || 0)).toFixed(1) + ' ms（页面内）';
+  else if (proc != null) totalTxt = '≈ ' + proc.toFixed(2) + ' ms（仅处理）';
+  set('meLatTotal', totalTxt);
+}
+function midiExtRender(){
+  var mask = document.getElementById('midiExtMask');
+  if (!mask || mask.hidden){ midiExtPaintStrip(synth.timbre || 'piano'); return; }
+  midiExtBuildStrip();
+  midiExtSyncControls();
+  var tb = synth.timbre || 'piano';
+  var cov = midiExtCoverage(tb);
+  var same = midiExt.timbre === tb;
+  var loading = same && midiExt.loading;
+  var done = same ? midiExt.done : 0;
+  var fail = same ? midiExt.fail : 0;
+  var bar = document.getElementById('meBar');
+  if (bar){
+    var pct = Math.max(0, Math.min(100, cov.anchors / midiExt.total * 100));
+    bar.style.width = pct.toFixed(1) + '%';
+    bar.className = loading ? 'run' : (fail ? 'warn' : (cov.ready ? 'ok' : ''));
+  }
+  var stats = document.getElementById('meStats');
+  if (stats){
+    if (loading) stats.textContent = '正在预载 ' + done + ' / ' + midiExt.total + ' 组锚点 · 已覆盖 ' + cov.keys + ' / 88 键（中音区优先）';
+    else if (fail) stats.textContent = '预载完成但有 ' + fail + ' 组失败 · 已覆盖 ' + cov.keys + ' / 88 键 · 可点「重试失败项」';
+    else if (cov.ready) stats.textContent = '88 / 88 键已就绪 · 30 组真实采样已载入低延迟通道，不会掉回合成音';
+    else stats.textContent = '未预载 · 已覆盖 ' + cov.keys + ' / 88 键' + (same && midiExt.done ? ('（' + done + '/' + midiExt.total + '）') : '');
+  }
+  var hint = document.getElementById('meHint');
+  if (hint){
+    if (!REAL_ON) hint.textContent = '「真实音色」开关已关闭，请先到试听区打开';
+    else if (!midiExt.enabled) hint.textContent = '自动预载已关闭；点「预载全部 88 键」仍可手动预载';
+    else if (loading) hint.textContent = '正在载入，请稍候…';
+    else if (cov.ready) hint.textContent = '就绪：任意 88 键都走真实采样';
+    else hint.textContent = '建议连接 MIDI 后先预载，再开始弹奏';
+  }
+  var pre = document.getElementById('mePreload');
+  if (pre){ pre.disabled = loading; pre.textContent = loading ? '预载中…' : (cov.ready ? '重新预载' : '预载全部 88 键') }
+  var retry = document.getElementById('meRetry');
+  if (retry) retry.disabled = loading || !fail;
+  midiExtPaintStrip(tb);
+  midiExtRenderLatency();
+}
+function midiExtPopulateTimbreSelect(){
+  var sel = document.getElementById('meTimbre');
+  if (!sel || sel.options.length) return;
+  var h = '';
+  Object.keys(TIMBRES).forEach(function(k){
+    var T = TIMBRES[k] || {};
+    h += '<option value="' + k + '">' + (T.label || k) + '</option>';
+  });
+  sel.innerHTML = h;
+}
+function openMidiExt(){
+  var mask = document.getElementById('midiExtMask');
+  if (!mask) return;
+  midiExt.open = true;
+  mask.hidden = false;
+  document.documentElement.classList.add('me-open');
+  midiExtPopulateTimbreSelect();
+  midiExtSyncControls();
+  midiExtRender();
+  if (midiExt.enabled && REAL_ON && midiExtCoverage(synth.timbre || 'piano').keys < 88){
+    midiExtPreload(synth.timbre || 'piano').catch(function(){});
+  }
+  midiExtCheckOutputs();
+  if (midiExt.latFirst){ try { previewTapCtx() } catch(e){} }
+}
+function closeMidiExt(){
+  midiExt.open = false;
+  var mask = document.getElementById('midiExtMask');
+  if (mask) mask.hidden = true;
+  document.documentElement.classList.remove('me-open');
+}
+(function(){
+  function bind(){
+    var btn = document.getElementById('btnMidiExt');
+    if (btn && !btn._meBound){ btn._meBound = 1; btn.addEventListener('click', function(ev){ ev.preventDefault(); openMidiExt() }) }
+    var x = document.getElementById('meClose');
+    if (x && !x._meBound){ x._meBound = 1; x.addEventListener('click', function(ev){ ev.preventDefault(); closeMidiExt() }) }
+    var mask = document.getElementById('midiExtMask');
+    if (mask && !mask._meBound){
+      mask._meBound = 1;
+      mask.addEventListener('click', function(ev){ if (ev.target === mask) closeMidiExt() });
+      document.addEventListener('keydown', function(ev){ if (ev.key === 'Escape' && !mask.hidden) closeMidiExt() });
+    }
+    var sel = document.getElementById('meTimbre');
+    if (sel && !sel._meBound){
+      sel._meBound = 1;
+      sel.addEventListener('change', function(){
+        var v = sel.value, ts = document.getElementById('timbreSel');
+        if (ts){ ts.value = v; try { ts.dispatchEvent(new Event('change', { bubbles: true })) } catch(e){ synth.timbre = v; midiExtOnTimbreChange(v) } }
+        else { synth.timbre = v; midiExtOnTimbreChange(v) }
+      });
+    }
+    var chk = document.getElementById('meEnable');
+    if (chk && !chk._meBound){
+      chk._meBound = 1;
+      chk.addEventListener('change', function(){
+        midiExt.enabled = !!chk.checked;
+        midiExtSaveCfg();
+        if (midiExt.enabled) midiExtPreload(synth.timbre || 'piano', true).catch(function(){});
+        else midiExtRender();
+      });
+    }
+    var pre = document.getElementById('mePreload');
+    if (pre && !pre._meBound){ pre._meBound = 1; pre.addEventListener('click', function(ev){ ev.preventDefault(); midiExtPreload(synth.timbre || 'piano', true).catch(function(){}) }) }
+    var retry = document.getElementById('meRetry');
+    if (retry && !retry._meBound){ retry._meBound = 1; retry.addEventListener('click', function(ev){ ev.preventDefault(); midiExtPreload(synth.timbre || 'piano', true).catch(function(){}) }) }
+    var lf = document.getElementById('meLatFirst');
+    if (lf && !lf._meBound){
+      lf._meBound = 1;
+      lf.addEventListener('change', function(){
+        midiExt.latFirst = !!lf.checked;
+        midiExtSaveCfg();
+        if (midiExt.latFirst){
+          try { if (typeof synth !== 'undefined' && synth.playing && typeof stopAudio === 'function') stopAudio(); } catch(e){}
+          try { var c = previewTapCtx(); if (c && c.state === 'suspended') c.resume(); } catch(e){}
+        }
+        midiExtRenderLatency();
+        midiExtRender();
+      });
+    }
+    var mfpExt = document.getElementById('mfpExt');
+    if (mfpExt && !mfpExt._meBound){
+      mfpExt._meBound = 1;
+      mfpExt.addEventListener('click', function(ev){
+        ev.preventDefault();
+        var pop = document.getElementById('midiFabPop'); if (pop) pop.hidden = true;
+        openMidiExt();
+      });
+    }
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', bind);
+  else bind();
+  setTimeout(bind, 30);
+})();
+
 function _bootApp(){
   initUI();
   try {

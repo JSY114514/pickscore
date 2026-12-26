@@ -231,6 +231,26 @@ def split_hands(notes, hand_span=HAND_SPAN_MAX):
             seen.add(ct)
             cands.append((ct, all(fixes[k] == 0 for k in range(m)) and 0 < sum(1 for q in ct if q == 2) < m))
 
+        # v0.80.0 修：如果本组里有手动锁定，而所有尊重锁定的切法都会让单手同刻跨度超过
+        # 手型上限（例如 46+53+61(锁右)+78 这种宽和弦），放宽本组锁定，改选「最大同手跨度最小」
+        # 的切分；单音 / 正常和弦里锁定完全不变，其它组的手动锁定也不受影响。
+        if any(fixes):
+            def _cand_max_span(ct):
+                mx = 0
+                for hh in (1, 2):
+                    vals = [midis[k] for k in range(m) if ct[k] == hh]
+                    if len(vals) > 1:
+                        sp = vals[-1] - vals[0]
+                        if sp > mx:
+                            mx = sp
+                return mx
+            if min(_cand_max_span(ct) for ct, _ in cands) > span_max:
+                for raw in [tuple(base[i] for i in idx)] + [tuple(2 if k < cut else 1 for k in range(m)) for cut in range(m + 1)]:
+                    if raw in seen:
+                        continue
+                    seen.add(raw)
+                    cands.append((raw, 0))
+
         # v0.48.0 性能：把只和候选有关、与 beam 状态无关的代价先算好。
         # 以前每个 (状态 × 候选) 都重新切 new1/new2、算跨度、循环 m 算音区/原归属，
         # 长曲（2500 音）单次 split_hands 要 350 ms；下面算法逐项等价，只减少重复。
