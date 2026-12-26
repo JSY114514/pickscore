@@ -5,14 +5,14 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#070A12">
 <title>谱刻 · 把声音变成谱子</title>
-<link rel="manifest" href="./manifest.webmanifest?v=0.77.0">
+<link rel="manifest" href="./manifest.webmanifest?v=0.78.0">
 <link rel="icon" type="image/png" href="./icons/icon-192.png">
 <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="谱刻">
 <meta name="mobile-web-app-capable" content="yes">
-<link rel="stylesheet" href="./style.css?v=0.77.0">
+<link rel="stylesheet" href="./style.css?v=0.78.0">
 <link rel="preload" href="./fonts/DMSerifDisplay-Italic.ttf" as="font" type="font/ttf" crossorigin>
 <style id="psSplashCss">
 @font-face{font-family:"PS DM Serif Display";src:url("./fonts/DMSerifDisplay-Italic.ttf") format("truetype");font-style:italic;font-weight:400;font-display:swap}
@@ -143,7 +143,7 @@ html.ps-splashing,html.ps-splashing body{overflow:hidden}
 <header class="nav">
   <div class="wrap nav-in">
     <div class="brand"><span class="dot"></span>谱刻 <em>PICKSCORE</em></div>
-    <div class="nav-links"><span>把声音变成谱子</span><span id="verTag">v0.77.0</span><button id="btnServer" class="btn-install btn-srv" type="button" title="手机连接电脑后端，解锁全部电脑端功能">手机连接</button><button id="btnInstall" class="btn-install" type="button" hidden>安装 App</button></div>
+    <div class="nav-links"><span>把声音变成谱子</span><span id="verTag">v0.78.0</span><button id="btnServer" class="btn-install btn-srv" type="button" title="手机连接电脑后端，解锁全部电脑端功能">手机连接</button><button id="btnInstall" class="btn-install" type="button" hidden>安装 App</button></div>
   </div>
 </header>
 
@@ -616,6 +616,7 @@ html.ps-splashing,html.ps-splashing body{overflow:hidden}
             <option value="6">每行 6 小节</option>
             <option value="8">每行 8 小节</option>
           </select></label>
+          <button class="btn ghost" id="btnJpEnsemble" type="button" aria-pressed="false" title="多手联弹（可选，默认关闭）：正常简谱严格按五线谱双行翻译（右手一行 + 左手一行，单手分谱一行）；需要把同手重叠声部拆成 3 / 4 行时点这里，由你自己选择每手 2 行或 3 行">多手联弹</button>
           <label class="chip" title="指法标注：简谱每个数字上方标 1–5 指（右手 1 拇指 → 5 小指，左手反过来），按左右手归属、手型跨度和 1·3·5 指法自动配指——三和弦自然得到 1·3·5；关掉就是纯谱面"><input type="checkbox" id="fingerChk" checked><span>指法</span></label>
           <button class="btn ghost" id="btnJpPub" type="button" title="歌词 · 反复 / 跳房子 / 跳转记号（出版级简谱）：歌词一字一音对齐到旋律下方；反复小节线、1./2. 跳房子括号、Segno / Coda / D.S. / D.C. / Fine 标在系统上方">歌词·反复</button>
         </div>
@@ -677,7 +678,7 @@ html.ps-splashing,html.ps-splashing body{overflow:hidden}
   </section>
 
   <div class="wrap foot">
-    <span>谱刻 PICKSCORE · v0.77.0</span>
+    <span>谱刻 PICKSCORE · v0.78.0</span>
     <span>Transkun 转录（音符 F1 0.988）· 自研简谱渲染 · 双手大谱表与踏板</span>
   </div>
 </main>
@@ -772,6 +773,32 @@ html.ps-splashing,html.ps-splashing body{overflow:hidden}
       <div class="share-foot jppub-foot">
         <button class="btn ghost" id="btnJpPubClear" type="button">清空全部</button>
         <button class="btn" id="btnJpPubApply" type="button">应用到简谱</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- v0.78.0 多手联弹 · 简谱独立可选板块 -->
+<div class="share-mask" id="jpEnsMask" hidden>
+  <div class="share-dlg jpens-dlg" role="dialog" aria-modal="true" aria-labelledby="jpEnsTitle">
+    <div class="share-hd">
+      <b id="jpEnsTitle">多手联弹 · 简谱扩展版式</b>
+      <button class="share-x" id="jpEnsClose" type="button" title="关闭" aria-label="关闭">×</button>
+    </div>
+    <div class="share-body">
+      <div class="share-lab">正常简谱只按五线谱大谱表翻译：<b>右手一行 + 左手一行</b>（单手分谱为一行），不会再自动排成 3 行 / 4 行的多手联弹。</div>
+      <div class="jpens-opts" id="jpEnsOpts" role="radiogroup" aria-label="简谱版式">
+        <label class="jpens-opt"><input type="radio" name="jpEns" value="1"><span><b>标准双行（默认）</b><em>严格按五线谱翻译 · 右手 1 行 + 左手 1 行</em></span></label>
+        <label class="jpens-opt"><input type="radio" name="jpEns" value="2"><span><b>多手联弹 · 每手 2 行</b><em>同手重叠的声部另起一行，双手最多 4 行</em></span></label>
+        <label class="jpens-opt"><input type="radio" name="jpEns" value="3"><span><b>多手联弹 · 每手 3 行</b><em>同手重叠的声部最多拆 3 行，双手最多 6 行</em></span></label>
+      </div>
+      <div class="share-tip">这是给需要多声部拆行的曲目单独准备的可选板块，默认关闭。选择只影响简谱的显示 / 打印 / 导出，五线谱、试听与左右手分工不变；开启后简谱副标题会标注「多手联弹（每手 N 行）」，随时能切回标准双行。</div>
+      <div class="share-foot jpens-foot">
+        <span class="jpens-cur" id="jpEnsCur">当前：标准双行（按五线谱）</span>
+        <span class="jpens-btns">
+          <button class="btn ghost" id="btnJpEnsCancel" type="button">取消</button>
+          <button class="btn" id="btnJpEnsApply" type="button">应用版式</button>
+        </span>
       </div>
     </div>
   </div>
@@ -872,9 +899,9 @@ html.ps-splashing,html.ps-splashing body{overflow:hidden}
   <div class="ps-scan-hint" id="psScanHint">对准电脑端「手机连接」里的二维码</div>
 </div>
 
-<script src="./vendor/abcjs-basic-min.js?v=0.77.0"></script>
-<script src="./vendor/qrcode.min.js?v=0.77.0"></script>
-<script src="./hw.js?v=0.77.0"></script>
-<script src="./app.js?v=0.77.0"></script>
+<script src="./vendor/abcjs-basic-min.js?v=0.78.0"></script>
+<script src="./vendor/qrcode.min.js?v=0.78.0"></script>
+<script src="./hw.js?v=0.78.0"></script>
+<script src="./app.js?v=0.78.0"></script>
 </body>
 </html>
