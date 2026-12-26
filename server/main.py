@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-谱刻后端 v0.78.0
+谱刻后端 v0.79.0
 两条引擎，自动选路：
   piano  —— Transkun v2（半 CRF 事件级钢琴转录，MAESTRO v3 onset+offset F1 0.983）
   basic  —— basic-pitch（通用单声部 / 轻复音，兜底）
@@ -32,7 +32,7 @@ TMP = BASE_DIR / "tmp"
 TMP.mkdir(exist_ok=True)
 CACHE_DIR = BASE_DIR / "cache"          # 同一份音频 + 同一套参数，第二次直接秒出
 CACHE_DIR.mkdir(exist_ok=True)
-CACHE_VERSION = "0.78.0"           # 0.11.0：MusicXML 改为按格自建，旧缓存里的谱面时间轴是错的，必须重算
+CACHE_VERSION = "0.79.0"           # 0.11.0：MusicXML 改为按格自建，旧缓存里的谱面时间轴是错的，必须重算
 
 
 def _code_stamp() -> str:
@@ -209,7 +209,7 @@ SEG_HOP = CFG["seg_hop"]                # 每段前进步长，8→12 可省 1/3
 SEP_MODEL = CFG["sep_model"]            # 人声/伴奏分离，2-stem，CPU 可跑
 DEMUCS_MODEL = CFG["demucs_model"]      # 6-stem，能单独把钢琴轨拿出来的就是它
 
-app = FastAPI(title="谱刻 API", version="0.78.0")
+app = FastAPI(title="谱刻 API", version="0.79.0")
 
 REMOTE = REM_MOD.RemoteAccess(BASE_DIR)
 
@@ -827,7 +827,7 @@ def _cleanup_old_tmp(days=None):
 
 @app.on_event("startup")
 def _on_start():
-    _LOG.info("谱刻后端 0.78.0 启动，tmp=%s", TMP)
+    _LOG.info("谱刻后端 0.79.0 启动，tmp=%s", TMP)
     try:
         import hardware as HWMOD
         hw, rt = CFG.get("hardware") or {}, CFG.get("runtime") or {}
@@ -3117,7 +3117,7 @@ def health(request: Request = None):
         active = len(_JOB_ACTIVE)
         busy_sec = round(time.time() - _JOB_START[0], 1) if _JOB_START[0] else 0
     return {
-        "ok": True, "name": "pickscore", "version": "0.78.0",
+        "ok": True, "name": "pickscore", "version": "0.79.0",
         "lanUrls": _lan_urls(request),
         "lanEnabled": bool(CFG.get("lan_enabled")),
         "engines": ["auto", "piano", "basic"],

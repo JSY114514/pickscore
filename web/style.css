@@ -471,14 +471,23 @@ body.standalone .work{padding-top:18px}
 
 .note-edit{
   position:fixed; z-index:9999; display:none; width:372px;
+  max-width:calc(100vw - 16px); max-height:calc(100vh - 16px); max-height:calc(100dvh - 16px);
+  overflow-y:auto; overscroll-behavior:contain;
   background:rgba(18,26,40,.96); backdrop-filter:blur(14px) saturate(140%);
   border:1px solid rgba(120,170,220,.28); border-radius:13px;
   box-shadow:0 18px 46px rgba(6,14,28,.44); padding:10px 10px 9px;
   font-family:inherit; color:#E8F1FA;
 }
-.note-edit .ne-hd{ display:flex; align-items:baseline; justify-content:space-between; gap:8px; padding:0 2px 6px }
+.note-edit .ne-hd{
+  display:flex; align-items:baseline; justify-content:space-between; gap:8px; padding:0 2px 6px;
+  cursor:move; touch-action:none; user-select:none; -webkit-user-select:none;
+}
 .note-edit .ne-hd b{ font-size:16px; letter-spacing:.3px; color:#BFE0FF; font-weight:600 }
-.note-edit .ne-hd span{ font-size:11px; color:#8FA6BC; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+.note-edit .ne-hd #neWhere{ flex:1 1 auto; min-width:0; }
+.note-edit .ne-hd .ne-grip{ flex:0 0 auto; font-size:11px; color:#6F8CA6; padding-left:4px; letter-spacing:1px; }
+.note-edit.ne-dragging{ box-shadow:0 24px 64px rgba(4,10,22,.62); border-color:rgba(120,180,240,.55) }
+.note-edit.ne-addmode .ne-kbd{ box-shadow:0 0 0 2px rgba(111,227,196,.72); border-radius:6px; }
+.note-edit.ne-addmode .ne-key{ cursor:copy; }
 .note-edit .ne-row{ display:flex; gap:5px; margin-bottom:5px; flex-wrap:wrap; align-items:center }
 .note-edit .ne-lb{ font-size:11px; color:#8FA6BC; flex:0 0 auto; padding-right:2px }
 .note-edit .ne-now{ font-size:10.5px; color:#8FA6BC; flex:1 1 auto; text-align:right; white-space:nowrap }
@@ -539,6 +548,18 @@ body.standalone .work{padding-top:18px}
 .note-edit .ne-ts select{ flex:1; min-width:0; background:rgba(255,255,255,.07); color:#DCE9F6;
   border:1px solid rgba(150,190,225,.22); border-radius:8px; padding:4px 6px; font-size:12px; font-family:inherit }
 @media (max-width:560px){ .note-edit{ width:300px } }
+/* v0.79.0：改谱面板关着时的悬浮撤销按钮（删错音后自动出现） */
+.edit-undo-fab{
+  position:fixed; right:14px; bottom:calc(16px + env(safe-area-inset-bottom)); z-index:9998;
+  display:none; align-items:center; gap:4px; padding:9px 15px; border-radius:999px;
+  font-family:inherit; font-size:13px; font-weight:600; color:#EAF6FF; cursor:pointer;
+  background:rgba(18,26,40,.96); border:1px solid rgba(120,170,220,.48);
+  box-shadow:0 10px 28px rgba(6,14,28,.42); backdrop-filter:blur(10px) saturate(140%);
+  -webkit-tap-highlight-color:transparent;
+}
+.edit-undo-fab.on{ display:inline-flex }
+.edit-undo-fab:hover{ background:rgba(47,139,230,.92); border-color:rgba(140,203,255,.82) }
+.edit-undo-fab:active{ transform:translateY(1px) }
 /* ---------- v0.9.0 识谱跟播 ---------- */
 .ps-follow rect{
   fill:rgba(111,227,196,.13);
