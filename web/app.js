@@ -6160,6 +6160,20 @@ var TIMBRES = {
   yamaha_hall:  { label:'雅马哈音乐厅三角', spec:PIANO_SPEC, attack:.003, decay:.44, sustain:.21, release:.50, bright:8.8, brightEnd:2.8, hammer:.54, oct:0, detune:3 },
   kawai:        { label:'卡瓦依立式',     spec:PIANO_SPEC, attack:.003, decay:.37, sustain:.19, release:.42, bright:8.8,  brightEnd:2.5, hammer:.52, oct:0, detune:3 },
   knight:       { label:'奈特立式',       spec:PIANO_SPEC, attack:.003, decay:.35, sustain:.18, release:.40, bright:9.6,  brightEnd:2.3, hammer:.58, oct:0, detune:3 },
+  /* v0.77.0：新增 2 套真实钢琴 + 11 种键盘 / 管弦 / 其他音色（离线真实采样优先，合成参数仅作缺失兜底） */
+  yamaha_upright: { label:'雅马哈立式',      spec:PIANO_SPEC, attack:.003, decay:.36, sustain:.19, release:.43, bright:8.7,  brightEnd:2.5, hammer:.53, oct:0, detune:4 },
+  kawai_legacy:   { label:'卡瓦依三角·经典', spec:PIANO_SPEC, attack:.003, decay:.42, sustain:.21, release:.47, bright:8.9,  brightEnd:2.6, hammer:.56, oct:0, detune:3 },
+  bright_grand:   { label:'明亮三角钢琴',    spec:PIANO_SPEC, attack:.003, decay:.40, sustain:.20, release:.46, bright:10.5, brightEnd:2.5, hammer:.62, oct:0, detune:3 },
+  electric_grand: { label:'电三角钢琴',      spec:[1,.46,.20,.10,.06,.03,.015], attack:.003, decay:.72, sustain:.26, release:.46, bright:8.6,  brightEnd:3.0, hammer:.28, oct:0, detune:4 },
+  honkytonk:      { label:'酒吧钢琴',        spec:PIANO_SPEC, attack:.003, decay:.34, sustain:.18, release:.40, bright:9.8,  brightEnd:2.4, hammer:.62, oct:0, detune:8 },
+  harpsichord:    { label:'羽管键琴',        spec:[1,.35,.25,.12,.08,.05,.03], attack:.002, decay:.42, sustain:.12, release:.25, bright:12.0, brightEnd:3.4, hammer:.50, oct:0, detune:2 },
+  church_organ:   { label:'教堂管风琴',      spec:[1,.55,.40,.30,.25,.18,.14,.10,.08], attack:.04, decay:.12, sustain:.82, release:.35, bright:5.6, brightEnd:3.6, hammer:0, oct:0, detune:3 },
+  orchestral_harp:{ label:'竖琴',            spec:[1,.40,.28,.16,.10,.06,.04], attack:.002, decay:.55, sustain:.12, release:.55, bright:10.5, brightEnd:3.2, hammer:.40, oct:0, detune:2 },
+  violin:         { label:'小提琴',          spec:[1,.55,.38,.26,.18,.12,.08,.05,.03], attack:.07, decay:.22, sustain:.78, release:.28, bright:7.2, brightEnd:4.2, hammer:0, oct:0, detune:5 },
+  cello:          { label:'大提琴',          spec:[1,.55,.40,.28,.20,.14,.09,.06,.04], attack:.08, decay:.25, sustain:.80, release:.32, bright:5.0, brightEnd:4.0, hammer:0, oct:0, detune:4 },
+  flute:          { label:'长笛',            spec:[1,.22,.10,.04,.02,.01], attack:.03, decay:.18, sustain:.78, release:.22, bright:5.2, brightEnd:3.8, hammer:0, oct:0, detune:2 },
+  clarinet:       { label:'单簧管',          spec:[1,.48,.28,.14,.08,.04,.02], attack:.025, decay:.15, sustain:.80, release:.20, bright:6.2, brightEnd:3.8, hammer:0, oct:0, detune:1 },
+  vibraphone:     { label:'颤音琴',          spec:[1,.12,.55,.14,.28,.08,.14,.04], attack:.002, decay:.75, sustain:.30, release:.70, bright:7.0, brightEnd:5.0, hammer:.20, oct:0, detune:2 },
   epiano:   { label:'电钢琴', spec:[1,.34,.14,.07,.04,.02,.012],                   attack:.004, decay:.88, sustain:.34, release:.60, bright:7,   brightEnd:3.2, hammer:.14, oct:0,  detune:5 },
   strings:  { label:'弦乐',   spec:[1,.55,.38,.26,.18,.12,.08,.05,.03],            attack:.10,  decay:.28, sustain:.76, release:.90, bright:4.6, brightEnd:3.6, hammer:0,   oct:0,  detune:9 },
   guzheng:  { label:'古筝',   spec:[1,.50,.42,.24,.16,.10,.06,.04],                attack:.002, decay:.50, sustain:.14, release:.45, bright:11,  brightEnd:3.0, hammer:.45, oct:0,  detune:2 },
@@ -6188,6 +6202,19 @@ var SAMPLER = {
   yamaha_hall:  { engine:'salamander' },
   kawai:        { engine:'salamander' },
   knight:       { engine:'salamander' },
+  yamaha_upright: { engine:'salamander' },
+  kawai_legacy:   { engine:'salamander' },
+  bright_grand:   { engine:'midi', inst:'bright_acoustic_piano' },
+  electric_grand: { engine:'midi', inst:'electric_grand_piano' },
+  honkytonk:      { engine:'midi', inst:'honky-tonk_piano' },
+  harpsichord:    { engine:'midi', inst:'harpsichord' },
+  church_organ:   { engine:'midi', inst:'church_organ' },
+  orchestral_harp:{ engine:'midi', inst:'orchestral_harp' },
+  violin:         { engine:'midi', inst:'violin' },
+  cello:          { engine:'midi', inst:'cello' },
+  flute:          { engine:'midi', inst:'flute' },
+  clarinet:       { engine:'midi', inst:'clarinet' },
+  vibraphone:     { engine:'midi', inst:'vibraphone' },
   epiano:   { engine:'midi', inst:'electric_piano_1' },
   strings:  { engine:'midi', inst:'string_ensemble_1' },
   guzheng:  { engine:'midi', inst:'koto' },
@@ -8852,13 +8879,185 @@ var midi = {
          stats: bleMidiStatsFresh(), _pktMsgs: [] }
 };
 
+/* v0.77.0：安卓 App 原生 MIDI 桥接（NativeMidi 插件）。Android WebView 不支持 Web MIDI / Web Bluetooth，
+   App 内通过原生插件走 BLE MIDI GATT（蓝牙）或 Android MidiManager（USB / 系统 MIDI），
+   收到数据后复用现有 bleMidiParser / midiHandleMessage。 */
+var _NATIVE_MIDI_PLUGIN = null;
+var NATIVE_MIDI = { enabled: false, bound: false, connected: false, mode: '', name: '', address: '',
+                    connecting: false, parser: null, pktMsgs: [] };
+function _nativeMidiPlugin(){
+  if (_NATIVE_MIDI_PLUGIN) return _NATIVE_MIDI_PLUGIN;
+  try {
+    var c = window.Capacitor;
+    if (!c) return null;
+    if (c.Plugins && c.Plugins.NativeMidi) _NATIVE_MIDI_PLUGIN = c.Plugins.NativeMidi;
+    else if (typeof c.registerPlugin === 'function') _NATIVE_MIDI_PLUGIN = c.registerPlugin('NativeMidi');
+  } catch(e){}
+  return _NATIVE_MIDI_PLUGIN;
+}
+function _nativeMidiAvailable(){
+  if (!_isNativeApp()) return false;
+  try {
+    var c = window.Capacitor;
+    var pf = (c && typeof c.getPlatform === 'function') ? c.getPlatform() : '';
+    if (pf && pf !== 'android') return false;
+  } catch(e){}
+  return !!_nativeMidiPlugin();
+}
+function _nativeMidiB64ToU8(s){
+  if (!s || typeof atob !== 'function') return null;
+  try {
+    var bin = atob(s), u = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+    return u;
+  } catch(e){ return null; }
+}
+function nativeMidiApplyState(st){
+  if (!midi || !midi.ble) return;
+  st = st || {};
+  var ble = midi.ble;
+  NATIVE_MIDI.connecting = !!st.connecting;
+  if (!st.connected && st.connecting){
+    ble.native = true; ble.connecting = true; ble.stage = 'connect';
+    if (typeof midiRender === 'function') midiRender();
+    return;
+  }
+  if (st.connected){
+    NATIVE_MIDI.connected = true;
+    NATIVE_MIDI.mode = st.mode === 'usb' ? 'usb' : 'ble';
+    NATIVE_MIDI.name = st.name || (NATIVE_MIDI.mode === 'ble' ? '蓝牙 MIDI 键盘' : 'USB MIDI 键盘');
+    NATIVE_MIDI.address = st.address || '';
+    if (NATIVE_MIDI.mode === 'ble'){
+      ble.native = true;
+      ble.connected = true; ble.connecting = false; ble.reconnecting = false; ble.restoring = false;
+      ble.deviceName = NATIVE_MIDI.name; ble.error = ''; ble.stage = 'ready';
+      ble.want = true; ble.autoResume = true; ble.retries = 0;
+      midi.input = null; midi.inputs = []; midi.inputId = '';
+    } else {
+      bleMidiCleanup(false); ble.native = false;
+      ble.connected = false; ble.connecting = false; ble.reconnecting = false; ble.restoring = false;
+      ble.deviceName = ''; ble.stage = ''; ble.want = false;
+      var inp = { id: 'native-usb:' + NATIVE_MIDI.address, name: NATIVE_MIDI.name, manufacturer: 'USB MIDI', native: true };
+      midi.input = inp; midi.inputs = [inp]; midi.inputId = inp.id;
+    }
+    midi.connecting = false;
+    midiSyncConnected();
+    if (typeof midiRender === 'function') midiRender();
+    return;
+  }
+  var was = NATIVE_MIDI.connected;
+  var wasMode = NATIVE_MIDI.mode;
+  NATIVE_MIDI.connected = false; NATIVE_MIDI.mode = ''; NATIVE_MIDI.name = ''; NATIVE_MIDI.address = '';
+  NATIVE_MIDI.parser = null;
+  if (ble.native || wasMode === 'ble'){
+    bleMidiCleanup(false);
+    ble.native = false;
+    ble.connected = false; ble.connecting = false; ble.reconnecting = false; ble.restoring = false;
+    ble.deviceName = ''; ble.stage = ''; ble.want = false; ble.error = '';
+  }
+  if (midi.input && midi.input.native){ midi.input = null; midi.inputs = []; midi.inputId = ''; }
+  midi.connecting = false;
+  midiSyncConnected();
+  if (was){
+    midiClearHeld();
+    midiRender();
+    midiTip(wasMode === 'ble' ? '蓝牙 MIDI 已断开' : 'MIDI 键盘已断开', 1600);
+  } else if (typeof midiRender === 'function'){
+    midiRender();
+  }
+}
+function nativeMidiOnData(ev){
+  if (!ev || !ev.data || !midi) return;
+  var u8 = _nativeMidiB64ToU8(ev.data);
+  if (!u8 || !u8.length) return;
+  if (ev.mode === 'ble'){
+    var ble = midi.ble;
+    if (!ble || !ble.connected) return;
+    if (!NATIVE_MIDI.parser) NATIVE_MIDI.parser = bleMidiParserCreate(function(msg){ NATIVE_MIDI.pktMsgs.push(msg); });
+    var out = NATIVE_MIDI.pktMsgs;
+    out.length = 0;
+    var t0 = bleMidiNowMs();
+    bleMidiParse(NATIVE_MIDI.parser, u8);
+    var n = out.length;
+    if (!n) return;
+    midi._batching = true; midi._paintDirty = false; midi._actDirty = false;
+    try {
+      for (var i = 0; i < n; i++){ try { midiHandleMessage({ data: out[i] }) } catch(e1){} }
+    } finally {
+      midi._batching = false;
+      if (midi._paintDirty && typeof midiPaintHeld === 'function') midiPaintHeld();
+      if (midi._actDirty && typeof midiRenderActivity === 'function') midiRenderActivity();
+      midi._paintDirty = false; midi._actDirty = false;
+    }
+    try { if (ble.stats) bleMidiRecordStats(t0, n); } catch(e2){}
+  } else if (ev.mode === 'usb'){
+    try { midiHandleMessage({ data: u8 }); } catch(e){}
+  }
+}
+function nativeMidiInit(){
+  if (!_nativeMidiAvailable()) return;
+  var p = _nativeMidiPlugin();
+  if (!p) return;
+  NATIVE_MIDI.enabled = true;
+  if (!NATIVE_MIDI.bound){
+    NATIVE_MIDI.bound = true;
+    try {
+      if (typeof p.addListener === 'function'){
+        Promise.resolve(p.addListener('midiData', nativeMidiOnData)).catch(function(){});
+        Promise.resolve(p.addListener('midiState', nativeMidiApplyState)).catch(function(){});
+      }
+    } catch(e){}
+  }
+  try {
+    Promise.resolve(p.getState()).then(function(st){ if (st && st.connected) nativeMidiApplyState(st); }).catch(function(){});
+  } catch(e){}
+}
+function nativeMidiConnect(kind){
+  var p = _nativeMidiPlugin();
+  if (!p) return;
+  try { var lc0 = previewTapCtx(); if (lc0 && lc0.state === 'suspended') lc0.resume() } catch(e0){}
+  try { var ac0 = ensureCtx(); if (ac0 && ac0.state === 'suspended' && !(synth.playing && synth.paused)) ac0.resume() } catch(e0){}
+  try { warmTapSamples(); } catch(eW){}
+  if (kind === 'ble'){
+    var ble = midi.ble;
+    if (ble.connected && ble.native) return;
+    if (ble.connecting) return;
+    ble.supported = true; ble.want = true; ble.error = ''; ble.connecting = true; ble.stage = 'pick';
+    ble.autoResume = true; ble.reconnecting = false; ble.restoring = false; ble.retries = 0;
+    ble.stats = bleMidiStatsFresh(); ble.battery = null; ble.native = true;
+    NATIVE_MIDI.parser = bleMidiParserCreate(function(msg){ NATIVE_MIDI.pktMsgs.push(msg); });
+    midi.error = '';
+    midiRender();
+    Promise.resolve(p.connectBluetooth()).then(function(st){
+      if (st && st.connected) nativeMidiApplyState(st);
+    }).catch(function(err){
+      ble.connecting = false; ble.want = false; ble.native = false; ble.stage = ''; ble.autoResume = false;
+      ble.error = (err && err.message) ? ('连接蓝牙 MIDI 失败：' + err.message) : '连接蓝牙 MIDI 失败';
+      midiSyncConnected(); midiRender();
+    });
+  } else {
+    if (midi.connecting) return;
+    midi.connecting = true; midi.error = '';
+    midiRender();
+    Promise.resolve(p.connectUsb()).then(function(st){
+      if (st && st.connected) nativeMidiApplyState(st);
+      else { midi.connecting = false; midiRender(); }
+    }).catch(function(err){
+      midi.connecting = false;
+      midi.error = (err && err.message) ? ('连接 MIDI 失败：' + err.message) : '连接 MIDI 失败';
+      midiRender();
+    });
+  }
+}
 function midiIsSupported(){
+  if (_nativeMidiAvailable()) return true;
   return typeof navigator !== 'undefined' && !!navigator && typeof navigator.requestMIDIAccess === 'function';
 }
 function midiIsSecure(){
   return !(typeof window !== 'undefined' && window.isSecureContext === false);
 }
 function bleMidiSupported(){
+  if (_nativeMidiAvailable()) return true;
   return typeof navigator !== 'undefined' && !!navigator && !!navigator.bluetooth
     && typeof navigator.bluetooth.requestDevice === 'function';
 }
@@ -9135,9 +9334,11 @@ function bleMidiAttach(device, opts){
 function bleMidiConnect(){
   if (!midi || !midi.ble) return;
   var ble = midi.ble;
-  if (ble.connected && ble.char) return;
+  if (ble.connected && (ble.char || ble.native)) return;
   if (ble.reconnecting || ble.restoring) bleMidiCancelPending();
   if (ble.connecting) return;
+  /* v0.77.0：安卓 App 内走原生 BLE MIDI 桥接（WebView 没有 Web Bluetooth） */
+  if (_nativeMidiAvailable()){ nativeMidiConnect('ble'); return; }
   ble.supported = bleMidiSupported();
   if (!ble.supported || !midiIsSecure()){
     ble.error = !ble.supported
@@ -9224,7 +9425,14 @@ function bleMidiScheduleRetry(delay){
 function bleMidiDisconnect(silent){
   if (!midi || !midi.ble) return;
   var ble = midi.ble;
-  var had = ble.connected || ble.connecting || ble.reconnecting || ble.restoring || !!ble.device;
+  var nativeBle = !!(ble.native || NATIVE_MIDI.mode === 'ble' || (ble.connecting && _nativeMidiAvailable()));
+  if (nativeBle){
+    try { var nmp = _nativeMidiPlugin(); if (nmp) Promise.resolve(nmp.disconnect()).catch(function(){}); } catch(e){}
+    NATIVE_MIDI.connected = false; NATIVE_MIDI.mode = ''; NATIVE_MIDI.name = ''; NATIVE_MIDI.address = '';
+    NATIVE_MIDI.connecting = false; NATIVE_MIDI.parser = null;
+    ble.native = false;
+  }
+  var had = ble.connected || ble.connecting || ble.reconnecting || ble.restoring || !!ble.device || nativeBle;
   ble.gen++;
   bleMidiClearRetry();
   ble.want = false; ble.reconnecting = false; ble.restoring = false; ble.retries = 0;
@@ -9267,6 +9475,7 @@ function bleMidiRestore(){
   var ble = midi && midi.ble;
   if (!ble) return;
   if (ble.connected || ble.connecting || ble.reconnecting || ble.restoring) return;
+  if (_nativeMidiAvailable()) return;   /* v0.77.0：原生 App 由 NativeMidi.getState() 恢复，不走 Web Bluetooth */
   if (!bleMidiSupported() || !midiIsSecure()) return;
   if (typeof navigator.bluetooth.getDevices !== 'function') return;
   var saved = bleMidiReadLast();
@@ -9786,6 +9995,7 @@ function midiRender(){
   var supported = midiIsSupported(), secure = midiIsSecure();
   var ble = midi.ble || {};
   var bleSup = bleMidiSupported();
+  var nativeM = _nativeMidiAvailable();
   var bleConnected = !!ble.connected;
   var cls = '', text = '', btnTxt = '连接 MIDI 键盘', dis = false;
   if (midi.connecting){
@@ -9794,29 +10004,29 @@ function midiRender(){
     cls = 'busy';
     text = '蓝牙 MIDI 已断开，正在自动重连（第 ' + Math.max(1, ble.retries || 0) + '/' + BLE_RETRY_MAX + ' 次）…';
     btnTxt = midi.input ? '重新检测' : (supported ? '连接 MIDI 键盘' : '不支持');
-    dis = midi.input ? false : (!supported || !secure);
+    dis = midi.input ? false : (!supported || (!secure && !nativeM));
   } else if (ble.restoring){
     cls = 'busy';
     text = '正在连接上次的蓝牙 MIDI 键盘…' + (ble.stage && ble.stage !== 'ready' ? (' · ' + bleMidiStageText(ble.stage)) : '');
     btnTxt = midi.input ? '重新检测' : (supported ? '连接 MIDI 键盘' : '不支持');
-    dis = midi.input ? false : (!supported || !secure);
+    dis = midi.input ? false : (!supported || (!secure && !nativeM));
   } else if (ble.connecting){
     cls = 'busy';
     text = (ble.stage && ble.stage !== 'pick')
       ? ('正在连接蓝牙 MIDI 键盘… · ' + bleMidiStageText(ble.stage))
       : '正在搜索蓝牙 MIDI 键盘…请在弹窗里选择设备';
     btnTxt = midi.input ? '重新检测' : (supported ? '连接 MIDI 键盘' : '不支持');
-    dis = midi.input ? false : (!supported || !secure);
+    dis = midi.input ? false : (!supported || (!secure && !nativeM));
   } else if (bleConnected && midi.input){
     cls = 'on';
     text = '已连接 · 蓝牙 · ' + (ble.deviceName || '蓝牙 MIDI 键盘') + ' · 另有 ' + (midi.input.name || midi.input.manufacturer || 'MIDI 键盘');
     btnTxt = '重新检测';
   } else if (bleConnected){
     cls = 'on'; text = '已连接 · 蓝牙 · ' + (ble.deviceName || '蓝牙 MIDI 键盘');
-    btnTxt = supported ? '连接 MIDI 键盘' : '不支持'; dis = !supported || !secure;
+    btnTxt = supported ? '连接 MIDI 键盘' : '不支持'; dis = !supported || (!secure && !nativeM);
   } else if (midi.connected && midi.input){
     cls = 'on'; text = '已连接 · ' + (midi.deviceName || 'MIDI 键盘'); btnTxt = '重新检测';
-  } else if (!secure){
+  } else if (!secure && !nativeM){
     text = '当前页面不是 HTTPS / localhost，浏览器不允许连接 MIDI 键盘'; btnTxt = '不可用'; dis = true;
   } else if (midi.error){
     cls = 'err'; text = midi.error; btnTxt = '重新连接';
@@ -9831,6 +10041,8 @@ function midiRender(){
     btnTxt = '不支持'; dis = true;
   } else if (midi.access && !midi.inputs.length){
     text = '已授权，但未检测到 MIDI 输入设备 · 插上键盘会自动出现'; btnTxt = '重新检测';
+  } else if (nativeM){
+    text = '未连接 · 支持 USB / 安卓原生蓝牙 MIDI';
   } else {
     text = '未连接 · 支持 USB / 系统蓝牙 / 网页蓝牙直连';
   }
@@ -9844,23 +10056,27 @@ function midiRender(){
     btn.disabled = dis;
     btn.title = cls === 'on'
       ? '已连接，点击可重新检测设备；换了设备可在右侧下拉里选择输入'
-      : '连接 USB / 系统已配对的蓝牙 MIDI 键盘（Web MIDI）：连接后可直接按琴键修改当前选中的音，也能用真实琴键跟弹练习；网页直连蓝牙请点右侧「连接蓝牙 MIDI」';
+      : (nativeM
+          ? '安卓 App 原生连接 USB MIDI 键盘（也支持系统已配对的蓝牙 MIDI）：连接后可直接按琴键修改当前选中的音，也能用真实琴键跟弹练习；BLE 蓝牙键盘请点右侧「连接蓝牙 MIDI」'
+          : '连接 USB / 系统已配对的蓝牙 MIDI 键盘（Web MIDI）：连接后可直接按琴键修改当前选中的音，也能用真实琴键跟弹练习；网页直连蓝牙请点右侧「连接蓝牙 MIDI」');
   }
   if (bleBtn){
     if (ble.reconnecting || ble.restoring){ bleBtn.textContent = '重新选择'; bleBtn.disabled = false; }
     else if (ble.connecting){ bleBtn.textContent = '搜索中…'; bleBtn.disabled = true; }
     else if (ble.connected){ bleBtn.textContent = '断开蓝牙'; bleBtn.disabled = false; }
-    else if (!bleSup || !secure){ bleBtn.textContent = '蓝牙不可用'; bleBtn.disabled = true; }
+    else if (!bleSup || (!secure && !nativeM)){ bleBtn.textContent = '蓝牙不可用'; bleBtn.disabled = true; }
     else if (ble.error){ bleBtn.textContent = '重连蓝牙'; bleBtn.disabled = false; }
     else { bleBtn.textContent = '连接蓝牙 MIDI'; bleBtn.disabled = false; }
     bleBtn.title = (ble.reconnecting || ble.restoring)
       ? '正在自动重连 ' + ((ble.lastDevice && ble.lastDevice.name) || '蓝牙 MIDI 键盘') + ' · 点击可取消并重新选择设备'
       : (ble.connected
-          ? '已通过网页蓝牙直连 ' + (ble.deviceName || '蓝牙 MIDI 键盘') + ' · 点击断开'
+          ? ((ble.native ? '已通过安卓原生蓝牙直连 ' : '已通过网页蓝牙直连 ') + (ble.deviceName || '蓝牙 MIDI 键盘') + ' · 点击断开')
           : (!bleSup
               ? '当前浏览器不支持网页蓝牙（Web Bluetooth） · 请用电脑 Chrome / Edge 或安卓 Chrome；iPhone 可通过 USB 或支持 BLE MIDI 的 App 桥接'
-              : (!secure ? '当前页面不是 HTTPS / localhost，浏览器不允许使用蓝牙'
-                         : '直接通过网页蓝牙（Web Bluetooth）连接 BLE MIDI 键盘（无需系统配对；电脑 Chrome / Edge 与安卓 Chrome 支持）')));
+              : ((!secure && !nativeM) ? '当前页面不是 HTTPS / localhost，浏览器不允许使用蓝牙'
+                         : (nativeM
+                             ? '安卓 App 原生搜索并连接 BLE MIDI 键盘（无需系统配对；首次会请求「附近设备」权限）'
+                             : '直接通过网页蓝牙（Web Bluetooth）连接 BLE MIDI 键盘（无需系统配对；电脑 Chrome / Edge 与安卓 Chrome 支持）'))));
     bleBtn.setAttribute('aria-pressed', ble.connected ? 'true' : 'false');
   }
   if (st){ st.textContent = text; st.title = text; }
@@ -9890,7 +10106,7 @@ function midiRender(){
   if (neb){
     neb.textContent = midi.connected ? '已连接'
                     : ((midi.connecting || ble.connecting || ble.reconnecting || ble.restoring) ? '连接中…' : ((midi.error || ble.error) ? '重连' : '连接'));
-    neb.disabled = !!midi.connecting || !!ble.connecting || !!ble.reconnecting || !!ble.restoring || ((!supported && !bleSup) || !secure);
+    neb.disabled = !!midi.connecting || !!ble.connecting || !!ble.reconnecting || !!ble.restoring || ((!supported && !bleSup) || (!secure && !nativeM));
   }
   var adv = document.getElementById('neMidiAdv');
   if (adv) adv.checked = !!midi.advance;
@@ -9952,6 +10168,8 @@ function midiSelectInput(id){
 }
 function midiConnect(){
   if (midi.connecting) return;
+  /* v0.77.0：安卓 App 内走原生 USB / 系统 MIDI（WebView 没有 Web MIDI） */
+  if (_nativeMidiAvailable()){ nativeMidiConnect('usb'); return; }
   if (!midiIsSupported() || !midiIsSecure()){ midi.error = ''; midiRender(); return; }
   if (midi.access){ midiBindInputs(); return; }
   midi.connecting = true; midi.error = ''; midiRender();
@@ -10113,6 +10331,7 @@ function midiNoteOff(note){
   midiPaintHeld();
 }
 function midiInit(){
+  try { nativeMidiInit(); } catch(eN){}
   midi.supported = midiIsSupported();
   if (!midi.ble) midi.ble = {};
   var bleDefs = { supported: false, connecting: false, connected: false, device: null, char: null,
@@ -10169,6 +10388,12 @@ function midiInit(){
     document.addEventListener('visibilitychange', function(){
       if (document.visibilityState === 'visible'){
         try { bleMidiResumeOnVisible() } catch(e){}
+        try {
+          if (_nativeMidiAvailable()){
+            var nmp = _nativeMidiPlugin();
+            if (nmp && typeof nmp.getState === 'function') Promise.resolve(nmp.getState()).then(function(st){ if (st) nativeMidiApplyState(st); }).catch(function(){});
+          }
+        } catch(eN){}
         if (_blePanelOpen) bleMidiPanelSchedule();
       }
     });

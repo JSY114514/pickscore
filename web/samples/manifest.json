@@ -1,5 +1,5 @@
 {
- "version": "0.69.0",
+ "version": "0.77.0",
  "bitrateKbps": 96,
  "timbre": [
   "piano",
@@ -7,12 +7,25 @@
   "strings",
   "guzheng",
   "musicbox",
+  "bright_grand",
+  "electric_grand",
+  "honkytonk",
+  "harpsichord",
+  "church_organ",
+  "orchestral_harp",
+  "violin",
+  "cello",
+  "flute",
+  "clarinet",
+  "vibraphone",
   "steinway",
   "kawai_grand",
   "yamaha_grand",
   "yamaha_hall",
   "kawai",
-  "knight"
+  "knight",
+  "yamaha_upright",
+  "kawai_legacy"
  ],
  "anchors": [
   21,

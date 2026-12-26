@@ -5,14 +5,14 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#070A12">
 <title>谱刻 · 把声音变成谱子</title>
-<link rel="manifest" href="./manifest.webmanifest?v=0.76.0">
+<link rel="manifest" href="./manifest.webmanifest?v=0.77.0">
 <link rel="icon" type="image/png" href="./icons/icon-192.png">
 <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="谱刻">
 <meta name="mobile-web-app-capable" content="yes">
-<link rel="stylesheet" href="./style.css?v=0.76.0">
+<link rel="stylesheet" href="./style.css?v=0.77.0">
 <link rel="preload" href="./fonts/DMSerifDisplay-Italic.ttf" as="font" type="font/ttf" crossorigin>
 <style id="psSplashCss">
 @font-face{font-family:"PS DM Serif Display";src:url("./fonts/DMSerifDisplay-Italic.ttf") format("truetype");font-style:italic;font-weight:400;font-display:swap}
@@ -143,7 +143,7 @@ html.ps-splashing,html.ps-splashing body{overflow:hidden}
 <header class="nav">
   <div class="wrap nav-in">
     <div class="brand"><span class="dot"></span>谱刻 <em>PICKSCORE</em></div>
-    <div class="nav-links"><span>把声音变成谱子</span><span id="verTag">v0.76.0</span><button id="btnServer" class="btn-install btn-srv" type="button" title="手机连接电脑后端，解锁全部电脑端功能">手机连接</button><button id="btnInstall" class="btn-install" type="button" hidden>安装 App</button></div>
+    <div class="nav-links"><span>把声音变成谱子</span><span id="verTag">v0.77.0</span><button id="btnServer" class="btn-install btn-srv" type="button" title="手机连接电脑后端，解锁全部电脑端功能">手机连接</button><button id="btnInstall" class="btn-install" type="button" hidden>安装 App</button></div>
   </div>
 </header>
 
@@ -546,21 +546,36 @@ html.ps-splashing,html.ps-splashing body{overflow:hidden}
               <option value="piano">原声钢琴 · 默认</option>
               <option value="steinway">施坦威 B 型三角</option>
               <option value="kawai_grand">卡瓦依三角</option>
+              <option value="kawai_legacy">卡瓦依三角 · 经典录音</option>
               <option value="yamaha_grand">雅马哈 C5 三角</option>
               <option value="yamaha_hall">雅马哈音乐厅三角</option>
+              <option value="bright_grand">明亮三角钢琴</option>
             </optgroup>
             <optgroup label="立式钢琴">
               <option value="kawai">卡瓦依立式</option>
               <option value="knight">奈特立式</option>
+              <option value="yamaha_upright">雅马哈立式</option>
             </optgroup>
-            <optgroup label="其他音色">
+            <optgroup label="电钢 / 键盘">
+              <option value="electric_grand">电三角钢琴</option>
+              <option value="honkytonk">酒吧钢琴</option>
               <option value="epiano">电钢琴</option>
+              <option value="harpsichord">羽管键琴</option>
+              <option value="church_organ">教堂管风琴</option>
+            </optgroup>
+            <optgroup label="管弦 / 其他">
               <option value="strings">弦乐</option>
+              <option value="violin">小提琴</option>
+              <option value="cello">大提琴</option>
+              <option value="orchestral_harp">竖琴</option>
+              <option value="flute">长笛</option>
+              <option value="clarinet">单簧管</option>
+              <option value="vibraphone">颤音琴</option>
               <option value="guzheng">古筝</option>
               <option value="musicbox">八音盒</option>
             </optgroup>
           </select>
-          <label class="chip" title="直接拉真实乐器录音（新增施坦威 / 卡瓦依 / 雅马哈 / 奈特 6 种真实逐键实录，离线可用；关掉用内置合成）"><input type="checkbox" id="realChk" checked><span>真实音色</span></label>
+          <label class="chip" title="直接拉真实乐器录音（含施坦威 / 卡瓦依 / 雅马哈 / 奈特等 8 种钢琴实录 + 16 种键盘 / 管弦 / 其他音色，离线可用；关掉用内置合成）"><input type="checkbox" id="realChk" checked><span>真实音色</span></label>
           <label class="speedbox" title="练琴速度">
             <span>速度</span>
             <input type="range" id="speedRange" min="40" max="120" value="100" step="5">
@@ -662,7 +677,7 @@ html.ps-splashing,html.ps-splashing body{overflow:hidden}
   </section>
 
   <div class="wrap foot">
-    <span>谱刻 PICKSCORE · v0.76.0</span>
+    <span>谱刻 PICKSCORE · v0.77.0</span>
     <span>Transkun 转录（音符 F1 0.988）· 自研简谱渲染 · 双手大谱表与踏板</span>
   </div>
 </main>
@@ -857,9 +872,9 @@ html.ps-splashing,html.ps-splashing body{overflow:hidden}
   <div class="ps-scan-hint" id="psScanHint">对准电脑端「手机连接」里的二维码</div>
 </div>
 
-<script src="./vendor/abcjs-basic-min.js?v=0.76.0"></script>
-<script src="./vendor/qrcode.min.js?v=0.76.0"></script>
-<script src="./hw.js?v=0.76.0"></script>
-<script src="./app.js?v=0.76.0"></script>
+<script src="./vendor/abcjs-basic-min.js?v=0.77.0"></script>
+<script src="./vendor/qrcode.min.js?v=0.77.0"></script>
+<script src="./hw.js?v=0.77.0"></script>
+<script src="./app.js?v=0.77.0"></script>
 </body>
 </html>
