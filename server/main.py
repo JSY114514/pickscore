@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-谱刻后端 v0.75.0
+谱刻后端 v0.76.0
 两条引擎，自动选路：
   piano  —— Transkun v2（半 CRF 事件级钢琴转录，MAESTRO v3 onset+offset F1 0.983）
   basic  —— basic-pitch（通用单声部 / 轻复音，兜底）
@@ -32,7 +32,7 @@ TMP = BASE_DIR / "tmp"
 TMP.mkdir(exist_ok=True)
 CACHE_DIR = BASE_DIR / "cache"          # 同一份音频 + 同一套参数，第二次直接秒出
 CACHE_DIR.mkdir(exist_ok=True)
-CACHE_VERSION = "0.75.0"           # 0.11.0：MusicXML 改为按格自建，旧缓存里的谱面时间轴是错的，必须重算
+CACHE_VERSION = "0.76.0"           # 0.11.0：MusicXML 改为按格自建，旧缓存里的谱面时间轴是错的，必须重算
 
 
 def _code_stamp() -> str:
@@ -209,7 +209,7 @@ SEG_HOP = CFG["seg_hop"]                # 每段前进步长，8→12 可省 1/3
 SEP_MODEL = CFG["sep_model"]            # 人声/伴奏分离，2-stem，CPU 可跑
 DEMUCS_MODEL = CFG["demucs_model"]      # 6-stem，能单独把钢琴轨拿出来的就是它
 
-app = FastAPI(title="谱刻 API", version="0.75.0")
+app = FastAPI(title="谱刻 API", version="0.76.0")
 
 REMOTE = REM_MOD.RemoteAccess(BASE_DIR)
 
@@ -513,6 +513,7 @@ def _lan_urls(request=None):
 JOB_SLOTS = max(1, int(CFG.get("processes") or 1))
 _JOB_SEM = threading.Semaphore(JOB_SLOTS)
 _JOB_ACTIVE = {}                           # owner -> 开始时间；支持多槽位
+_JOB_KIND = {}                             # v0.76.0：owner -> 任务类型（transcribe / from-url），刷新后恢复用
 _JOB_START = [0.0]                         # 最老任务开始时间，用来识别卡死的僵尸任务 / busySec
 _JOB_OWNER = [None]                        # 兼容旧字段：记录最近占槽的 owner
 _JOB_LOCK = threading.Lock()
@@ -573,13 +574,16 @@ def pg_set(job, stage, label, extra=None):
 
 @app.get("/api/progress")
 def api_progress(job: str = ""):
+    with _JOB_LOCK:
+        _act = bool(job) and job in _JOB_ACTIVE
     with PROG_LOCK:
         r = PROG.get(job)
         if not r:
-            return {"ok": True, "stage": "", "label": "", "elapsed": 0, "extra": {}}
+            return {"ok": True, "stage": "", "label": "", "elapsed": 0, "extra": {}, "active": _act}
         return {"ok": True, "stage": r.get("stage", ""), "label": r.get("label", ""),
                 "elapsed": round(time.time() - r.get("t0", time.time()), 1),
                 "cancelled": bool(r.get("cancel")),   # v0.42.0：用户已点取消
+                "active": _act,                       # v0.76.0：刷新后判断旧任务是否仍在跑
                 "extra": r.get("extra") or {}}
 
 
@@ -641,6 +645,7 @@ def release_job_slot(job):
         if job not in _JOB_ACTIVE:
             return False
         _JOB_ACTIVE.pop(job, None)
+        _JOB_KIND.pop(job, None)
         if _JOB_OWNER[0] == job:
             _JOB_OWNER[0] = next(reversed(_JOB_ACTIVE), None) if _JOB_ACTIVE else None
         _JOB_START[0] = min(_JOB_ACTIVE.values()) if _JOB_ACTIVE else 0.0
@@ -685,6 +690,30 @@ def api_cancel(job: str = ""):
             "slot": released, "stopped": stopped}
 
 
+def _active_jobs_public():
+    """v0.76.0：当前占用槽位的任务摘要，供刷新页面 / 重开 PWA 后重新接上进度与取消。
+    只暴露任务 id、类型、已跑秒数和当前阶段，不含文件名等隐私信息。"""
+    now = time.time()
+    with _JOB_LOCK:
+        items = list(_JOB_ACTIVE.items())
+        kinds = dict(_JOB_KIND)
+    with PROG_LOCK:
+        recs = {k: {"stage": v.get("stage", ""), "label": v.get("label", "")}
+                for k, v in PROG.items()}
+    out = []
+    for oid, t0 in items:
+        rec = recs.get(oid) or {}
+        out.append({
+            "id": str(oid),
+            "kind": kinds.get(oid, ""),
+            "elapsed": round(max(0.0, now - (t0 or now)), 1),
+            "stage": rec.get("stage", ""),
+            "label": rec.get("label", ""),
+        })
+    out.sort(key=lambda x: x["elapsed"], reverse=True)
+    return out
+
+
 @contextlib.contextmanager
 def guard_job(name="任务", job=None):
     """并行重任务槽位控制：按硬件自动决定同时跑 1 / 2 / 3 个（见 hardware.py）。
@@ -710,6 +739,7 @@ def guard_job(name="任务", job=None):
             if age > _JOB_STALE:                       # 客户端中途断开会让任务挂住，别让整站瘫掉
                 LOG.warning("上一个任务已挂 %.0f 分钟，判定僵尸，接管槽位", age / 60.0)
                 _JOB_ACTIVE.pop(oldest, None)
+                _JOB_KIND.pop(oldest, None)
                 got = len(_JOB_ACTIVE) < JOB_SLOTS
                 if got:
                     try:
@@ -724,6 +754,7 @@ def guard_job(name="任务", job=None):
                        % (JOB_SLOTS, age))
         now = time.time()
         _JOB_ACTIVE[owner] = now
+        _JOB_KIND[owner] = str(name or "任务")
         _JOB_OWNER[0] = owner
         _JOB_START[0] = min(_JOB_ACTIVE.values())
     try:
@@ -732,6 +763,7 @@ def guard_job(name="任务", job=None):
         with _JOB_LOCK:
             if owner in _JOB_ACTIVE:
                 _JOB_ACTIVE.pop(owner, None)
+                _JOB_KIND.pop(owner, None)
                 if _JOB_OWNER[0] == owner:
                     _JOB_OWNER[0] = next(reversed(_JOB_ACTIVE), None) if _JOB_ACTIVE else None
                 _JOB_START[0] = min(_JOB_ACTIVE.values()) if _JOB_ACTIVE else 0.0
@@ -795,7 +827,7 @@ def _cleanup_old_tmp(days=None):
 
 @app.on_event("startup")
 def _on_start():
-    _LOG.info("谱刻后端 0.75.0 启动，tmp=%s", TMP)
+    _LOG.info("谱刻后端 0.76.0 启动，tmp=%s", TMP)
     try:
         import hardware as HWMOD
         hw, rt = CFG.get("hardware") or {}, CFG.get("runtime") or {}
@@ -3085,7 +3117,7 @@ def health(request: Request = None):
         active = len(_JOB_ACTIVE)
         busy_sec = round(time.time() - _JOB_START[0], 1) if _JOB_START[0] else 0
     return {
-        "ok": True, "name": "pickscore", "version": "0.75.0",
+        "ok": True, "name": "pickscore", "version": "0.76.0",
         "lanUrls": _lan_urls(request),
         "lanEnabled": bool(CFG.get("lan_enabled")),
         "engines": ["auto", "piano", "basic"],
@@ -3105,6 +3137,7 @@ def health(request: Request = None):
         "busy": active >= JOB_SLOTS,
         "busySec": busy_sec,
         "activeJobs": active,
+        "activeJobList": _active_jobs_public(),   # v0.76.0：刷新后恢复任务行 / 取消旧任务
         "maxSeconds": MAX_SECONDS,
         # v0.47.0：硬件自动检测 + 自适应线程/并行任务规划（电脑端）
         "hardware": _hw_public(),
@@ -3661,7 +3694,14 @@ def _score_rename(sid: str, raw_title: str):
     except Exception:
         traceback.print_exc()
         raise HTTPException(status_code=500, detail="改名失败")
-    return {"ok": True, "id": sid, "title": title}
+    # v0.76.0：把重渲染后的谱面一起回给前端，改名后当前页的五线谱 / 简谱 / 专业谱面
+    # 立即换成新曲名，不用等下一次 rebuild，也避免旧页面再把旧标题写回去。
+    out = {"ok": True, "id": sid, "title": title}
+    if isinstance(d.get("result"), dict):
+        for _k in ("abc", "jianpuSvg", "musicxml"):
+            if isinstance(d["result"].get(_k), str):
+                out[_k] = d["result"][_k]
+    return out
 
 
 @app.patch("/api/scores/{sid}")
@@ -3880,7 +3920,22 @@ async def api_rebuild(body: RebuildIn):
         fifths = (int(body.keyFifths) if body.keyFifths is not None
                   else fifths_of(body.keyName))
         key_sig = dict((l, 1) for l in sig_letters(fifths))
-        title = (body.title or "未命名")[:60]
+        # v0.76.0：已有曲谱以曲谱库保存的曲名为准（改名接口是唯一改名入口）。
+        # 以前这里直接用前端 body.title：刷新前打开的旧页面还拿着数字文件名，
+        # 它一改谱 / 重建就会把刚改好的新曲名覆盖回旧名。
+        _sid = body.scoreId if re.fullmatch(r"[0-9A-Za-z_-]{1,64}", body.scoreId or "") else ""
+        _sp = (SCORE_DIR / (_sid + ".json")) if _sid else None
+        _blob0 = None
+        if _sp is not None and _sp.exists():
+            try:
+                _blob0 = json.loads(_sp.read_text(encoding="utf-8"))
+            except Exception:
+                _blob0 = None
+        _canon_title = ""
+        if isinstance(_blob0, dict):
+            _canon_title = str(_blob0.get("title") or
+                               ((_blob0.get("result") or {}).get("title")) or "").strip()[:60]
+        title = (_canon_title or (body.title or "未命名"))[:60]
         hm = _hand_mode(body.hand, body.leftHand)      # both / right / left
         _bpl = max(0, min(32, int(body.barsPerLine or 0)))   # v0.42.0 每行固定小节数
         hspan = _hand_span(body.handSpan)                    # v0.42.0 手型跨度
@@ -3961,13 +4016,13 @@ async def api_rebuild(body: RebuildIn):
                     _REBUILD_CACHE.popitem(last=False)
         # 曲谱库同步：从库里打开的就刷新那条；MIDI 直传 / 本地识别没有 id 的，
         # 第一次 rebuild 顺手建一条，之后前端记着这个 id，改一个音只更新不新增。
-        _sid = body.scoreId if re.fullmatch(r"[0-9A-Za-z_-]{1,64}", body.scoreId or "") else ""
-        _sp = (SCORE_DIR / (_sid + ".json")) if _sid else None
+        # _sid / _sp / _blob0 已在渲染前解析（v0.76.0：已有曲谱用库内 canonical title）。
         try:
             if _sp is not None and _sp.exists():
-                _blob = json.loads(_sp.read_text(encoding="utf-8"))
+                _blob = _blob0 if isinstance(_blob0, dict) else json.loads(_sp.read_text(encoding="utf-8"))
                 _res = _blob.get("result") or {}
                 _res.update({
+                    "title": title,
                     "notes": notes,
                     "bpm": round(bpm),
                     "keyName": body.keyName or "C",
@@ -3988,6 +4043,7 @@ async def api_rebuild(body: RebuildIn):
                 if xml is not None:
                     _res["musicxml"] = xml
                 _blob["result"] = _res
+                _blob["title"] = title
                 _blob["noteCount"] = len(notes)
                 _blob["bpm"] = round(bpm)
                 _blob["updatedAt"] = time.time()
@@ -4024,7 +4080,7 @@ async def api_rebuild(body: RebuildIn):
                                separators=(",", ":")).encode()).hexdigest()[:12])
         except Exception:
             traceback.print_exc()
-        return {"ok": True, "abc": abc, "abcMap": abc_map, "jianpuSvg": svg, "musicxml": xml,
+        return {"ok": True, "title": title, "abc": abc, "abcMap": abc_map, "jianpuSvg": svg, "musicxml": xml,
                 "notes": notes, "bpm": round(bpm), "chords": body.chords or [],
                 "gridSubdiv": sub,
                     "tempoMarks": dict(body.tempoMarks or {}),
@@ -4091,6 +4147,11 @@ async def api_transcribe(file: UploadFile = File(...), engine: str = "auto",
                         cache_put(key, hit)
                     except Exception:
                         traceback.print_exc()
+                try:
+                    pg_set(job, "done", "命中缓存，直接出谱",
+                           {"scoreId": hit.get("scoreId")} if hit.get("scoreId") else None)
+                except Exception:
+                    pass
                 return JSONResponse(hit)
 
             _p("decode", "转成 44.1k 单声道 wav…")
@@ -4108,6 +4169,11 @@ async def api_transcribe(file: UploadFile = File(...), engine: str = "auto",
                 result["scoreId"] = score_save(result, title=title, audio_sha1=_sha1)
             except Exception:
                 traceback.print_exc()
+            try:
+                pg_set(job, "done", "转谱完成",
+                       {"scoreId": result.get("scoreId")} if result.get("scoreId") else None)
+            except Exception:
+                pass
             cache_put(key, result)
             return JSONResponse(result)
     except JobCancelled:
@@ -4170,6 +4236,11 @@ async def api_from_url(body: UrlIn, job: str = ""):
                         cache_put(key, hit)
                     except Exception:
                         traceback.print_exc()
+                try:
+                    pg_set(job, "done", "命中缓存，直接出谱",
+                           {"scoreId": hit.get("scoreId")} if hit.get("scoreId") else None)
+                except Exception:
+                    pass
                 return JSONResponse(hit)
 
             result = await run_in_threadpool(
@@ -4183,6 +4254,11 @@ async def api_from_url(body: UrlIn, job: str = ""):
                 result["scoreId"] = score_save(result, title="来自链接", audio_sha1=_sha1)
             except Exception:
                 traceback.print_exc()
+            try:
+                pg_set(job, "done", "转谱完成",
+                       {"scoreId": result.get("scoreId")} if result.get("scoreId") else None)
+            except Exception:
+                pass
             cache_put(key, result)
             return JSONResponse(result)
     except JobCancelled:

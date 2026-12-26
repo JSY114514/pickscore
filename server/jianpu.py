@@ -281,7 +281,8 @@ VOICE_MAX = 3       # v0.39.0：同一只手一小节内最多拆几个声部（
 VOICE_GAP = 12.0    # 声部之间的垂直间距（上一个声部的下伸 → 下一个声部的上伸）
 
 
-def _layout(notes, units_per_bar, tonic, rest=True, sub=4, span_max=12):
+def _layout(notes, units_per_bar, tonic, rest=True, sub=4, span_max=12,
+            max_voices=VOICE_MAX):
     """一只手 → 每小节一个 item 列表。同时按下的音合成一个和弦。
 
     跨小节的延音按简谱规矩拆开（两段之间画延音弧），空出来的时间补 0（休止）。
@@ -290,6 +291,10 @@ def _layout(notes, units_per_bar, tonic, rest=True, sub=4, span_max=12):
     以前会把它们首尾顺排 —— 长音占完宽度，后起的音被挤到后面，看着像下一拍才弹，
     节奏全错。现在按起止时间把重叠的起音列贪心分进不同声部（最多 VOICE_MAX 个），
     每个声部有自己的完整时间线 + 各自的 0 休止，列对齐由 _place_bar 统一按时间算。
+
+    v0.76.0 合谱两行：max_voices=1 时同一只手只排一行（双手合谱 = 右手一行 + 左手一行）。
+    重叠的后起音不再另开第三行；同一时刻的多个音仍并成和弦（纵向叠写），
+    前一个音若与下一音重叠，显示时值收束到下一音起音（保留全部音高 / 起音 / 编辑下标）。
     """
     if not notes:
         return []
@@ -371,8 +376,18 @@ def _layout(notes, units_per_bar, tonic, rest=True, sub=4, span_max=12):
         it.vel = int(sum(g[3] for g in segs_) / max(1, len(segs_)))
         return it
 
+    mv = max(1, min(int(max_voices or 1), VOICE_MAX))
+
+    def _tiny_gap(a, b):
+        # v0.60.0：32 分（乃至更短）的微休止不印。音频转谱里音符时值来自
+        # 真实触键长短，断奏 / 量化取整常在两个音之间留下 1/8 拍的小缝；
+        # 印成「0」会让谱面到处是碎休止，读者会以为漏了半拍。
+        # 只清理小于 1/4 拍（十六分休止）的空隙；十六分 / 八分休止照常印。
+        return (b - a) / float(max(1, sub)) < 0.25 - 1e-9
+
     out = []
     prev_voice = {}          # 上一小节末尾 tie_to 的音 → 它所在的声部（延音跨小节保持同一行声部）
+    prev_kept_tail = set()   # v0.76.0：单声部收束后，上一小节真正延续到下一小节的音高
     for bar in range(bars):
         bar_start = bar * units_per_bar
         bar_end = bar_start + units_per_bar
@@ -407,6 +422,54 @@ def _layout(notes, units_per_bar, tonic, rest=True, sub=4, span_max=12):
         # 同一起音：延续簇先行；其余高音（旋律）先占声部 0；同一簇内按时值长的先排
         clist.sort(key=lambda c: (c["st"], 0 if c["hint"] is not None else 1, -c["hi"], -c["en"]))
 
+        if mv <= 1:
+            # v0.76.0：单声部收束。按起音时刻并列（同刻多音 = 和弦列），
+            # 前一个音若压到后一个音的起音，显示时值截到后一个音起音处；
+            # 起音、音高、data-n 全部保留，只让这一只手稳定占一行。
+            by_st = {}
+            for c in clist:
+                cur = by_st.get(c["st"])
+                if cur is None:
+                    by_st[c["st"]] = {"st": c["st"], "en": c["en"], "segs": list(c["segs"])}
+                else:
+                    cur["segs"].extend(c["segs"])
+                    cur["en"] = max(cur["en"], c["en"])
+            cols = [by_st[k] for k in sorted(by_st.keys())]
+            for ci, col in enumerate(cols):
+                lim = cols[ci + 1]["st"] if ci + 1 < len(cols) else bar_end
+                if col["en"] > lim:
+                    col["en"] = lim
+                if col["en"] <= col["st"]:
+                    col["en"] = min(bar_end, col["st"] + 1)
+            vitems = []
+            cursor = bar_start
+            for col in cols:
+                if rest and col["st"] - cursor >= 1 and not _tiny_gap(cursor, col["st"]):
+                    r = _rest_item(cursor, col["st"], sub)
+                    r.voice = 0
+                    vitems.append(r)
+                it = _mk_item(col["st"], col["en"], 0, col["segs"], bar)
+                # 上一小节被收束掉的延音，下一小节不能再画「接回」弧
+                if it.tie_from:
+                    it.tie_from = {m for m in it.tie_from if m in prev_kept_tail}
+                if it.tie_to and col["en"] < bar_end - 1e-6:
+                    it.tie_to = set()
+                vitems.append(it)
+                cursor = max(cursor, col["en"])
+            if rest and bar_end - cursor >= 1 and not _tiny_gap(cursor, bar_end):
+                r = _rest_item(cursor, bar_end, sub)
+                r.voice = 0
+                vitems.append(r)
+            last = next((x for x in reversed(vitems) if not x.rest), None)
+            prev_kept_tail = set()
+            if last is not None and last.end >= bar_end - 1e-6:
+                prev_kept_tail = {m for m in (last.tie_to or ()) if m in last.midi}
+            prev_voice = {m: 0 for m in prev_kept_tail}
+            items = vitems
+            items.sort(key=lambda z: (z.start, z.voice))
+            out.append(items)
+            continue
+
         neg = -1e9
         v_ends = []
         voices = {}
@@ -414,7 +477,7 @@ def _layout(notes, units_per_bar, tonic, rest=True, sub=4, span_max=12):
             st, en = c["st"], c["en"]
             hint = c["hint"]
             vi = None
-            if hint is not None and hint < VOICE_MAX:
+            if hint is not None and hint < mv:
                 he = v_ends[hint] if hint < len(v_ends) else neg
                 if he <= st + 1e-6:
                     vi = hint
@@ -424,11 +487,11 @@ def _layout(notes, units_per_bar, tonic, rest=True, sub=4, span_max=12):
                         vi = k
                         break
             if vi is None:
-                if len(v_ends) < VOICE_MAX:
+                if len(v_ends) < mv:
                     vi = len(v_ends)
                     v_ends.append(en)
                 else:
-                    vi = len(v_ends) - 1      # 超过 VOICE_MAX：并进最后一个声部（并成和弦列）
+                    vi = len(v_ends) - 1      # 超过 mv：并进最后一个声部（并成和弦列）
             while len(v_ends) <= vi:
                 v_ends.append(neg)
             v_ends[vi] = max(v_ends[vi], en)
@@ -446,14 +509,6 @@ def _layout(notes, units_per_bar, tonic, rest=True, sub=4, span_max=12):
                     cols.append({"st": c["st"], "en": c["en"], "segs": list(c["segs"])})
             cursor = bar_start
             vitems = []
-
-            def _tiny_gap(a, b):
-                # v0.60.0：32 分（乃至更短）的微休止不印。音频转谱里音符时值来自
-                # 真实触键长短，断奏 / 量化取整常在两个音之间留下 1/8 拍的小缝；
-                # 印成「0」会让谱面到处是碎休止，读者会以为漏了半拍。
-                # 只清理小于 1/4 拍（十六分休止）的空隙；十六分 / 八分休止照常印。
-                return (b - a) / float(max(1, sub)) < 0.25 - 1e-9
-
             for c in cols:
                 if rest and c["st"] - cursor >= 1 and not _tiny_gap(cursor, c["st"]):
                     r = _rest_item(cursor, c["st"], sub)
@@ -472,6 +527,7 @@ def _layout(notes, units_per_bar, tonic, rest=True, sub=4, span_max=12):
                     if m in last.midi:
                         nxt_prev[m] = vi
         prev_voice = nxt_prev
+        prev_kept_tail = set()       # 多声部沿用旧逻辑，不参与单声部收束过滤
         # 平铺顺序：同一起音时刻声部号小的在前；否则按时间
         items.sort(key=lambda z: (z.start, z.voice))
         out.append(items)
@@ -1240,8 +1296,9 @@ def render_jianpu(notes, bpm=100, key_name="C", time_sig=(4, 4), width=1120,
         right, left = left, []
 
     _span = HM.norm_span(hand_span)       # v0.42.0：宽和弦赶琶音（简谱 / ABC / XML 同一判据）
-    mR = _layout(right, upb, tonic, sub=sub, span_max=_span)
-    mL = _layout(left, upb, tonic, sub=sub, span_max=_span) if two_staff else []
+    _vmax = 1 if two_staff else VOICE_MAX   # v0.76.0：双手合谱固定右手一行 + 左手一行
+    mR = _layout(right, upb, tonic, sub=sub, span_max=_span, max_voices=_vmax)
+    mL = _layout(left, upb, tonic, sub=sub, span_max=_span, max_voices=_vmax) if two_staff else []
     nb = max(len(mR), len(mL))
     if nb == 0:
         nb = 1
