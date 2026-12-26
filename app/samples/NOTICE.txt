@@ -2,6 +2,20 @@
 piano、epiano、strings、guzheng、musicbox 由 GeneralUser GS SoundFont 离线渲染（32 kHz 单声道，96 kbps MP3）。
 GeneralUser GS by S. Christian Collins - https://schristiancollins.com/generaluser.php
 
+【v0.77.0 新增键盘 / 管弦 / 其他音色（GeneralUser GS SoundFont 离线渲染，11 种）】
+bright_grand（Bright Grand）、electric_grand（Electric Grand）、honkytonk（Honky-Tonk）、
+harpsichord（Harpsichord）、church_organ（Pipe Organ）、orchestral_harp（Orchestral Harp）、
+violin（Violin）、cello（Cello）、flute（Flute）、clarinet（Clarinet）、vibraphone（Vibraphone）。
+来源与许可同 GeneralUser GS（S. Christian Collins），按原 SoundFont 音色离线渲染为 32 kHz 单声道 96 kbps MP3。
+
+【v0.77.0 新增 2 套真实钢琴（逐键实录，CC0 1.0）】
+yamaha_upright 雅马哈立式 / kawai_legacy 卡瓦依三角·经典
+来源：Versilian Community Sample Library (VCSL), Versilian Studios
+源目录：Upright Piano, Yamaha / Grand Piano, Kawai - Legacy（原素材文件名音高比标准 MIDI 低一个八度，已用音高检测校正 +12）
+https://github.com/sgossner/VCSL
+许可：Creative Commons CC0 1.0 Universal（公有领域贡献）
+https://creativecommons.org/publicdomain/zero/1.0/
+
 【v0.69.0 新增 6 种真实钢琴（逐键实录，均可再分发与改编）】
 1) steinway 施坦威 B 型三角 / kawai_grand 卡瓦依三角 / knight 奈特立式
    来源：Versilian Community Sample Library (VCSL), Versilian Studios
