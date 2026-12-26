@@ -2816,8 +2816,9 @@ function _jppRestItem(start, end, sub){
   return it;
 }
 
-function _jppLayout(notes, unitsPerBar, tonic, rest, sub, spanMax){
+function _jppLayout(notes, unitsPerBar, tonic, rest, sub, spanMax, maxVoices){
   if (!notes || !notes.length) return [];
+  var MV = Math.max(1, Math.min(parseInt(maxVoices || JPP.VOICE_MAX, 10) || JPP.VOICE_MAX, JPP.VOICE_MAX));
   var total = 0, i0, n0;
   for (i0 = 0; i0 < notes.length; i0++) total = Math.max(total, notes[i0].start + notes[i0].dur);
   var bars = Math.max(1, Math.ceil(total / unitsPerBar - 1e-9));
@@ -2883,7 +2884,8 @@ function _jppLayout(notes, unitsPerBar, tonic, rest, sub, spanMax){
     it.vel = Math.floor(vs / Math.max(1, sgs.length));
     return it;
   }
-  var out = [], prevVoice = {};
+  function tinyGap(a, b){ return (b - a) / Math.max(1, sub) < 0.25 - 1e-9; }
+  var out = [], prevVoice = {}, prevKeptTail = {};
   for (var bar = 0; bar < bars; bar++){
     var barStart = bar * unitsPerBar, barEnd = barStart + unitsPerBar;
     var dedup = {}, dedupKeys = [];
@@ -2923,10 +2925,68 @@ function _jppLayout(notes, unitsPerBar, tonic, rest, sub, spanMax){
       if (a.hi !== b.hi) return b.hi - a.hi;
       return b.en - a.en;
     });
+    if (MV <= 1){
+      /* v0.76.0：双手合谱每只手只排一行。同刻多音并成和弦列；前音若压到后音起音，
+         显示时值收束到后音起音处；起音 / 音高 / data-n 全保留。 */
+      var bySt = {}, stKeys = [];
+      for (var cs0 = 0; cs0 < clist.length; cs0++){
+        var cc0 = clist[cs0], kst = String(cc0.st);
+        if (!bySt[kst]){
+          bySt[kst] = { st: cc0.st, en: cc0.en, segs: cc0.segs.slice() };
+          stKeys.push(cc0.st);
+        } else {
+          bySt[kst].segs = bySt[kst].segs.concat(cc0.segs);
+          if (cc0.en > bySt[kst].en) bySt[kst].en = cc0.en;
+        }
+      }
+      stKeys.sort(function(a, b){ return a - b });
+      var cols1 = [];
+      for (var cs1 = 0; cs1 < stKeys.length; cs1++) cols1.push(bySt[String(stKeys[cs1])]);
+      for (var cs2 = 0; cs2 < cols1.length; cs2++){
+        var col1 = cols1[cs2];
+        var lim1 = (cs2 + 1 < cols1.length) ? cols1[cs2 + 1].st : barEnd;
+        if (col1.en > lim1) col1.en = lim1;
+        if (col1.en <= col1.st) col1.en = Math.min(barEnd, col1.st + 1);
+      }
+      var vitems1 = [], cursor1 = barStart;
+      for (var cs3 = 0; cs3 < cols1.length; cs3++){
+        var col2 = cols1[cs3];
+        if (rest && col2.st - cursor1 >= 1 && !tinyGap(cursor1, col2.st)){
+          var rr1 = _jppRestItem(cursor1, col2.st, sub); rr1.voice = 0; vitems1.push(rr1);
+        }
+        var it1 = mkItem(col2.st, col2.en, 0, col2.segs, bar);
+        if (it1.tie_from){
+          var tf1 = {};
+          for (var tfk in it1.tie_from){
+            if (Object.prototype.hasOwnProperty.call(it1.tie_from, tfk) && prevKeptTail[Number(tfk)]) tf1[Number(tfk)] = 1;
+          }
+          it1.tie_from = tf1;
+        }
+        if (it1.tie_to && col2.en < barEnd - 1e-6) it1.tie_to = {};
+        vitems1.push(it1);
+        cursor1 = Math.max(cursor1, col2.en);
+      }
+      if (rest && barEnd - cursor1 >= 1 && !tinyGap(cursor1, barEnd)){
+        var rr3 = _jppRestItem(cursor1, barEnd, sub); rr3.voice = 0; vitems1.push(rr3);
+      }
+      var last1 = null;
+      for (var cs4 = vitems1.length - 1; cs4 >= 0; cs4--) if (!vitems1[cs4].rest){ last1 = vitems1[cs4]; break; }
+      prevKeptTail = {};
+      if (last1 && last1.end >= barEnd - 1e-6){
+        for (var tk1 in last1.tie_to){
+          if (Object.prototype.hasOwnProperty.call(last1.tie_to, tk1) && last1.midi.indexOf(Number(tk1)) >= 0)
+            prevKeptTail[Number(tk1)] = 1;
+        }
+      }
+      prevVoice = {};
+      vitems1.sort(function(a, b){ return a.start - b.start || a.voice - b.voice });
+      out.push(vitems1);
+      continue;
+    }
     var NEG = -1e9, vEnds = [], voices = {};
     for (var cj2 = 0; cj2 < clist.length; cj2++){
       var cc = clist[cj2], stc = cc.st, enc = cc.en, hint = cc.hint, vi = null;
-      if (hint !== null && hint < JPP.VOICE_MAX){
+      if (hint !== null && hint < MV){
         var he = hint < vEnds.length ? vEnds[hint] : NEG;
         if (he <= stc + 1e-6) vi = hint;
       }
@@ -2936,7 +2996,7 @@ function _jppLayout(notes, unitsPerBar, tonic, rest, sub, spanMax){
         }
       }
       if (vi === null){
-        if (vEnds.length < JPP.VOICE_MAX){ vi = vEnds.length; vEnds.push(enc); }
+        if (vEnds.length < MV){ vi = vEnds.length; vEnds.push(enc); }
         else vi = vEnds.length - 1;
       }
       while (vEnds.length <= vi) vEnds.push(NEG);
@@ -2946,7 +3006,6 @@ function _jppLayout(notes, unitsPerBar, tonic, rest, sub, spanMax){
     }
     var items = [], nxtPrev = {};
     var vkeys = Object.keys(voices).map(Number).sort(function(a, b){ return a - b });
-    function tinyGap(a, b){ return (b - a) / Math.max(1, sub) < 0.25 - 1e-9; }
     for (var vk = 0; vk < vkeys.length; vk++){
       var vi2 = vkeys[vk];
       var vc = voices[vi2].slice().sort(function(a, b){
@@ -2985,6 +3044,7 @@ function _jppLayout(notes, unitsPerBar, tonic, rest, sub, spanMax){
       }
     }
     prevVoice = nxtPrev;
+    prevKeptTail = {};
     items.sort(function(a, b){ return a.start - b.start || a.voice - b.voice });
     out.push(items);
   }
@@ -3472,8 +3532,9 @@ function renderJianpuProLocal(opts){
   else if (hand === 'left'){ right = left; left = []; }
   var twoStaff = hand === 'both';
   var spanMax = normHandSpan(handSpan);
-  var mR = _jppLayout(right, upb, tonic, true, sub, spanMax);
-  var mL = twoStaff ? _jppLayout(left, upb, tonic, true, sub, spanMax) : [];
+  var _jvmax = twoStaff ? 1 : JPP.VOICE_MAX;   // v0.76.0：双手合谱固定右手一行 + 左手一行
+  var mR = _jppLayout(right, upb, tonic, true, sub, spanMax, _jvmax);
+  var mL = twoStaff ? _jppLayout(left, upb, tonic, true, sub, spanMax, _jvmax) : [];
   var nb = Math.max(mR.length, mL.length);
   if (!nb){ nb = 1; mR = [[]]; if (twoStaff) mL = [[]]; }
   // 补齐长度，避免后面越界
@@ -5687,6 +5748,13 @@ function rebuildScore(msg, silent, autoSave, done){
     state.abc = j.abc;
     state.abcMap = j.abcMap;
     state.jianpuSvg = j.jianpuSvg || state.jianpuSvg;
+    /* v0.76.0：后端对曲谱库已有条目以库内曲名为准；回执带 title，
+       把旧页面的 state.title / 顶部标题同步回来，别再用旧名覆盖谱头。 */
+    if (j.title){
+      state.title = j.title;
+      var rtw = document.getElementById('resTitle');
+      if (rtw) rtw.textContent = j.title;
+    }
     if (typeof j.lyrics === 'string') state.lyrics = j.lyrics;           // v0.39.0 歌词回执
     if ('marks' in j) state.marks = normMarks(j.marks);                  // v0.39.0 曲式记号回执（空 = null）
     if (j.musicxml) state.musicxml = j.musicxml;
@@ -10902,6 +10970,8 @@ function postForm(url, fd, onUp, ctl){
    释放），下一份马上开跑。JOB.seq 每开始 / 取消一次 +1，在途的旧流程看到序号变了
    就自己安静退出，不会来抢进度条。 */
 var JOB = { seq: 0, cur: null, queue: [], running: null, qseq: 0 };
+/* v0.76.0：刷新页面 / 重开 APP 时后端转谱任务还在跑，接回它的进度与取消。 */
+var RESTORED = { job: '', timer: 0 };
 
 function showCancelBtn(on){
   var b = document.getElementById('btnCancelJob');
@@ -10932,6 +11002,7 @@ function cancelActiveJob(msg){
   var cancelledQueued = false;
   if (c){
     c.ctl.cancelled = true;
+    if (c.restored) _stopRestoredWatch();
     if (c.ctl.xhr){ try{ c.ctl.xhr.abort() }catch(e){} c.ctl.xhr = null; }
     if (c.abort){ try{ c.abort() }catch(e){} }
     if (c.item && c.item.status === 'running'){
@@ -10968,6 +11039,99 @@ function cancelActiveJob(msg){
     }, 1600);
   }
   return !!c;
+}
+
+/* ---------- v0.76.0：刷新页面后接回后端正在跑的转谱任务 ----------
+   以前刷新后新页面只看到 /api/health 的 busy / 409，却既没有任务行也没有进度，
+   取消按钮也不认识刷新前的 job id，旧任务只能干等跑完。现在刷新 / 重连后拉
+   /api/health 的 activeJobList，把仍在跑的任务放回队列和进度条，停止按钮能
+   直接取消原 job；跑完会自动刷新曲谱库并打开新谱面。 */
+function _stopRestoredWatch(){
+  if (RESTORED.timer){ clearInterval(RESTORED.timer); RESTORED.timer = 0; }
+  RESTORED.job = '';
+}
+
+function _restoredEnd(wasCancelled, scoreId, msg){
+  var item = JOB.running;
+  if (item && item.restored){
+    item.status = wasCancelled ? 'cancelled' : 'done';
+    JOB.running = null;
+  }
+  if (JOB.cur && JOB.cur.restored) JOB.cur = null;
+  _stopRestoredWatch();
+  showCancelBtn(false);
+  stopPipe();
+  renderQueue();
+  if (!wasCancelled) hideProgress();
+  try { if (typeof loadHist === 'function') loadHist(); } catch (e) {}
+  if (!wasCancelled && scoreId){
+    try { if (typeof toastEdit === 'function') toastEdit(msg || '刷新前的转谱已完成，正在打开谱面'); } catch (e) {}
+    setTimeout(function(){ try { openHistScore(scoreId) } catch (e) {} }, 80);
+  } else if (!wasCancelled && msg){
+    try { if (typeof toastEdit === 'function') toastEdit(msg); } catch (e) {}
+  }
+  setTimeout(function(){ try { pumpQueue() } catch (e) {} }, 100);
+}
+
+function _watchRestoredJob(jobId, item){
+  _stopRestoredWatch();
+  RESTORED.job = jobId;
+  function curOk(){
+    return !!(JOB.cur && JOB.cur.job === jobId && JOB.cur.restored && JOB.running === item);
+  }
+  function tick(){
+    if (!curOk()){ _stopRestoredWatch(); return; }
+    apiFetch('api/progress?job=' + encodeURIComponent(jobId), { cache: 'no-store' }, 2200)
+      .then(function(r){ return r.json() })
+      .then(function(d){
+        if (!curOk()){ _stopRestoredWatch(); return; }
+        if (!d || !d.ok) return;
+        if (d.cancelled){ _restoredEnd(true, '', ''); return; }
+        var sid = (d.extra && d.extra.scoreId) || '';
+        if (d.stage === 'done'){
+          _restoredEnd(false, sid, sid ? '刷新前的转谱已完成，已打开谱面' : '刷新前的转谱已完成');
+          return;
+        }
+        if (d.active === false){
+          _restoredEnd(false, '', '刷新前的转谱任务已结束');
+        }
+      }).catch(function(){});
+  }
+  tick();
+  RESTORED.timer = setInterval(tick, 1200);
+}
+
+function checkRestoreJobs(){
+  if (BACKEND_OK !== true) return;
+  if (RESTORED.timer || (JOB.cur && JOB.cur.restored)) return;
+  if (JOB.cur) return;
+  if (JOB.running && JOB.running.status === 'running') return;
+  apiFetch('api/health', { cache: 'no-store' }, 2500)
+    .then(function(r){ return r.json() })
+    .then(function(h){
+      if (!h || !h.ok) return;
+      _LAST_HEALTH = h;
+      if (RESTORED.timer || JOB.cur || (JOB.running && JOB.running.status === 'running')) return;
+      var jobs = (h.activeJobList || []).filter(function(x){
+        return x && x.id && String(x.id).indexOf('anon:') !== 0 &&
+               (x.kind === 'transcribe' || x.kind === 'from-url');
+      });
+      if (!jobs.length) return;
+      var aj = jobs[0];
+      var item = {
+        id: 'restore_' + aj.id,
+        name: '刷新前的转谱任务',
+        status: 'running',
+        restored: true
+      };
+      JOB.seq++;
+      JOB.running = item;
+      JOB.cur = { job: aj.id, ctl: { cancelled: false }, item: item, restored: true };
+      showCancelBtn(true);
+      renderQueue();
+      startPipe(aj.id);
+      _watchRestoredJob(aj.id, item);
+    }).catch(function(){});
 }
 
 function hideProgress(){
@@ -11515,6 +11679,7 @@ function connectBackend(raw){
     _applyBackendUI(true, j);
     if (typeof _perfSyncFromServer === 'function'){ try { _perfSyncFromServer(); } catch (e) {} }
     if (typeof loadHist === 'function'){ try { loadHist(); } catch (e) {} }
+    if (typeof checkRestoreJobs === 'function'){ setTimeout(checkRestoreJobs, 120); }
     return { ok: true, health: j };
   });
 }
@@ -12160,8 +12325,12 @@ function initServerUI(){
   /* v0.65.0：从后台切回 / 网络恢复时静默重探一次；电脑已关机就迅速切回本地离线版，
      不让接下来的点击挂在死地址上。 */
   function _reprobeOnResume(){
-    if (API_BASE && BACKEND_OK === true) probeBackend(true);
-    else if (!API_BASE && BACKEND_OK === false && _savedBackendUrl()) probeBackend(true);
+    var p = null;
+    if (API_BASE && BACKEND_OK === true) p = probeBackend(true);
+    else if (!API_BASE && BACKEND_OK === false && _savedBackendUrl()) p = probeBackend(true);
+    if (p && p.then) p.then(function(ok){
+      if (ok && typeof checkRestoreJobs === 'function'){ try { checkRestoreJobs() } catch (e) {} }
+    });
   }
   document.addEventListener('visibilitychange', function(){
     if (document.visibilityState === 'visible') _reprobeOnResume();
@@ -13218,17 +13387,41 @@ function startRenameHist(it, ti){
     var v = (inp.value || '').replace(/\s+/g, ' ').trim().slice(0, 60);
     if (!save || !v || v === old){ drawHist(); return }
     if (BACKEND_OK === false){
+      /* v0.76.0：离线改名同步重建当前页与本地条目里的 ABC / 专业谱面标题，
+         重开条目时五线谱、简谱、专业谱面都显示新名字。 */
+      var _curLocal = (state.scoreId === it.id);
+      if (_curLocal){
+        state.title = v;
+        var rt0 = document.getElementById('resTitle');
+        if (rt0) rt0.textContent = v;
+        try { if (state.notes && state.notes.length && typeof _rebuildLocalScore === 'function') _rebuildLocalScore(); } catch (e) {}
+      }
       _localGet(it.id).then(function(blob){
         if (!blob) throw new Error('本地曲谱不存在');
         blob.title = v;
         blob.updatedAt = Math.floor(Date.now() / 1000);
+        var res = blob.result || (blob.result = {});
+        res.title = v;
+        if (_curLocal && state.abc){
+          res.abc = state.abc;
+        } else if (res.notes && res.notes.length && typeof buildAbc === 'function'){
+          try {
+            var ts = res.timeSig || { beats: 4, unit: 4 };
+            var gs = res.gridSubdiv || 4;
+            var bl = Math.max(4, Math.round(ts.beats * 4 / ts.unit * gs));
+            res.abc = buildAbc(res.notes, {
+              title: v, keyName: res.keyName || 'C', keySig: res.keySig || {},
+              keyFlat: res.keyFlat || null, bpm: res.bpm || 100, barLen: bl,
+              timeSig: ts, gsub: gs, tempoMarks: res.tempoMarks || null
+            });
+          } catch (e) {}
+        }
+        /* 旧条目里若带过后端生成的 jianpuSvg / musicxml，里面有旧标题；
+           清掉让打开时按新标题本地重排，避免再次显示旧名。 */
+        res.jianpuSvg = null;
+        res.musicxml = null;
         return _localPut(blob);
       }).then(function(){
-        if (state.scoreId === it.id){
-          state.title = v;
-          var rt0 = document.getElementById('resTitle');
-          if (rt0) rt0.textContent = v;
-        }
         return _localRefreshCache();
       }).then(function(){ drawHist() })
       .catch(function(e){ alert('改名失败：' + (e && e.message ? e.message : e)); drawHist() });
@@ -13246,6 +13439,21 @@ function startRenameHist(it, ti){
         state.title = it.title;
         var rt = document.getElementById('resTitle');
         if (rt) rt.textContent = state.title;
+        /* v0.76.0：改名接口回传重渲染后的谱面，当前页五线谱 / 简谱 / 专业谱面
+           立即换新标题；以前只改顶部文字，谱头还印着旧名（刷新前旧的 state.title
+           还会在下一次改谱 rebuild 时把旧名写回曲谱库）。 */
+        if (typeof j.abc === 'string' && j.abc){
+          state.abc = j.abc;
+          try { renderScore(state.abc) } catch (e) {}
+        }
+        if (typeof j.jianpuSvg === 'string' && j.jianpuSvg){
+          state.jianpuSvg = j.jianpuSvg;
+          try { renderJianpuView() } catch (e) {}
+        }
+        if (typeof j.musicxml === 'string' && j.musicxml){
+          state.musicxml = j.musicxml;
+          try { if (state.view === 'pro') renderPro() } catch (e) {}
+        }
       }
       drawHist();
     }).catch(function(e){ alert('改名失败：' + (e && e.message ? e.message : e)); drawHist() });
@@ -14734,6 +14942,11 @@ function _renderDemoBoot(){
 }
 function _bootApp(){
   initUI();
+  try {
+    probeBackend().then(function(ok){
+      if (ok) checkRestoreJobs();
+    }).catch(function(){});
+  } catch (e) {}
   if (window.ABCJS){
     _renderDemoBoot();
     return;
