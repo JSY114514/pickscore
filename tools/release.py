@@ -402,31 +402,53 @@ def push_main(gh: GitHub, ver: str) -> str:
 # ---------------- PWA 同步 ----------------
 
 def publish_pwa(gh: GitHub, ver: str) -> None:
+    """把手机 PWA 资源同步到 gh-pages。
+
+    v0.77.0：新增 390 个音色样本后，逐文件 GET + PUT Contents API 需要 780+ 次请求、
+    单次发布拖到 30 分钟以上；改为 Git Data API 批量提交（blob → tree → commit → ref），
+    一次提交同步全部差异文件，语义与逐文件一致且可重入。
+    """
     r = gh.req("GET", f"{API}/git/ref/heads/gh-pages")
     if r.status_code == 404:
         log("gh-pages 分支不存在，跳过手机 PWA 同步")
         return
     if r.status_code >= 400:
         raise RuntimeError(f"读取 gh-pages 失败: {r.status_code}")
+    head, tree_sha, remote = gh.remote_tree("gh-pages")
+    entries = []
     changed = 0
     for src_rel, dest in pwa_map_entries():
         src = ROOT / src_rel
-        data = src.read_bytes()
-        local_sha = git_blob_sha(src)
-        cur = gh.req("GET", f"{API}/contents/{dest}", params={"ref": "gh-pages"})
-        sha_val = cur.json().get("sha") if cur.status_code == 200 else None
-        if sha_val == local_sha:
+        if not src.exists():
+            log(f"  PWA 跳过缺失文件 {src_rel}")
             continue
-        body = {"message": f"v{ver} 自动同步手机 PWA：{src.name}",
-                "content": base64.b64encode(data).decode(), "branch": "gh-pages"}
-        if sha_val:
-            body["sha"] = sha_val
-        put = gh.req("PUT", f"{API}/contents/{dest}", json=body, timeout=180)
-        if put.status_code not in (200, 201):
-            raise RuntimeError(f"PWA 推送 {dest} 失败 {put.status_code}: {put.text[:200]}")
+        local_sha = git_blob_sha(src)
+        if remote.get(dest) == local_sha:
+            continue
+        data = src.read_bytes()
+        if len(data) > 95 * 1024 * 1024:
+            log(f"  PWA 跳过超过 95MB 的单文件 {dest}（{len(data)/1048576:.0f} MB）")
+            continue
+        blob = gh.json("POST", "/git/blobs", json={
+            "content": base64.b64encode(data).decode(), "encoding": "base64"
+        })
+        entries.append({"path": dest, "mode": "100644", "type": "blob", "sha": blob["sha"]})
         changed += 1
         log(f"  PWA + {dest}")
-    log("手机 PWA 已最新" if changed == 0 else f"手机 PWA 已同步 {changed} 个文件")
+    if not entries:
+        log("手机 PWA 已最新")
+        return
+    tree = gh.json("POST", "/git/trees", json={"base_tree": tree_sha, "tree": entries})
+    commit = gh.json("POST", "/git/commits", json={
+        "message": f"v{ver} 自动同步手机 PWA（{changed} 个文件）",
+        "tree": tree["sha"], "parents": [head],
+    })
+    pr = gh.req("PATCH", f"{API}/git/refs/heads/gh-pages", json={
+        "sha": commit["sha"], "force": False
+    })
+    if pr.status_code >= 400:
+        raise RuntimeError(f"更新 gh-pages 失败 {pr.status_code}: {pr.text[:200]}")
+    log(f"手机 PWA 已同步 {changed} 个文件（提交 {commit['sha'][:7]}）")
     # v0.70.2：APK 增至 49 MB 后 Contents API / Git Data API 均 422（输入过大），
     # 改为在 Release 里同时上传固定名资源 pickscore-android.apk，
     # 网页与 App 内下载统一指向 releases/latest/download/pickscore-android.apk（见 publish_release）。
